@@ -44,11 +44,13 @@ pub fn get_extension_update_status() -> ExtensionUpdateStatusDto {
 /// as soon as the app packages a new version.
 pub fn set_extension_auto_update(enabled: bool) {
     crate::local_api::set_extension_auto_update(enabled);
+    crate::api::simple::trigger_daemon_nudge();
 }
 
 /// Asks every connected browser extension to check for an update right now.
 pub fn request_extension_update_now() {
     crate::local_api::request_extension_update_now();
+    crate::api::simple::trigger_daemon_nudge();
 }
 
 /// Built-in YouTube content types plus custom types created by the user.

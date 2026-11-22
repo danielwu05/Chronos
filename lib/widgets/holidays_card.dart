@@ -1,13 +1,22 @@
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
+import '../theme/theme_context.dart';
 
 import '../src/rust/api/holidays.dart';
 import '../src/rust/api/simple.dart';
+import 'collapsible_section.dart';
 
 /// Holiday quotas: holiday > weekend > weekday. Shows national/custom holidays and
 /// lets each rule have its own quota on holidays.
 class HolidaysCard extends StatefulWidget {
-  const HolidaysCard({super.key});
+  final bool forceExpanded;
+  final bool initiallyExpanded;
+
+  const HolidaysCard({
+    super.key,
+    this.forceExpanded = false,
+    this.initiallyExpanded = true,
+  });
 
   @override
   State<HolidaysCard> createState() => _HolidaysCardState();
@@ -37,10 +46,7 @@ class _HolidaysCardState extends State<HolidaysCard> {
 
   void _snack(ActionFeedback res) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(res.message),
-      backgroundColor: res.success ? Colors.teal.shade700 : Colors.red.shade800,
-    ));
+    ScaffoldMessenger.of(context).showSnackBar(context.feedbackSnackBar(res.message, ok: res.success));
   }
 
   String _fmtDate(String ymd) {
@@ -90,43 +96,33 @@ class _HolidaysCardState extends State<HolidaysCard> {
   Widget build(BuildContext context) {
     final today = getTodayHoliday();
     final upcoming = getUpcomingHolidays(limit: 5);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: isDark ? Colors.white12 : Colors.black12),
-      ),
-      color: isDark ? const Color(0xFF161922) : Colors.white,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.celebration, color: Colors.orangeAccent, size: 20),
-                SizedBox(width: 8),
-                Text(tr.feriados, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-              ],
-            ),
+    return CollapsibleSection(
+      id: 'holidays',
+      title: tr.feriados,
+      icon: Icons.celebration,
+      iconColor: context.tokens.warning,
+      summary: today,
+      forceExpanded: widget.forceExpanded,
+      initiallyExpanded: widget.initiallyExpanded,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            today != null
+                ? tr.hojeEFeriadoP0AsCotas(today)
+                : tr.aCotaDeFeriadoEDefinida,
+            style: context.text.bodyMedium?.copyWith(color: today != null ? context.tokens.warning : context.tokens.mutedText),
+          ),
             const SizedBox(height: 10),
-            Text(
-              today != null
-                  ? tr.hojeEFeriadoP0AsCotas(today)
-                  : tr.aCotaDeFeriadoEDefinida,
-              style: TextStyle(fontSize: 13, color: today != null ? Colors.orangeAccent : Colors.white70),
-            ),
-            const SizedBox(height: 10),
-            Text(tr.proximosFeriados, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+            Text(tr.proximosFeriados, style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
             for (final h in upcoming)
-              Text('${_fmtDate(h.date)} — ${h.name}', style: const TextStyle(fontSize: 12, color: Colors.white70)),
+              Text('${_fmtDate(h.date)} — ${h.name}', style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText)),
             const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
-                  child: Text(tr.feriadosPersonalizados, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  child: Text(tr.feriadosPersonalizados, style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
                 ),
                 Tooltip(
                   message: _antiCheatActive
@@ -143,27 +139,26 @@ class _HolidaysCardState extends State<HolidaysCard> {
             if (_antiCheatActive)
               Text(
                 tr.antiBurlaLigadoAdicionarFeriadosEsta,
-                style: TextStyle(fontSize: 12, color: Colors.amberAccent),
+                style: context.text.bodySmall?.copyWith(color: context.tokens.warning),
               ),
             if (_custom.isEmpty)
-              Text(tr.nenhum, style: TextStyle(fontSize: 12, color: Colors.white54)),
+              Text(tr.nenhum, style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText)),
             for (final h in _custom)
               Row(
                 children: [
                   Expanded(
-                    child: Text('${_fmtDate(h.date)} — ${h.name}', style: const TextStyle(fontSize: 12)),
+                    child: Text('${_fmtDate(h.date)} — ${h.name}', style: context.text.bodySmall),
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     tooltip: tr.remover,
-                    icon: const Icon(Icons.close, size: 16, color: Colors.redAccent),
+                    icon: Icon(Icons.close, size: 16, color: context.tokens.danger),
                     onPressed: () => _removeCustom(h),
                   ),
                 ],
               ),
           ],
         ),
-      ),
-    );
+      );
   }
 }

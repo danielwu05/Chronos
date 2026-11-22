@@ -2,6 +2,7 @@ import 'package:chronos_app/services/app_locale.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import '../theme/theme_context.dart';
 
 import '../services/app_version.dart';
 import '../services/update_service.dart';
@@ -115,7 +116,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 220),
                 child: SingleChildScrollView(
-                  child: Text(info.notes.trim(), style: const TextStyle(fontSize: 13, height: 1.4)),
+                  child: Text(info.notes.trim(), style: context.text.bodyMedium?.copyWith(height: 1.4)),
                 ),
               ),
             ],
@@ -127,11 +128,11 @@ class _UpdateDialogState extends State<UpdateDialog> {
             ],
             if (_warning != null) ...[
               const SizedBox(height: 12),
-              Text(_warning!, style: const TextStyle(color: Colors.amberAccent)),
+              Text(_warning!, style: TextStyle(color: context.tokens.warning)),
             ],
             if (_error != null) ...[
               const SizedBox(height: 12),
-              Text(tr.falhaNaAtualizacaoP0(_error ?? ""), style: const TextStyle(color: Colors.redAccent)),
+              Text(tr.falhaNaAtualizacaoP0(_error ?? ""), style: TextStyle(color: context.tokens.danger)),
             ],
           ],
         ),

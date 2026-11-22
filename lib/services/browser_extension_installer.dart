@@ -1,3 +1,5 @@
+import 'package:chronos_app/platform/platform_services.dart';
+import 'package:chronos_app/services/app_locale.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,29 +7,7 @@ import 'package:chronos_app/services/chronos_guard_service.dart';
 import 'app_profile.dart';
 import 'package:chronos_app/services/extension_packager.dart';
 
-class DetectedBrowser {
-  final String id;
-  final String name;
-  final String family; // 'chromium' or 'firefox'
-  final String executable;
-  final String configDir;
-  final bool isConfigured;
-  final bool isFlatpak;
-  final String? flatpakAppId;
-  final String? policyPath;
-
-  DetectedBrowser({
-    required this.id,
-    required this.name,
-    required this.family,
-    required this.executable,
-    required this.configDir,
-    this.isConfigured = true,
-    this.isFlatpak = false,
-    this.flatpakAppId,
-    this.policyPath,
-  });
-}
+export 'package:chronos_app/platform/platform_services.dart' show DetectedBrowser;
 
 class BrowserInstallResult {
   final bool success;
@@ -61,28 +41,6 @@ class BrowserInstallReport {
   });
 }
 
-class _BrowserSpec {
-  final String id;
-  final String name;
-  final String family;
-  final List<String> binaries;
-  final List<String> relConfigDirs;
-  final String? policyPath;
-  final String? flatpakAppId;
-  final String? flatpakRelConfig;
-
-  const _BrowserSpec({
-    required this.id,
-    required this.name,
-    required this.family,
-    required this.binaries,
-    required this.relConfigDirs,
-    this.policyPath,
-    this.flatpakAppId,
-    this.flatpakRelConfig,
-  });
-}
-
 /// Manages browser detection, clean CRX3/XPI/PAC deployment, Flatpak overrides,
 /// stale-artifact cleanup, and truthful verification of extension/proxy protection.
 class BrowserExtensionInstaller {
@@ -93,151 +51,6 @@ class BrowserExtensionInstaller {
     'aegenccmklmkblcmnloicgidcmhmnjmf',
     'aninfjdhjaoefbcceehflebadbippdpj',
     'bgfmonmknfnphmfmfldlemjmpjkjaelo',
-  ];
-
-  static const List<_BrowserSpec> _browserSpecs = [
-    _BrowserSpec(
-      id: 'chrome',
-      name: 'Google Chrome',
-      family: 'chromium',
-      binaries: ['google-chrome', 'google-chrome-stable', '/opt/google/chrome/google-chrome'],
-      relConfigDirs: ['.config/google-chrome'],
-      policyPath: '/etc/opt/chrome/policies/managed/chronos-focus.json',
-      flatpakAppId: 'com.google.Chrome',
-      flatpakRelConfig: 'config/google-chrome',
-    ),
-    _BrowserSpec(
-      id: 'chrome-beta',
-      name: 'Google Chrome Beta',
-      family: 'chromium',
-      binaries: ['google-chrome-beta', '/opt/google/chrome-beta/google-chrome'],
-      relConfigDirs: ['.config/google-chrome-beta'],
-      policyPath: '/etc/opt/chrome-beta/policies/managed/chronos-focus.json',
-    ),
-    _BrowserSpec(
-      id: 'chrome-unstable',
-      name: 'Google Chrome Unstable',
-      family: 'chromium',
-      binaries: ['google-chrome-unstable', '/opt/google/chrome-unstable/google-chrome'],
-      relConfigDirs: ['.config/google-chrome-unstable'],
-      policyPath: '/etc/opt/chrome-unstable/policies/managed/chronos-focus.json',
-    ),
-    _BrowserSpec(
-      id: 'chromium',
-      name: 'Chromium',
-      family: 'chromium',
-      binaries: ['chromium', 'chromium-browser', '/usr/bin/chromium', '/snap/bin/chromium'],
-      relConfigDirs: ['.config/chromium'],
-      policyPath: '/etc/chromium/policies/managed/chronos-focus.json',
-      flatpakAppId: 'org.chromium.Chromium',
-      flatpakRelConfig: 'config/chromium',
-    ),
-    _BrowserSpec(
-      id: 'brave',
-      name: 'Brave Browser',
-      family: 'chromium',
-      binaries: ['brave', 'brave-browser', 'brave-bin', '/opt/brave.com/brave/brave', '/snap/bin/brave'],
-      relConfigDirs: ['.config/BraveSoftware/Brave-Browser'],
-      policyPath: '/etc/brave/policies/managed/chronos-focus.json',
-      flatpakAppId: 'com.brave.Browser',
-      flatpakRelConfig: 'config/BraveSoftware/Brave-Browser',
-    ),
-    _BrowserSpec(
-      id: 'edge',
-      name: 'Microsoft Edge',
-      family: 'chromium',
-      binaries: ['microsoft-edge', 'microsoft-edge-stable', '/opt/microsoft/msedge/msedge'],
-      relConfigDirs: ['.config/microsoft-edge'],
-      policyPath: '/etc/opt/edge/policies/managed/chronos-focus.json',
-      flatpakAppId: 'com.microsoft.Edge',
-      flatpakRelConfig: 'config/microsoft-edge',
-    ),
-    _BrowserSpec(
-      id: 'vivaldi',
-      name: 'Vivaldi',
-      family: 'chromium',
-      binaries: ['vivaldi', 'vivaldi-stable', '/opt/vivaldi/vivaldi'],
-      relConfigDirs: ['.config/vivaldi'],
-      policyPath: '/etc/vivaldi/policies/managed/chronos-focus.json',
-      flatpakAppId: 'com.vivaldi.Vivaldi',
-      flatpakRelConfig: 'config/vivaldi',
-    ),
-    _BrowserSpec(
-      id: 'opera',
-      name: 'Opera',
-      family: 'chromium',
-      binaries: ['opera', '/usr/lib/opera/opera', '/snap/bin/opera'],
-      relConfigDirs: ['.config/opera'],
-      policyPath: '/etc/opera/policies/managed/chronos-focus.json',
-      flatpakAppId: 'com.opera.Opera',
-      flatpakRelConfig: 'config/opera',
-    ),
-    _BrowserSpec(
-      id: 'thorium',
-      name: 'Thorium',
-      family: 'chromium',
-      binaries: ['thorium-browser', '/opt/thorium/thorium-browser'],
-      relConfigDirs: ['.config/thorium'],
-      policyPath: '/etc/thorium/policies/managed/chronos-focus.json',
-    ),
-    _BrowserSpec(
-      id: 'firefox',
-      name: 'Firefox',
-      family: 'firefox',
-      binaries: ['firefox', '/opt/firefox-bin/firefox', '/usr/bin/firefox', '/snap/bin/firefox'],
-      relConfigDirs: ['.config/mozilla/firefox', '.mozilla/firefox'],
-      policyPath: '/etc/firefox/policies/policies.json',
-      flatpakAppId: 'org.mozilla.firefox',
-      flatpakRelConfig: '.mozilla/firefox',
-    ),
-    _BrowserSpec(
-      id: 'firefox-esr',
-      name: 'Firefox ESR',
-      family: 'firefox',
-      binaries: ['firefox-esr', '/usr/bin/firefox-esr'],
-      relConfigDirs: ['.mozilla/firefox'],
-      policyPath: '/etc/firefox-esr/policies/policies.json',
-    ),
-    _BrowserSpec(
-      id: 'librewolf',
-      name: 'LibreWolf',
-      family: 'firefox',
-      binaries: ['librewolf', '/usr/bin/librewolf'],
-      relConfigDirs: ['.librewolf'],
-      policyPath: '/etc/librewolf/policies/policies.json',
-      flatpakAppId: 'io.gitlab.librewolf-community',
-      flatpakRelConfig: '.librewolf',
-    ),
-    _BrowserSpec(
-      id: 'zen',
-      name: 'Zen Browser',
-      family: 'firefox',
-      binaries: ['zen-browser', '/opt/zen-browser-bin/zen-bin'],
-      relConfigDirs: ['.zen'],
-      policyPath: '/etc/zen-browser/policies/policies.json',
-      flatpakAppId: 'app.zen_browser.zen',
-      flatpakRelConfig: '.zen',
-    ),
-    _BrowserSpec(
-      id: 'floorp',
-      name: 'Floorp',
-      family: 'firefox',
-      binaries: ['floorp', '/usr/bin/floorp', '/opt/floorp/floorp'],
-      relConfigDirs: ['.floorp'],
-      policyPath: '/etc/floorp/policies/policies.json',
-      flatpakAppId: 'one.ablaze.floorp',
-      flatpakRelConfig: '.floorp',
-    ),
-    _BrowserSpec(
-      id: 'waterfox',
-      name: 'Waterfox',
-      family: 'firefox',
-      binaries: ['waterfox', '/usr/bin/waterfox', '/opt/waterfox/waterfox'],
-      relConfigDirs: ['.waterfox'],
-      policyPath: '/etc/waterfox/policies/policies.json',
-      flatpakAppId: 'net.waterfox.waterfox',
-      flatpakRelConfig: '.waterfox',
-    ),
   ];
 
   static Future<BrowserInstallReport>? _inFlightInstall;
@@ -278,142 +91,17 @@ class BrowserExtensionInstaller {
   static Future<List<DetectedBrowser>> detectBrowsers({String? homeOverride}) =>
       detectInstalledBrowsers(homeOverride: homeOverride);
 
-  static String? _findExecutableInPath(String name) {
-    final pathEnv = Platform.environment['PATH'] ?? '/usr/local/bin:/usr/bin:/bin';
-    for (final dir in pathEnv.split(':')) {
-      if (dir.isEmpty) continue;
-      final candidate = File('$dir/$name');
-      if (candidate.existsSync()) return candidate.path;
-    }
-    return null;
-  }
-
-  /// Scans `.desktop` entries as a fallback for custom-installed browsers not on PATH.
-  static String? _findDesktopExecutableForSpec(_BrowserSpec spec, String home) {
-    final appDirs = [
-      Directory('$home/.local/share/applications'),
-      Directory('/usr/local/share/applications'),
-      Directory('/usr/share/applications'),
-    ];
-    // Only command names (not the last segment of absolute paths: '/opt/google/chrome-beta/
-    // google-chrome' would match the stable 'google-chrome.desktop' and invent Chrome Beta).
-    final names = spec.binaries
-        .where((b) => !b.startsWith('/'))
-        .map((b) => b.toLowerCase())
-        .where((b) => b.isNotEmpty)
-        .toSet();
-    for (final dir in appDirs) {
-      if (!dir.existsSync()) continue;
-      try {
-        for (final entry in dir.listSync()) {
-          if (entry is! File || !entry.path.endsWith('.desktop')) continue;
-          final base = entry.uri.pathSegments.last.toLowerCase();
-          final stem = base.endsWith('.desktop') ? base.substring(0, base.length - 8) : base;
-          if (!names.contains(stem) && stem != spec.id) continue;
-          final lines = entry.readAsLinesSync();
-          for (final line in lines) {
-            if (!line.startsWith('Exec=')) continue;
-            final rawCmd = line.substring(5).trim().split(RegExp(r'\s+')).first.replaceAll('"', '');
-            if (rawCmd.isNotEmpty && File(rawCmd).existsSync()) {
-              return rawCmd;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-    return null;
-  }
-
-  /// Detects native and Flatpak browsers without clobbering Flatpak app IDs.
+  /// Detects native and Flatpak browsers via the active [PlatformServices].
   static Future<List<DetectedBrowser>> detectInstalledBrowsers({
     String? homeOverride,
     String? flatpakListOutputOverride,
     bool skipBinaryCheckForTest = false,
-  }) async {
-    final home = homeOverride ?? Platform.environment['HOME'] ?? '/tmp';
-    final found = <DetectedBrowser>[];
-
-    for (final spec in _browserSpecs) {
-      String? resolvedExe;
-      if (!skipBinaryCheckForTest) {
-        for (final bin in spec.binaries) {
-          if (bin.startsWith('/')) {
-            if (File(bin).existsSync()) {
-              resolvedExe = bin;
-              break;
-            }
-          } else {
-            resolvedExe = _findExecutableInPath(bin);
-            if (resolvedExe != null) break;
-          }
-        }
-        resolvedExe ??= _findDesktopExecutableForSpec(spec, home);
-      }
-
-      String? existingCfg;
-      for (final rel in spec.relConfigDirs) {
-        final d = Directory('$home/$rel');
-        if (d.existsSync()) {
-          existingCfg = d.path;
-          break;
-        }
-      }
-
-      // Never report two browsers for the same executable.
-      if (resolvedExe != null && found.any((b) => b.executable == resolvedExe)) {
-        resolvedExe = null;
-      }
-      if (resolvedExe != null || (skipBinaryCheckForTest && existingCfg != null)) {
-        found.add(DetectedBrowser(
-          id: spec.id,
-          name: spec.name,
-          family: spec.family,
-          executable: resolvedExe ?? spec.binaries.first,
-          configDir: existingCfg ?? '$home/${spec.relConfigDirs.first}',
-          isConfigured: existingCfg != null,
-          isFlatpak: false,
-          policyPath: spec.policyPath,
-        ));
-      }
-    }
-
-    // Detect Flatpak installations cleanly preserving unique IDs & App IDs.
-    String flatpakAppsRaw = flatpakListOutputOverride ?? '';
-    if (flatpakListOutputOverride == null && !skipBinaryCheckForTest && _findExecutableInPath('flatpak') != null) {
-      try {
-        final fpRes = await Process.run('flatpak', ['list', '--app', '--columns=application']);
-        if (fpRes.exitCode == 0) {
-          flatpakAppsRaw = fpRes.stdout.toString();
-        }
-      } catch (_) {}
-    }
-
-    final installedFlatpaks = flatpakAppsRaw
-        .split('\n')
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toSet();
-
-    for (final spec in _browserSpecs) {
-      final fpId = spec.flatpakAppId;
-      if (fpId == null || !installedFlatpaks.contains(fpId)) continue;
-      final relCfg = spec.flatpakRelConfig ?? spec.relConfigDirs.first;
-      final fpConfigDir = '$home/.var/app/$fpId/$relCfg';
-      found.add(DetectedBrowser(
-        id: 'flatpak:${spec.id}',
-        name: '${spec.name} (Flatpak)',
-        family: spec.family,
-        executable: 'flatpak run $fpId',
-        configDir: fpConfigDir,
-        isConfigured: Directory(fpConfigDir).existsSync(),
-        isFlatpak: true,
-        flatpakAppId: fpId,
-        policyPath: spec.policyPath,
-      ));
-    }
-
-    return found;
-  }
+  }) =>
+      PlatformServices.current.detectInstalledBrowsers(
+        homeOverride: homeOverride,
+        flatpakListOutputOverride: flatpakListOutputOverride,
+        skipBinaryCheckForTest: skipBinaryCheckForTest,
+      );
 
   static File _userRemovedFlagFile(String home) =>
       File('$home/.local/share/chronos/.extension_removed_by_user');
@@ -623,10 +311,8 @@ class BrowserExtensionInstaller {
     // Clean any legacy Firefox XPIs and stale user-level Firefox policies.json across
     // secondary Mozilla profile roots so no unsigned addon errors linger in about:policies.
     await cleanupLegacyUserFirefoxPolicies(homeOverride: homeOverride);
-    for (final spec in _browserSpecs.where((s) => s.family == 'firefox')) {
-      for (final rel in spec.relConfigDirs) {
-        await _cleanupOldFirefoxProfileXpis('$home/$rel', pkg.xpiPath);
-      }
+    for (final dir in PlatformServices.current.allFirefoxConfigDirs(homeOverride: homeOverride)) {
+      await _cleanupOldFirefoxProfileXpis(dir, pkg.xpiPath);
     }
 
     final pendingRestart = <String>[];
@@ -647,7 +333,7 @@ class BrowserExtensionInstaller {
         : 'Configurado (CRX3 v${pkg.version} / Proxy): ${configured.join(', ')}';
     final fullMsg = pendingRestart.isEmpty
         ? baseMsg
-        : '$baseMsg. Reinicie ${pendingRestart.join(', ')} para aplicar a versão v${pkg.version}.';
+        : '$baseMsg. ${tr.reinicieParaAplicarVersao(pendingRestart.join(', '), pkg.version)}';
 
     return BrowserInstallReport(
       success: configured.isNotEmpty || pkg.success,
@@ -752,25 +438,35 @@ class BrowserExtensionInstaller {
         if (legacyXpi.existsSync()) {
           await legacyXpi.delete();
         }
-        // Keep fresh correctly-named XPI staged for permissive forks (LibreWolf/Zen/ESR).
-        if (freshXpiPath != null && File(freshXpiPath).existsSync()) {
-          await File(freshXpiPath).copy('${extDir.path}/$firefoxAddonId.xpi');
+        // Keep fresh correctly-named XPI staged for permissive forks (LibreWolf/Zen/ESR),
+        // without downgrading or overwriting a signed XPI with an unsigned/older build.
+        if (freshXpiPath != null) {
+          final freshFile = File(freshXpiPath);
+          if (freshFile.existsSync()) {
+            final targetFile = File('${extDir.path}/$firefoxAddonId.xpi');
+            final targetSigned = ExtensionPackager.xpiHasMozillaSignature(targetFile);
+            final freshSigned = ExtensionPackager.xpiHasMozillaSignature(freshFile);
+            var skipCopy = targetSigned && !freshSigned;
+            if (!skipCopy && targetSigned && freshSigned) {
+              final curVer = ExtensionPackager.readXpiManifestVersion(targetFile);
+              final newVer = ExtensionPackager.readXpiManifestVersion(freshFile);
+              if (curVer != null &&
+                  newVer != null &&
+                  ExtensionPackager.compareVersions(newVer, curVer) < 0) {
+                skipCopy = true;
+              }
+            }
+            if (!skipCopy) {
+              await freshFile.copy(targetFile.path);
+            }
+          }
         }
       }
     } catch (_) {}
   }
 
-  static String? _resolvePolicyPath(DetectedBrowser browser) {
-    if (browser.policyPath != null) return browser.policyPath;
-    for (final spec in _browserSpecs) {
-      if (browser.id == spec.id ||
-          browser.id == 'flatpak:${spec.id}' ||
-          (browser.id == 'google-chrome' && spec.id == 'chrome')) {
-        return spec.policyPath;
-      }
-    }
-    return null;
-  }
+  static String? _resolvePolicyPath(DetectedBrowser browser) =>
+      PlatformServices.current.policyPathForBrowser(browser);
 
   /// Resolves the highest expected Chronos extension version from local packaging metadata or source manifest.
   static String getExpectedExtensionVersion({String? homeOverride}) {
@@ -800,6 +496,13 @@ class BrowserExtensionInstaller {
       if (srcMan.existsSync()) {
         try {
           final decoded = jsonDecode(srcMan.readAsStringSync());
+          if (decoded is Map) consider(decoded['version']?.toString());
+        } catch (_) {}
+      }
+      final ffMan = File('$root/chronos_extension_firefox/manifest.json');
+      if (ffMan.existsSync()) {
+        try {
+          final decoded = jsonDecode(ffMan.readAsStringSync());
           if (decoded is Map) consider(decoded['version']?.toString());
         } catch (_) {}
       }
@@ -954,24 +657,7 @@ class BrowserExtensionInstaller {
     bool hasActiveValid = false;
     String? outdatedVersion;
 
-    final dir = Directory(configDir);
-    if (!dir.existsSync()) {
-      return (
-        hasAnyEntry: false,
-        hasOutdatedOrDisabled: false,
-        hasActiveValid: false,
-        outdatedVersion: null,
-      );
-    }
-
-    final profiles = <Directory>[];
-    for (final entry in dir.listSync()) {
-      if (entry is! Directory) continue;
-      final base = entry.uri.pathSegments.lastWhere((s) => s.isNotEmpty, orElse: () => '');
-      if (base == 'Default' || base.startsWith('Profile ')) {
-        profiles.add(entry);
-      }
-    }
+    final profiles = PlatformServices.current.discoverChromiumProfileDirs(configDir);
 
     for (final prof in profiles) {
       // Chrome keeps old version folders (1.1.64_0, 1.1.67_0, ...) until it cleans up:
@@ -1093,16 +779,32 @@ class BrowserExtensionInstaller {
     String? expectedVersionOverride,
     String? sysCrxPathOverride,
   }) {
+    if (browser.family == 'firefox') {
+      final expected = expectedVersionOverride ??
+          getExpectedExtensionVersion(homeOverride: homeOverride);
+      final exp = expected.startsWith('v') ? expected.substring(1) : expected;
+      final ff = inspectFirefoxStatus(browser, homeOverride: homeOverride);
+      if (ff.hasAddonLoaded &&
+          ff.addonVersion != null &&
+          ExtensionPackager.compareVersions(ff.addonVersion!, exp) < 0) {
+        final cur = ff.addonVersion!.startsWith('v')
+            ? ff.addonVersion!.substring(1)
+            : ff.addonVersion!;
+        return tr.extFirefoxPendenteAtualizar(cur, exp);
+      }
+      return null;
+    }
+
     if (browser.family != 'chromium' || browser.configDir.isEmpty) return null;
     final expected = expectedVersionOverride ??
         getExpectedExtensionVersion(homeOverride: homeOverride);
     final diag = inspectChromiumProfiles(browser.configDir, expectedVersionOverride: expected);
     if (diag.hasOutdatedOrDisabled) {
-      final fromVer = diag.outdatedVersion ?? 'desatualizada';
+      final fromVer = diag.outdatedVersion ?? tr.desatualizada;
       if (isBrowserProcessRunning(browser)) {
-        return 'Extensão $fromVer -> v$expected pendente: feche e reabra o ${browser.name}.';
+        return tr.extPendenteReabra(fromVer, expected, browser.name);
       }
-      return 'Extensão $fromVer -> v$expected pendente: abra o ${browser.name} ou clique em "Instalar / Atualizar em Todos os Navegadores".';
+      return tr.extPendenteAbra(fromVer, expected, browser.name);
     }
     if (!diag.hasActiveValid &&
         isChromiumPolicyReady(
@@ -1111,15 +813,15 @@ class BrowserExtensionInstaller {
           sysCrxPathOverride: sysCrxPathOverride,
         )) {
       if (isBrowserProcessRunning(browser)) {
-        return 'Política v$expected configurada: feche e reabra o ${browser.name} para baixar a extensão.';
+        return tr.politicaReabra(expected, browser.name);
       }
-      return 'Política v$expected configurada: abra o ${browser.name} para baixar a extensão.';
+      return tr.politicaAbra(expected, browser.name);
     }
     return null;
   }
 
   /// Inspects Firefox/Gecko proxy policy health and profile add-on activation separately.
-  static ({bool proxyHealthy, bool hasAddonLoaded}) inspectFirefoxStatus(
+  static ({bool proxyHealthy, bool hasAddonLoaded, String? addonVersion}) inspectFirefoxStatus(
     DetectedBrowser browser, {
     String? homeOverride,
     String? policyPathOverride,
@@ -1128,11 +830,20 @@ class BrowserExtensionInstaller {
   }) {
     bool proxyHealthy = false;
     bool hasAddonLoaded = false;
+    String? addonVersion;
 
-    final polPath =
-        policyPathOverride ?? _resolvePolicyPath(browser) ?? '/etc/firefox/policies/policies.json';
-    final caPath = sysCaPathOverride ?? '/usr/local/share/chronos/chronos-proxy-ca.crt';
-    final pacPath = sysPacPathOverride ?? '/usr/local/share/chronos/proxy.pac';
+    final polPath = policyPathOverride ??
+        (homeOverride != null
+            ? '$homeOverride${_resolvePolicyPath(browser) ?? '/etc/firefox/policies/policies.json'}'
+            : (_resolvePolicyPath(browser) ?? '/etc/firefox/policies/policies.json'));
+    final caPath = sysCaPathOverride ??
+        (homeOverride != null
+            ? '$homeOverride/usr/local/share/chronos/chronos-proxy-ca.crt'
+            : '/usr/local/share/chronos/chronos-proxy-ca.crt');
+    final pacPath = sysPacPathOverride ??
+        (homeOverride != null
+            ? '$homeOverride/usr/local/share/chronos/proxy.pac'
+            : '/usr/local/share/chronos/proxy.pac');
 
     if (File(polPath).existsSync()) {
       try {
@@ -1144,21 +855,17 @@ class BrowserExtensionInstaller {
       } catch (_) {}
     }
 
-    final home = homeOverride ?? Platform.environment['HOME'] ?? '/tmp';
-    final cfgDirs = <String>{
-      if (browser.configDir.isNotEmpty) browser.configDir,
-    };
-    if (browser.id == 'firefox') {
-      cfgDirs.add('$home/.config/mozilla/firefox');
-      cfgDirs.add('$home/.mozilla/firefox');
-    }
+    final cfgDirs = PlatformServices.current.firefoxConfigDirsFor(browser, homeOverride: homeOverride);
     for (final dirPath in cfgDirs) {
       final cfgRoot = Directory(dirPath);
       if (!cfgRoot.existsSync()) continue;
       try {
-        for (final entry in cfgRoot.listSync()) {
-          if (entry is! Directory) continue;
-          final extJson = File('${entry.path}/extensions.json');
+        final extJsonCandidates = <File>[
+          File('${cfgRoot.path}/extensions.json'),
+          for (final entry in cfgRoot.listSync())
+            if (entry is Directory) File('${entry.path}/extensions.json'),
+        ];
+        for (final extJson in extJsonCandidates) {
           if (!extJson.existsSync()) continue;
           final parsed = jsonDecode(extJson.readAsStringSync());
           if (parsed is! Map || parsed['addons'] is! List) continue;
@@ -1169,6 +876,14 @@ class BrowserExtensionInstaller {
                 addon['userDisabled'] != true &&
                 addon['appDisabled'] != true) {
               hasAddonLoaded = true;
+              final rawVer = addon['version']?.toString().trim();
+              if (rawVer != null && rawVer.isNotEmpty) {
+                final cleanVer = rawVer.startsWith('v') ? rawVer.substring(1) : rawVer;
+                if (addonVersion == null ||
+                    ExtensionPackager.compareVersions(cleanVer, addonVersion) > 0) {
+                  addonVersion = cleanVer;
+                }
+              }
               break;
             }
           }
@@ -1178,7 +893,11 @@ class BrowserExtensionInstaller {
       if (hasAddonLoaded) break;
     }
 
-    return (proxyHealthy: proxyHealthy, hasAddonLoaded: hasAddonLoaded);
+    return (
+      proxyHealthy: proxyHealthy,
+      hasAddonLoaded: hasAddonLoaded,
+      addonVersion: addonVersion,
+    );
   }
 
   /// Returns true when the given Firefox/Gecko browser is protected by Guard CA/PAC proxy policy.
@@ -1217,16 +936,34 @@ class BrowserExtensionInstaller {
         sysCaPathOverride: sysCaPathOverride,
         sysPacPathOverride: sysPacPathOverride,
       );
-      final installed = ff.proxyHealthy || ff.hasAddonLoaded;
+      final expected = getExpectedExtensionVersion(homeOverride: homeOverride);
+      final exp = expected.startsWith('v') ? expected.substring(1) : expected;
+      final isOutdated = ff.hasAddonLoaded &&
+          ff.addonVersion != null &&
+          ExtensionPackager.compareVersions(ff.addonVersion!, exp) < 0;
+
+      if (isOutdated) {
+        final cur = ff.addonVersion!.startsWith('v')
+            ? ff.addonVersion!.substring(1)
+            : ff.addonVersion!;
+        return (
+          installed: false,
+          statusLabel: tr.extensaoDesatualizadaVersao(cur, exp),
+          pendingMessage: tr.extFirefoxPendenteAtualizar(cur, exp),
+        );
+      }
+
+      // If addon is loaded without version and proxy is not healthy, do not claim up-to-date (installed=false).
+      final installed = ff.proxyHealthy || (ff.hasAddonLoaded && ff.addonVersion != null);
       final String statusLabel;
       if (ff.proxyHealthy && ff.hasAddonLoaded) {
-        statusLabel = 'Extensão + Proxy Ativos';
+        statusLabel = tr.extensaoProxyAtivos;
       } else if (ff.proxyHealthy) {
-        statusLabel = 'Proxy Seletivo Ativo';
+        statusLabel = tr.proxySeletivoAtivo;
       } else if (ff.hasAddonLoaded) {
-        statusLabel = 'Extensão Ativa';
+        statusLabel = tr.extensaoAtiva;
       } else {
-        statusLabel = 'Requer Guard/Proxy';
+        statusLabel = tr.requerGuardProxy;
       }
       return (installed: installed, statusLabel: statusLabel, pendingMessage: null);
     }
@@ -1236,13 +973,13 @@ class BrowserExtensionInstaller {
 
     final String statusLabel;
     if (installed) {
-      statusLabel = 'Extensão Ativa';
+      statusLabel = tr.extensaoAtiva;
     } else if (pendingMessage != null) {
-      statusLabel = 'Aguardando Abrir/Reiniciar';
+      statusLabel = tr.aguardandoAbrirReiniciar;
     } else if (isChrome) {
-      statusLabel = 'Requer Guard / Ativação';
+      statusLabel = tr.requerGuardAtivacao;
     } else {
-      statusLabel = 'Pendente';
+      statusLabel = tr.pendente;
     }
 
     return (
@@ -1257,10 +994,9 @@ class BrowserExtensionInstaller {
     String? configDirOverride,
     String? expectedVersionOverride,
   }) {
-    final home = Platform.environment['HOME'] ?? '/tmp';
     final dirs = (configDirOverride != null && configDirOverride.isNotEmpty)
         ? <String>[configDirOverride]
-        : <String>['$home/.config/google-chrome', '$home/.config/chromium'];
+        : PlatformServices.current.defaultChromiumConfigDirs();
     for (final dirPath in dirs) {
       final diag = inspectChromiumProfiles(
         dirPath,
@@ -1294,7 +1030,15 @@ class BrowserExtensionInstaller {
 
     if (browser.family == 'firefox') {
       final ff = inspectFirefoxStatus(browser, homeOverride: homeOverride);
-      return ff.proxyHealthy || ff.hasAddonLoaded;
+      final expected = expectedVersionOverride ??
+          getExpectedExtensionVersion(homeOverride: homeOverride);
+      final exp = expected.startsWith('v') ? expected.substring(1) : expected;
+      if (ff.hasAddonLoaded &&
+          ff.addonVersion != null &&
+          ExtensionPackager.compareVersions(ff.addonVersion!, exp) < 0) {
+        return false;
+      }
+      return ff.proxyHealthy || (ff.hasAddonLoaded && ff.addonVersion != null);
     }
 
     return false;
@@ -1331,10 +1075,8 @@ class BrowserExtensionInstaller {
     }
 
     await cleanupLegacyUserFirefoxPolicies(homeOverride: homeOverride);
-    for (final spec in _browserSpecs.where((s) => s.family == 'firefox')) {
-      for (final rel in spec.relConfigDirs) {
-        await _removeFirefoxProfileXpis('$home/$rel');
-      }
+    for (final dir in PlatformServices.current.allFirefoxConfigDirs(homeOverride: homeOverride)) {
+      await _removeFirefoxProfileXpis(dir);
     }
   }
 

@@ -402,6 +402,7 @@
   "carregandoAplicativosInstalados": "Carregando aplicativos instalados...",
   "nenhumAplicativoEncontradoParaOFiltro": "Nenhum aplicativo encontrado para o filtro/tag.",
   "limparFiltroDeTag": "Limpar Filtro de Tag",
+  "filtrarPorTag": "Filtrar por tag",
   "jaNoGrupo": "Já no grupo",
   "tag": "+ Tag",
   "videosDessesTiposNaoDescontamO": "Vídeos desses tipos não descontam o tempo de tela do YouTube. Use o teto para limitar quanto tempo por dia fica isento (vazio = sem teto).",
@@ -1417,7 +1418,7 @@
   },
   "recolherItens": "Recolher itens",
   "expandirItens": "Expandir itens",
-  "editarGrupo": "Editar Grupo",
+  "editarGrupo": "Editar grupo",
   "removerGrupo": "Remover Grupo",
   "aplicativosProtegidosP0": "Aplicativos Protegidos ({p0}):",
   "@aplicativosProtegidosP0": {
@@ -1660,5 +1661,518 @@
     }
   },
   "textoAprovado": "Texto aprovado.",
-  "ok": "OK"
+  "ok": "OK",
+  "trayTempoRestante": "{name}: {time} restantes hoje",
+  "@trayTempoRestante": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "pilulaNaAreaDeTrabalho": "Pílula do Chronos na tela",
+  "pilulaNaAreaDeTrabalhoDescricao": "Fica na tela desde o login, por cima de tudo. Mostra o tempo do que está sendo contado e, com o navegador em foco, o site da aba atual. Clique para ver o painel; arraste para mover. Substitui a pílula que ficava dentro do navegador. Atalho: Alt+Shift+C mostra ou esconde a pílula (no Hyprland, registrado automaticamente).",
+  "pilulaEsconderSemContagem": "Esconder quando nada estiver sendo contado",
+  "pilulaOlhoAoEsconder": "Ao esconder, deixar um olho na tela",
+  "pilulaOlhoAoEsconderDescricao": "Desligado, o botão de esconder some com a pílula até ela ser religada aqui.",
+  "pilulaTransparencia": "Opacidade",
+  "pilulaTamanho": "Tamanho",
+  "pilulaVoltarAoCanto": "Voltar a pílula para o canto",
+  "pilulaVoltouAoCanto": "A pílula voltou para o canto inferior direito.",
+  "esconderPilula": "Esconder pílula",
+  "mostrarPilula": "Mostrar pílula",
+  "tempoDeTelaFocoAoVivo": "Tempo de Tela & Foco ao Vivo",
+  "onbAutoControleDesc": "Personalização de tempo de tela e bloqueios sob medida para seus hábitos.",
+  "onbParentalDesc": "Autoridade remota: Regras e limites controlados pelo dispositivo do responsável.",
+  "onbPaiDesc": "Acesso completo para alterar tempo de tela e aprovar tempo adicional.",
+  "onbDaemonDesc": "O daemon monitora janelas e mídia em segundo plano.",
+  "reinicieParaAplicarVersao": "Reinicie {browsers} para aplicar a versão v{version}.",
+  "@reinicieParaAplicarVersao": {
+    "placeholders": {
+      "browsers": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "desatualizada": "desatualizada",
+  "extPendenteReabra": "Extensão {from} -> v{to} pendente: feche e reabra o {browser}.",
+  "@extPendenteReabra": {
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      },
+      "browser": {
+        "type": "String"
+      }
+    }
+  },
+  "extPendenteAbra": "Extensão {from} -> v{to} pendente: abra o {browser}.",
+  "@extPendenteAbra": {
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      },
+      "browser": {
+        "type": "String"
+      }
+    }
+  },
+  "politicaReabra": "Política v{version} configurada: feche e reabra o {browser} para baixar a extensão.",
+  "@politicaReabra": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "browser": {
+        "type": "String"
+      }
+    }
+  },
+  "politicaAbra": "Política v{version} configurada: abra o {browser} para baixar a extensão.",
+  "@politicaAbra": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "browser": {
+        "type": "String"
+      }
+    }
+  },
+  "extensaoProxyAtivos": "Extensão + Proxy Ativos",
+  "proxySeletivoAtivo": "Proxy Seletivo Ativo",
+  "requerGuardProxy": "Requer Guard/Proxy",
+  "aguardandoAbrirReiniciar": "Aguardando Abrir/Reiniciar",
+  "requerGuardAtivacao": "Requer Guard / Ativação",
+  "pendente": "Pendente",
+  "falhaBaixarAtualizacao": "Falha ao baixar a atualização (HTTP {code})",
+  "@falhaBaixarAtualizacao": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "pacoteNaoConfereAssinatura": "O pacote baixado não confere com a assinatura da release (SHA-256).",
+  "falhaExtrairAtualizacao": "Falha ao extrair a atualização: {error}",
+  "@falhaExtrairAtualizacao": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "hojeNaoDescontou": "Hoje — não descontou do tempo de tela",
+  "fonteExtensaoNaoEncontrada": "Fonte chronos_extension não encontrada.",
+  "falhaChaveRsa": "Falha ao gerar chave RSA da extensão: {error}",
+  "@falhaChaveRsa": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "falhaCompactarExtensao": "Falha ao compactar extensão Chromium: {error}",
+  "@falhaCompactarExtensao": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "falhaAplicarCodigo": "Falha ao aplicar (código {code}).",
+  "@falhaAplicarCodigo": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "falhaAplicar": "Falha ao aplicar: {error}",
+  "@falhaAplicar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "falhaDnsCodigo": "Falha ao aplicar o DNS família (código {code}).",
+  "@falhaDnsCodigo": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "falhaDns": "Falha ao aplicar o DNS família: {error}",
+  "@falhaDns": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "installGuardNaoEncontrado": "Script install-guard.sh não encontrado nos assets do Chronos.",
+  "guardInstaladoPoliticas": "Chronos Guard instalado e políticas aplicadas em todos os navegadores!",
+  "autenticacaoCancelada": "Autenticação administrativa cancelada pelo usuário.",
+  "polkitIndisponivel": "Agente gráfico do Polkit indisponível nesta sessão. Use o fallback manual no terminal.",
+  "falhaPkexec": "Falha na instalação via pkexec: {error}",
+  "@falhaPkexec": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "falhaInstalarGuard": "Falha ao instalar Guard (código {code}).",
+  "@falhaInstalarGuard": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "erroIniciarPkexec": "Erro ao iniciar autenticação pkexec: {error}",
+  "@erroIniciarPkexec": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "navegadoresConfiguradosGuard": "Navegadores configurados e proteção Guard aplicada com sucesso!",
+  "remocaoBloqueadaNuke": "Remoção bloqueada: Modo Nuke ativo. Aguarde o tempo expirar.",
+  "remocaoBloqueadaAntiBurla": "Remoção bloqueada: Anti-Burla ativo. Conclua o desafio antes de remover.",
+  "nenhumGuardLimpeza": "Nenhum Guard de sistema instalado; limpeza de perfil concluída.",
+  "guardRemovido": "Chronos Guard e políticas dos navegadores removidos com sucesso.",
+  "falhaRemoverGuard": "Falha ao remover Guard: {error}",
+  "@falhaRemoverGuard": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "autenticacaoCanceladaCodigo": "Autenticação administrativa cancelada (código {code}).",
+  "@autenticacaoCanceladaCodigo": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "erroDesinstalarGuard": "Erro ao executar desinstalação do Guard: {error}",
+  "@erroDesinstalarGuard": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "politicasAplicadasConfirmeReinicio": "Políticas aplicadas! Confirme o reinício para {browsers}.",
+  "@politicasAplicadasConfirmeReinicio": {
+    "placeholders": {
+      "browsers": {
+        "type": "String"
+      }
+    }
+  },
+  "bloquearYoutubePlayables": "Bloquear Playables",
+  "ocultaPlayablesDoYoutube": "Oculta a seção e os mini-jogos Playables do YouTube e bloqueia /playables.",
+  "styleMinimalSlateName": "Minimalista",
+  "styleMinimalSlateDesc": "Superfícies neutras, respiro amplo, bordas finas e zero ruído visual",
+  "styleIosCleanName": "Estilo iOS",
+  "styleIosCleanDesc": "Agrupamentos arredondados, azul sistema e hierarquia visual nítida",
+  "styleTechOpsName": "Tecnológico",
+  "styleTechOpsDesc": "Painel denso com tipografia monoespelhada, ciano e verde terminal",
+  "styleWarmStudioName": "Warm Studio",
+  "styleWarmStudioDesc": "Tons terrosos quentes, curvas suaves e sensação editorial acolhedora",
+  "styleBrutalistName": "Brutalista",
+  "styleBrutalistDesc": "Contornos pretos marcantes de 2px, sombras duras e tipografia expressiva",
+  "stylePlayfulName": "Lúdico",
+  "stylePlayfulDesc": "Cantos bem arredondados, cores pastéis e visual amigável e descontraído",
+  "styleAuroraName": "Aurora",
+  "styleAuroraDesc": "Fundo escuro profundo com degradê violeta e ciano translúcido",
+  "styleHighContrastName": "Alto Contraste",
+  "styleHighContrastDesc": "Contraste máximo ≥ 7:1, foco reforçado e tipografia ultra legível",
+  "backupDasConfiguracoes": "Backup das configurações",
+  "backupDescricao": "Exporte ou restaure suas regras, lista branca e preferências em ~/Documents/chronos-backup-*.json.",
+  "exportarConfiguracoes": "Exportar",
+  "importarConfiguracoes": "Importar",
+  "exportandoBackup": "Exportando...",
+  "importandoBackup": "Importando...",
+  "backupsEncontrados": "Backups em ~/Documents e ~/Downloads",
+  "nenhumBackupEncontrado": "Nenhum arquivo chronos-backup-*.json encontrado em ~/Documents ou ~/Downloads.",
+  "caminhoManualDoBackup": "Caminho do arquivo de backup",
+  "caminhoManualPlaceholder": "/home/usuario/Documents/chronos-backup-20261120-1200.json",
+  "importarDoCaminho": "Importar caminho",
+  "atualizarLista": "Atualizar lista",
+  "antiBurlaAtivoImportacaoBloqueada": "Anti-Burla ativo: a importação de backup fica bloqueada até você desativar o Anti-Burla.",
+  "confirmarImportacaoBackup": "Importar configurações?",
+  "confirmarImportacaoBackupMensagem": "As regras, grupos da lista branca e preferências de \"{fileName}\" serão mesclados às configurações atuais (itens existentes fora do backup são mantidos).",
+  "@confirmarImportacaoBackupMensagem": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "backupResumoImportado": "Importado: {rules} regra(s), {groups} grupo(s) e {configs} preferência(s).",
+  "@backupResumoImportado": {
+    "placeholders": {
+      "rules": {
+        "type": "int"
+      },
+      "groups": {
+        "type": "int"
+      },
+      "configs": {
+        "type": "int"
+      }
+    }
+  },
+  "backupExportadoPara": "Backup salvo em {path}",
+  "@backupExportadoPara": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "pomodoroTitulo": "Modo Foco (Pomodoro)",
+  "pomodoroDescricao": "Durante o foco, todos os apps e sites com regra ficam bloqueados; na pausa, tudo é liberado.",
+  "pomodoroFoco": "Foco",
+  "pomodoroPausa": "Pausa",
+  "pomodoroCiclos": "Ciclos",
+  "pomodoroIniciar": "Iniciar",
+  "pomodoroParar": "Parar",
+  "pomodoroParado": "Pomodoro encerrado.",
+  "pomodoroFaseFoco": "Foco — tudo bloqueado",
+  "pomodoroFasePausa": "Pausa — liberado",
+  "pomodoroCicloXdeY": "Ciclo {x} de {y}",
+  "@pomodoroCicloXdeY": {
+    "placeholders": {
+      "x": {
+        "type": "int"
+      },
+      "y": {
+        "type": "int"
+      }
+    }
+  },
+  "pomodoroMinutos": "{n} min",
+  "@pomodoroMinutos": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "pomodoroNotifFoco": "Foco do ciclo {x} de {y}: tudo bloqueado.",
+  "@pomodoroNotifFoco": {
+    "placeholders": {
+      "x": {
+        "type": "int"
+      },
+      "y": {
+        "type": "int"
+      }
+    }
+  },
+  "pomodoroNotifPausa": "Pausa de {n} min: liberado.",
+  "@pomodoroNotifPausa": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "pomodoroNotifFim": "Sessão de foco concluída!",
+  "pomodoroErroAntiBurla": "O Anti-Burla está ativo: não é possível parar o Pomodoro agora.",
+  "pomodoroErroGenerico": "Não foi possível concluir a ação do Pomodoro.",
+  "motivoPomodoro": "Foco do Pomodoro em andamento.",
+  "aparencia": "Aparência",
+  "cobrirATela": "Cobrir a tela",
+  "censurarSoAImagem": "Censurar só a imagem",
+  "temaEscuroCurto": "Escuro",
+  "temaClaroCurto": "Claro",
+  "configBuscarHint": "Buscar nas configurações",
+  "configBuscarNenhum": "Nenhuma configuração encontrada para “{q}”.",
+  "configBuscarLimpar": "Limpar busca",
+  "@configBuscarNenhum": {
+    "placeholders": {
+      "q": {
+        "type": "String"
+      }
+    }
+  },
+  "desfazer": "Desfazer",
+  "exclusaoDesfeita": "Exclusão desfeita.",
+  "naoFoiPossivelDesfazer": "Não foi possível desfazer a exclusão.",
+  "statusBloqueado": "BLOQUEADO",
+  "extensaoAtiva": "Extensão Ativa",
+  "@extensaoAtiva": {},
+  "extensaoDesatualizadaVersao": "Desatualizada (v{current} → v{expected})",
+  "@extensaoDesatualizadaVersao": {
+    "placeholders": {
+      "current": {
+        "type": "String"
+      },
+      "expected": {
+        "type": "String"
+      }
+    }
+  },
+  "extFirefoxPendenteAtualizar": "Extensão desatualizada (v{current} → v{expected}): o Firefox atualiza sozinho pelo servidor local; se não atualizar, feche e reabra o navegador ou reinstale a extensão.",
+  "@extFirefoxPendenteAtualizar": {
+    "placeholders": {
+      "current": {
+        "type": "String"
+      },
+      "expected": {
+        "type": "String"
+      }
+    }
+  },
+  "fecharJanela": "Fechar a janela",
+  "sensibilidade": "Sensibilidade",
+  "sensibilidadeSoExplicito": "Só explícito",
+  "sensibilidadeEquilibrado": "Equilibrado",
+  "sensibilidadeRigoroso": "Rigoroso",
+  "homeConsumido": "Consumido",
+  "homeCotaDiaria": "Cota diária",
+  "homeReinicio": "Reinício",
+  "homeHoje": "Hoje",
+  "homeTotalHoje": "Total hoje",
+  "homeTopDistracoes": "Mais usados (7 dias)",
+  "homeNenhumUsoHoje": "Nenhum uso monitorado hoje. Foco total!",
+  "limiaresAvancado": "Avançado",
+  "limiarPorn": "Pornografia",
+  "limiarHentai": "Hentai",
+  "limiarSexy": "Sugestivo (Sexy)",
+  "limiarCombinado": "Combinado (soma)",
+  "limiaresDicaAntiBurla": "Anti-Burla ativo: cada limiar só pode diminuir.",
+  "exportarCsv": "Exportar CSV",
+  "historicoExportadoPara": "Histórico exportado para '{path}'.",
+  "erroExportarHistorico": "Erro ao exportar histórico: {error}",
+  "@historicoExportadoPara": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "@erroExportarHistorico": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "motivoBloqueioLabel": "Por que você está bloqueando isto?",
+  "motivoBloqueioHint": "Ex.: preciso focar nos estudos (opcional)",
+  "motivo": "Motivo",
+  "contratoAdminTitulo": "Contrato de administrador",
+  "contratoAdminDescricaoSelfControl": "Ao confirmar, o Chronos Guard vai restringir temporariamente seus privilégios de administrador (removendo sua conta dos grupos de admin como wheel/sudo) enquanto o Anti-Burla estiver ativo. Manutenção normal continua permitida (atualizar o sistema, montar discos, rede, impressoras e serviços comuns). Acesso root pleno (su, sudo -i, editores como root) e alterações no Chronos ficam bloqueados. As permissões originais voltam automaticamente ao concluir o desafio ou quando o Modo Nuke expirar.",
+  "contratoAdminDescricaoParental": "Ao confirmar, o Chronos Guard vai restringir os privilégios de administrador desta conta durante o contrato parental. Manutenção normal continua permitida (atualizar o sistema, montar discos, rede, impressoras e serviços comuns). A liberação só ocorre com autorização do responsável.",
+  "contratoAdminAvisoSenha": "Ao prosseguir, o sistema pedirá sua senha de administrador uma única vez (o Chronos nunca a armazena).",
+  "contratoAdminCheckbox": "Aplicar contrato de administrador (impede desinstalar ou parar o Chronos)",
+  "contratoAdminGuardAusente": "O Chronos Guard ainda não está instalado no sistema; o Anti-Burla será ativado sem restrição de administrador no sistema.",
+  "contratoAdminAplicado": "Contrato de administrador aplicado.",
+  "contratoAdminFalha": "Não foi possível aplicar o contrato de administrador: {erro}",
+  "contratoAdminCancelado": "Autorização do contrato de administrador cancelada. O Anti-Burla foi ativado no app, mas sem restrição de admin no sistema.",
+  "simboloDoGrupo": "Símbolo do grupo",
+  "escolherSimbolo": "Escolher",
+  "escolherSimboloDoGrupo": "Escolher símbolo do grupo",
+  "removerSimboloCustomizado": "Remover símbolo customizado",
+  "usarIconePadrao": "Usar ícone padrão",
+  "padraoConformeTipo": "Padrão (conforme tipo)",
+  "@contratoAdminFalha": {
+    "placeholders": {
+      "erro": {
+        "type": "String"
+      }
+    }
+  },
+  "pilulaEsconderTelaCheiaCompartilhamento": "Esconder em tela cheia ao compartilhar",
+  "pilulaEsconderTelaCheiaCompartilhamentoDescricao": "Oculta a pílula quando a janela em foco está em tela cheia durante compartilhamento de tela.",
+  "adicionarItensAListaBranca": "Adicionar itens à lista branca",
+  "itensDaListaBranca": "Itens da Lista Branca",
+  "nenhumItemNaListaBranca": "Nenhum item na lista branca.\nApps e sites na lista branca são protegidos contra bloqueios e finalizações.",
+  "homeStreakLabel": "🔥 {current} dias seguidos na meta · recorde {best}",
+  "appConflitoDias": "{app} já está em '{group}' em {days}.",
+  "@appConflitoDias": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "group": {
+        "type": "String"
+      },
+      "days": {
+        "type": "String"
+      }
+    }
+  },
+  "bloquearGuiaAnonima": "Bloquear guia anônima",
+  "impedeJanelasAnonimasPrivadas": "Impede janelas anônimas/privadas em todos os navegadores{p0}. Liberar pede senha de administrador e fica bloqueado com o Anti-Burla ativo.",
+  "@impedeJanelasAnonimasPrivadas": {
+    "placeholders": {
+      "p0": {
+        "type": "Object"
+      }
+    }
+  },
+  "bloquearModoConvidado": "Bloquear modo convidado (e novos perfis)",
+  "impedeModoConvidadoENovosPerfis": "Impede o modo convidado e a criação de novos perfis no Chrome/Chromium{p0}. Liberar pede senha de administrador e fica bloqueado com o Anti-Burla ativo.",
+  "@impedeModoConvidadoENovosPerfis": {
+    "placeholders": {
+      "p0": {
+        "type": "Object"
+      }
+    }
+  },
+  "modoConvidadoBloqueadoNosNavegadores": "Modo convidado bloqueado nos navegadores.",
+  "modoConvidadoLiberado": "Modo convidado liberado.",
+  "tonsDeCinzaTitulo": "Tons de cinza",
+  "tonsDeCinzaDescricao": "Reduza o apelo visual da tela manualmente ou na hora de desacelerar.",
+  "tonsDeCinzaModoManual": "Modo manual (sempre ativo)",
+  "tonsDeCinzaModoManualDesc": "Mantém o alcance selecionado em preto e branco o tempo todo.",
+  "tonsDeCinzaAlcance": "Alcance",
+  "tonsDeCinzaAlcanceNavegador": "Navegador",
+  "tonsDeCinzaAlcancePcInteiro": "PC inteiro",
+  "tonsDeCinzaAlcanceAmbos": "Ambos",
+  "tonsDeCinzaPcIndisponivel": "PC inteiro disponível apenas no Linux com Hyprland.",
+  "tonsDeCinzaHoraDeDesacelerar": "Hora de desacelerar",
+  "tonsDeCinzaHoraDeDesacelerarDesc": "Sobe gradualmente até 100% em {minutes} min antes do horário e mantém até 06:00.",
+  "@tonsDeCinzaHoraDeDesacelerarDesc": {
+    "placeholders": {
+      "minutes": {
+        "type": "Object"
+      }
+    }
+  },
+  "tonsDeCinzaHorarioAlvo": "Horário",
+  "tonsDeCinzaIntensidadeAtual": "Intensidade atual: {pct}%",
+  "@tonsDeCinzaIntensidadeAtual": {
+    "placeholders": {
+      "pct": {
+        "type": "Object"
+      }
+    }
+  },
+  "tonsDeCinzaDesligado": "Desligado",
+  "tonsDeCinzaManualResumo": "Manual"
 }

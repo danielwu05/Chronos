@@ -1,12 +1,26 @@
 import 'package:chronos_app/services/app_locale.dart';
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+
+import 'chronos_dropdown.dart';
+import 'chronos_wheel_picker.dart';
+import 'rule_icons.dart';
+import 'rules_view.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
+import '../services/whitelist_service.dart';
+import '../theme/chronos_icons.dart';
+
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/src/rust/api/youtube.dart';
 import 'package:chronos_app/src/rust/api/holidays.dart';
+
+import '../theme/breakpoints.dart';
+import '../theme/theme_context.dart';
 
 class BlockConfigResult {
   final String entityId;
@@ -17,9 +31,16 @@ class BlockConfigResult {
   final String pattern; // JSON string {"apps": [...], "sites": [...]}
   final bool isCompletelyBlocked;
   final int? weekendQuotaSeconds;
+
   /// Holiday quota (holiday > weekend > weekday); null = use the normal/weekend quota.
   final int? holidayQuotaSeconds;
   final String? scheduleJson;
+
+  /// Optional "why" typed by the user; null = leave unchanged.
+  final String? reason;
+
+  /// Optional icon name chosen by the user (e.g. 'sports_esports'); null = default icon.
+  final String? icon;
 
   BlockConfigResult({
     required this.entityId,
@@ -32,14 +53,12 @@ class BlockConfigResult {
     this.weekendQuotaSeconds,
     this.holidayQuotaSeconds,
     this.scheduleJson,
+    this.reason,
+    this.icon,
   });
 }
 
-enum BlockDialogMode {
-  full,
-  timeOnly,
-  appsOnly,
-}
+enum BlockDialogMode { full, timeOnly, appsOnly }
 
 class AddBlockDialog extends StatefulWidget {
   final String defaultMode;
@@ -66,6 +85,7 @@ class AddBlockDialog extends StatefulWidget {
     bool isWhitelist = false,
     WhitelistGroupDto? initialWhitelistGroup,
     BlockDialogMode dialogMode = BlockDialogMode.full,
+    Future<List<InstalledAppDto>> Function()? installedAppsLoader,
   }) {
     return showDialog<BlockConfigResult>(
       context: context,
@@ -76,12 +96,308 @@ class AddBlockDialog extends StatefulWidget {
         isWhitelist: isWhitelist,
         initialWhitelistGroup: initialWhitelistGroup,
         dialogMode: dialogMode,
+        installedAppsLoader: installedAppsLoader,
       ),
     );
   }
 
+  /// Active ISO days (1 = Mon .. 7 = Sun) parsed from `scheduleJson`; empty/missing = all 7 days.
+  static Set<int> activeDaysFromScheduleJson(String? scheduleJson) {
+    final raw = scheduleJson?.trim() ?? '';
+    if (raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded['days'] is List) {
+          final days = <int>{};
+          for (final d in decoded['days'] as List) {
+            if (d is num) {
+              final v = d.toInt();
+              if (v >= 1 && v <= 7) days.add(v);
+            }
+          }
+          if (days.isNotEmpty) return days;
+        }
+      } catch (_) {}
+    }
+    return {1, 2, 3, 4, 5, 6, 7};
+  }
+
+  static const Set<String> _kPwaWmPrefixes = {
+    'chrome-',
+    'chromium-',
+    'brave-',
+    'msedge-',
+    'vivaldi-',
+    'opera-',
+    'helium-',
+  };
+
+  static const Set<String> _kBrowserAppExecs = {
+    'chromium',
+    'chromium-browser',
+    'google-chrome',
+    'google-chrome-stable',
+    'google-chrome-beta',
+    'google-chrome-unstable',
+    'brave',
+    'brave-browser',
+    'microsoft-edge',
+    'microsoft-edge-stable',
+    'opera',
+    'vivaldi',
+    'vivaldi-stable',
+    'helium',
+    'com.google.chrome',
+    'org.chromium.chromium',
+    'com.brave.browser',
+    'com.microsoft.edge',
+  };
+
+  static String? _normalizeHost(String raw) {
+    var h = raw.trim().toLowerCase();
+    while (h.startsWith('www.')) {
+      h = h.substring(4);
+    }
+    while (h.endsWith('.')) {
+      h = h.substring(0, h.length - 1);
+    }
+    if (h.isEmpty ||
+        !h.contains('.') ||
+        h.contains(RegExp(r'[\s/\\?#]')) ||
+        h.startsWith('.')) {
+      return null;
+    }
+    return h;
+  }
+
+  static String? _extractUrlHost(String url) {
+    final lower = url.trim().toLowerCase();
+    String? rest;
+    if (lower.startsWith('https://')) {
+      rest = lower.substring(8);
+    } else if (lower.startsWith('http://')) {
+      rest = lower.substring(7);
+    } else if (lower.startsWith('webapp://')) {
+      rest = lower.substring(9);
+    }
+    if (rest == null) return null;
+    final hostPort = rest.split(RegExp(r'[/?#]')).first;
+    final host = hostPort.split(':').first;
+    return _normalizeHost(host);
+  }
+
+  static String? _extractHostFromPwaWmClass(String wmClass) {
+    final lower = wmClass.trim().toLowerCase();
+    for (final prefix in _kPwaWmPrefixes) {
+      if (lower.startsWith(prefix)) {
+        final rest = lower.substring(prefix.length);
+        final dunder = rest.indexOf('__');
+        if (dunder != -1) {
+          return _normalizeHost(rest.substring(0, dunder));
+        }
+        if (rest.endsWith('-default')) {
+          return _normalizeHost(rest.substring(0, rest.length - '-default'.length));
+        }
+        final profileIdx = rest.lastIndexOf('-profile_');
+        if (profileIdx != -1) {
+          return _normalizeHost(rest.substring(0, profileIdx));
+        }
+      }
+    }
+    return null;
+  }
+
+  static bool _isPwaWmClass(String wmClass) {
+    final lower = wmClass.trim().toLowerCase();
+    return (lower.startsWith('crx_') && lower.length > 4) ||
+        (lower.startsWith('ffpwa-') && lower.length > 6) ||
+        _extractHostFromPwaWmClass(lower) != null;
+  }
+
+  static List<String> _splitExecTokens(String cmd) {
+    final out = <String>[];
+    final cur = StringBuffer();
+    String? quote;
+    for (var i = 0; i < cmd.length; i++) {
+      final c = cmd[i];
+      if (quote != null) {
+        if (c == '\\' && quote == '"' && i + 1 < cmd.length) {
+          cur.write(cmd[++i]);
+        } else if (c == quote) {
+          quote = null;
+        } else {
+          cur.write(c);
+        }
+      } else {
+        if (c == '"' || c == "'") {
+          quote = c;
+        } else if (c.trim().isEmpty) {
+          if (cur.isNotEmpty) {
+            out.add(cur.toString());
+            cur.clear();
+          }
+        } else {
+          cur.write(c);
+        }
+      }
+    }
+    if (cur.isNotEmpty) out.add(cur.toString());
+    return out;
+  }
+
+  static String? _parseWebAppConflictKey(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final lower = trimmed.toLowerCase();
+
+    if (lower.startsWith('webapp://')) {
+      final rest = lower.substring('webapp://'.length);
+      final idx = rest.indexOf('#wmclass=');
+      final urlPart = idx == -1 ? rest : rest.substring(0, idx);
+      final wmPart = idx == -1 ? null : rest.substring(idx + '#wmclass='.length).trim();
+      final host = _extractUrlHost('webapp://$urlPart') ??
+          (wmPart != null && wmPart.isNotEmpty ? _extractHostFromPwaWmClass(wmPart) : null);
+      if (host != null) return 'webapp:$host';
+      if (wmPart != null && wmPart.isNotEmpty) return 'webapp:$wmPart';
+      return null;
+    }
+
+    if (lower.startsWith('webapp:')) {
+      var wm = lower.substring('webapp:'.length);
+      if (wm.startsWith('wmclass=')) wm = wm.substring('wmclass='.length);
+      wm = wm.trim();
+      if (wm.isEmpty) return null;
+      final host = _extractHostFromPwaWmClass(wm) ?? _extractUrlHost('webapp://$wm');
+      return 'webapp:${host ?? wm}';
+    }
+
+    if (lower.startsWith('https://') || lower.startsWith('http://')) {
+      final host = _extractUrlHost(lower);
+      return host != null ? 'webapp:$host' : null;
+    }
+
+    if (!lower.contains(' ') && _isPwaWmClass(lower)) {
+      final host = _extractHostFromPwaWmClass(lower);
+      return 'webapp:${host ?? lower}';
+    }
+
+    if (lower == 'omarchy-launch-webapp' ||
+        lower.startsWith('omarchy-webapp-handler-') ||
+        lower.contains('omarchy-launch-webapp') ||
+        lower.contains('--app=') ||
+        lower.contains('--app ') ||
+        lower.contains('--app-id=') ||
+        lower.contains('--app-id ')) {
+      final tokens = _splitExecTokens(trimmed);
+      var i = 0;
+      while (i < tokens.length) {
+        final tok = tokens[i];
+        final base = tok.split(RegExp(r'[/\\]')).last.toLowerCase();
+        if (base == 'env' || base == 'chronos-launcher-env' || base == 'uwsm-app' || tok == '--') {
+          i++;
+          continue;
+        }
+        if (tok.contains('=') && !tok.startsWith('-')) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      final rest = tokens.sublist(i);
+      if (rest.isNotEmpty) {
+        final firstBase = rest[0].split(RegExp(r'[/\\]')).last.toLowerCase();
+        String? classOpt;
+        String? appUrl;
+        String? appId;
+        for (var idx = 1; idx < rest.length; idx++) {
+          final arg = rest[idx];
+          final al = arg.toLowerCase();
+          if (al.startsWith('--app=') && al.length > 6) {
+            appUrl = arg.substring(6);
+          } else if (al == '--app' && idx + 1 < rest.length) {
+            appUrl = rest[++idx];
+          } else if (al.startsWith('--app-id=') && al.length > 9) {
+            appId = arg.substring(9);
+          } else if (al == '--app-id' && idx + 1 < rest.length) {
+            appId = rest[++idx];
+          } else if (al.startsWith('--class=') && al.length > 8) {
+            classOpt = arg.substring(8);
+          } else if (al == '--class' && idx + 1 < rest.length) {
+            classOpt = rest[++idx];
+          }
+        }
+        if (firstBase == 'omarchy-launch-webapp') {
+          for (final a in rest.skip(1)) {
+            final al = a.toLowerCase();
+            if (al.startsWith('https://') || al.startsWith('http://')) {
+              final host = _extractUrlHost(al);
+              if (host != null) return 'webapp:$host';
+            }
+          }
+        }
+        final isBrowser = _kBrowserAppExecs.contains(firstBase) ||
+            (firstBase == 'flatpak' &&
+                rest.length >= 3 &&
+                rest[1] == 'run' &&
+                _kBrowserAppExecs.contains(rest[2].toLowerCase()));
+        if (isBrowser || appUrl != null || appId != null) {
+          if (appUrl != null) {
+            final host = _extractUrlHost(appUrl);
+            if (host != null) return 'webapp:$host';
+          }
+          if (appId != null) {
+            if (classOpt != null && classOpt.trim().isNotEmpty) {
+              final clsHost = _extractHostFromPwaWmClass(classOpt);
+              return 'webapp:${clsHost ?? classOpt.trim().toLowerCase()}';
+            }
+            return 'webapp:crx_${appId.toLowerCase()}';
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Normalized app identity matching `rust/src/conflicts.rs` (`webapp:<host>` or binary basename).
+  static String normalizeAppConflictKey(String name, String exec) {
+    final trimmedExec = exec.trim();
+    final raw = trimmedExec.isNotEmpty ? trimmedExec : name.trim();
+    final webKey = _parseWebAppConflictKey(raw);
+    if (webKey != null) return webKey;
+
+    final lower = raw.toLowerCase();
+    if (lower.startsWith('steam://') ||
+        lower.startsWith('heroic://') ||
+        lower.startsWith('lutris:')) {
+      return lower;
+    }
+    final parts = _splitExecTokens(raw);
+    var binPart = '';
+    if (parts.length >= 3 && parts[0].toLowerCase() == 'flatpak' && parts[1] == 'run') {
+      binPart = parts[2].split('.').last;
+    } else if (parts.isNotEmpty) {
+      binPart = parts[0];
+    }
+    final base = binPart.split(RegExp(r'[/\\]')).last.toLowerCase();
+    if (base.isNotEmpty) return base;
+    return raw.toLowerCase();
+  }
+
   @override
   State<AddBlockDialog> createState() => _AddBlockDialogState();
+}
+
+class _AppRuleUsage {
+  final String ruleId;
+  final String ruleName;
+  final Set<int> activeDays;
+  final bool isWhitelist;
+  const _AppRuleUsage({
+    required this.ruleId,
+    required this.ruleName,
+    required this.activeDays,
+    this.isWhitelist = false,
+  });
 }
 
 class _SavedAppRef {
@@ -100,18 +416,38 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
 
   // Dados do Aplicativo Instalado
   List<InstalledAppDto> _installedApps = [];
+  /// Normalized app identities in a whitelist or in another rule that blocks all 7 days:
+  /// hidden from the picker.
+  Set<String> _hiddenAppKeys = {};
+  /// Normalized app identities in other rules that block only a subset of days.
+  Map<String, List<_AppRuleUsage>> _partialAppUsages = {};
+  String? _appConflictNotice;
+  String? _saveConflictNotice;
   bool _loadingApps = false;
   final List<_SavedAppRef> _pendingAppEntries = [];
+
+  // Snapshot of initial rule state (used to preserve unchanged pattern/schedule under Anti-Burla
+  // and avoid blocking edits to unrelated fields on pre-existing rules).
+  Set<String> _initialRuleAppKeys = {};
+  List<String> _initialSiteItems = [];
+  List<String> _initialKeywordItems = [];
+  Set<int> _initialRuleDays = {1, 2, 3, 4, 5, 6, 7};
+  String _initialScheduleSignature = '';
 
   // Dados do Bloqueio Escolhido
   String _selectedId = '';
   String _selectedName = '';
   String _selectedPattern = '';
   String _targetType = 'GROUP';
+  String? _selectedIcon;
 
   // Configuração de Sessão Unificada
-  final TextEditingController _groupNameController = TextEditingController(text: '');
+  final TextEditingController _groupNameController = TextEditingController(
+    text: '',
+  );
   final TextEditingController _groupSearchController = TextEditingController();
+  late final TextEditingController _reasonController =
+      TextEditingController(text: widget.initialRule?.reason ?? '');
   final Set<String> _selectedAppKeys = {};
   final Map<String, InstalledAppDto> _selectedAppObjects = {};
   final Set<String> _lockedAppIdentities = {};
@@ -244,7 +580,9 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                 _ytTypes[t.trim()] = null;
               } else if (t is Map && (t['type'] ?? '').toString().isNotEmpty) {
                 final cap = t['cap_minutes'];
-                _ytTypes[t['type'].toString()] = cap is int && cap > 0 ? cap : null;
+                _ytTypes[t['type'].toString()] = cap is int && cap > 0
+                    ? cap
+                    : null;
               }
             }
           }
@@ -255,7 +593,9 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
         final t = p.trim();
         if (t.isEmpty) continue;
         final upper = fallbackTargetType.toUpperCase();
-        if (upper == 'SITE' || upper == 'KEYWORD' || upper == 'SITE_GROUP' ||
+        if (upper == 'SITE' ||
+            upper == 'KEYWORD' ||
+            upper == 'SITE_GROUP' ||
             (t.contains('.') && !t.endsWith('.exe'))) {
           addSite(t);
         } else {
@@ -280,13 +620,39 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
     }
   }
 
+  static String _presetForDays(Set<int> days) {
+    if (days.length == 7) return 'ALL';
+    if (days.length == 5 &&
+        days.containsAll(const {1, 2, 3, 4, 5})) {
+      return 'WEEKDAYS';
+    }
+    if (days.length == 2 && days.containsAll(const {6, 7})) {
+      return 'WEEKENDS';
+    }
+    return 'CUSTOM';
+  }
+
+  String _currentScheduleSignature() {
+    final sortedDays = _selectedDays.toList()..sort();
+    return jsonEncode({
+      'preset': _daysPreset,
+      'days': sortedDays,
+      'weekend': _customWeekendQuota ? _weekendQuotaMinutes : null,
+      'tw_en': _timeWindowEnabled,
+      'tw_s': _formatTimeOfDay(_timeWindowStart),
+      'tw_e': _formatTimeOfDay(_timeWindowEnd),
+      'tw_m': _timeWindowMode,
+      'nm': _notifyEnabled ? _notifyMode : 'none',
+      'ni': _notifyIntervalMins,
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     _step = widget.dialogMode == BlockDialogMode.timeOnly ? 1 : 0;
     _groupSearchController.addListener(_onGroupSearchChanged);
     final lockExisting = widget.dialogMode == BlockDialogMode.appsOnly;
-    _loadInstalledApps();
 
     if (widget.initialWhitelistGroup != null) {
       final wl = widget.initialWhitelistGroup!;
@@ -304,7 +670,8 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       _selectedName = r.displayName;
       _groupNameController.text = r.displayName;
       _selectedPattern = r.pattern;
-      _targetType = 'GROUP';
+      _targetType = r.targetType;
+      _selectedIcon = r.icon;
       _quotaMinutes = (r.dailyQuotaSeconds ~/ 60).clamp(0, 1440);
       _isCompletelyBlocked = r.isBlockedCompletely;
 
@@ -313,6 +680,12 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
         fallbackTargetType: r.targetType,
         lockExisting: lockExisting,
       );
+      _initialRuleAppKeys = {
+        for (final app in _selectedAppObjects.values)
+          AddBlockDialog.normalizeAppConflictKey(app.name, app.exec),
+      };
+      _initialSiteItems = List<String>.of(_siteGroupItems);
+      _initialKeywordItems = List<String>.of(_keywordGroupItems);
 
       if (r.weekendQuotaSeconds != null && r.weekendQuotaSeconds! > 0) {
         _customWeekendQuota = true;
@@ -330,25 +703,41 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       if (r.scheduleJson != null && r.scheduleJson!.isNotEmpty) {
         try {
           final map = jsonDecode(r.scheduleJson!);
-          if (map['preset'] is String) _daysPreset = map['preset'];
           if (map['days'] is List) {
-            _selectedDays.clear();
+            final parsedDays = <int>{};
             for (final d in map['days']) {
-              if (d is int) _selectedDays.add(d);
+              if (d is num) {
+                final v = d.toInt();
+                if (v >= 1 && v <= 7) parsedDays.add(v);
+              }
+            }
+            if (parsedDays.isNotEmpty) {
+              _selectedDays
+                ..clear()
+                ..addAll(parsedDays);
             }
           }
+          _daysPreset = map['preset'] is String
+              ? map['preset'] as String
+              : _presetForDays(_selectedDays);
           if (map['time_window_enabled'] == true) {
             _timeWindowEnabled = true;
             if (map['time_window_start'] is String) {
               final parts = (map['time_window_start'] as String).split(':');
               if (parts.length >= 2) {
-                _timeWindowStart = TimeOfDay(hour: int.tryParse(parts[0]) ?? 8, minute: int.tryParse(parts[1]) ?? 0);
+                _timeWindowStart = TimeOfDay(
+                  hour: int.tryParse(parts[0]) ?? 8,
+                  minute: int.tryParse(parts[1]) ?? 0,
+                );
               }
             }
             if (map['time_window_end'] is String) {
               final parts = (map['time_window_end'] as String).split(':');
               if (parts.length >= 2) {
-                _timeWindowEnd = TimeOfDay(hour: int.tryParse(parts[0]) ?? 18, minute: int.tryParse(parts[1]) ?? 0);
+                _timeWindowEnd = TimeOfDay(
+                  hour: int.tryParse(parts[0]) ?? 18,
+                  minute: int.tryParse(parts[1]) ?? 0,
+                );
               }
             }
             if (map['time_window_mode'] is String) {
@@ -358,28 +747,36 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
           if (map['notify_mode'] is String) {
             _notifyMode = map['notify_mode'];
             _notifyEnabled = _notifyMode != 'none';
-            _notifyRemaining = _notifyMode == 'both' || _notifyMode == 'remaining';
-            _notifyPeriodic = _notifyMode == 'both' || _notifyMode == 'periodic';
+            _notifyRemaining =
+                _notifyMode == 'both' || _notifyMode == 'remaining';
+            _notifyPeriodic =
+                _notifyMode == 'both' || _notifyMode == 'periodic';
           }
           if (map['notify_interval_mins'] is num) {
             _notifyIntervalMins = (map['notify_interval_mins'] as num).toInt();
           }
         } catch (_) {}
       }
+      _initialRuleDays = Set<int>.of(_selectedDays);
+      _initialScheduleSignature = _currentScheduleSignature();
     } else {
       _quotaMinutes = 60; // 1:00 padrão
     }
+    _loadTakenApps();
+    _loadInstalledApps();
   }
 
   @override
   void dispose() {
     _groupSearchController.dispose();
+    _reasonController.dispose();
     _groupNameController.dispose();
     _siteInputController.dispose();
     super.dispose();
   }
 
-  String _appUniqueKey(InstalledAppDto app) => '${app.id}___${app.name}___${app.exec}';
+  String _appUniqueKey(InstalledAppDto app) =>
+      '${app.id}___${app.name}___${app.exec}';
 
   File _getCustomTagsFile() {
     final home = Platform.environment['HOME'] ?? '/home/dwu';
@@ -392,10 +789,12 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       if (f.existsSync()) {
         final decoded = jsonDecode(f.readAsStringSync());
         if (decoded is Map) {
-          _customAppTags = decoded.map((k, v) => MapEntry(
-                k.toString(),
-                (v is List) ? v.map((e) => e.toString()).toList() : <String>[],
-              ));
+          _customAppTags = decoded.map(
+            (k, v) => MapEntry(
+              k.toString(),
+              (v is List) ? v.map((e) => e.toString()).toList() : <String>[],
+            ),
+          );
         }
       }
     } catch (_) {}
@@ -408,40 +807,39 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
     } catch (_) {}
   }
 
-  static const Set<String> _kAppCategories = {
-    'Jogos', 'Navegadores', 'Comunicação', 'Internet', 'Mídia', 'Desenvolvimento',
-    'Escritório', 'Gráficos', 'Educação', 'Sistema', 'Utilitários', 'Outros',
-  };
-
   /// Display label of a category tag in the current language (custom tags as typed).
   static String _tagLabel(String tag) => switch (tag) {
-        'Todas' => tr.todas,
-        'Jogos' => tr.jogos,
-        'Navegadores' => tr.navegadores,
-        'Comunicação' => tr.comunicacao,
-        'Internet' => tr.internet,
-        'Mídia' => tr.midia,
-        'Desenvolvimento' => tr.desenvolvimento,
-        'Escritório' => tr.escritorio,
-        'Gráficos' => tr.graficos,
-        'Educação' => tr.educacao,
-        'Sistema' => tr.sistema,
-        'Utilitários' => tr.utilitarios,
-        'Outros' => tr.outros,
-        _ => tag,
-      };
+    'Todas' => tr.todas,
+    'Jogos' => tr.jogos,
+    'Navegadores' => tr.navegadores,
+    'Comunicação' => tr.comunicacao,
+    'Internet' => tr.internet,
+    'Mídia' => tr.midia,
+    'Desenvolvimento' => tr.desenvolvimento,
+    'Escritório' => tr.escritorio,
+    'Gráficos' => tr.graficos,
+    'Educação' => tr.educacao,
+    'Sistema' => tr.sistema,
+    'Utilitários' => tr.utilitarios,
+    'Outros' => tr.outros,
+    _ => tag,
+  };
 
   List<String> _getAppTags(InstalledAppDto app) {
     final tags = <String>{};
-    // Tags extraídas do arquivo .desktop (armazenadas em iconName pelo motor Rust)
-    if (app.iconName.contains(',')) {
-      for (final t in app.iconName.split(',')) {
+    final raw = app.iconName.trim();
+    if (raw.isNotEmpty) {
+      for (final t in raw.split(RegExp(r'[,;]'))) {
         final clean = t.trim();
-        if (clean.isNotEmpty) tags.add(clean);
+        if (clean.isNotEmpty &&
+            !clean.contains('/') &&
+            !clean.contains(r'\') &&
+            !clean.endsWith('.png') &&
+            !clean.endsWith('.svg') &&
+            !clean.endsWith('.ico')) {
+          tags.add(clean);
+        }
       }
-    } else if (app.iconName.trim().isNotEmpty &&
-        _kAppCategories.contains(app.iconName.trim())) {
-      tags.add(app.iconName.trim());
     }
 
     final custom = _customAppTags[app.exec.toLowerCase()] ?? const [];
@@ -450,34 +848,51 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   }
 
   List<String> _getAllAvailableTags() {
-    final tags = <String>{'Todas'};
+    final tagSet = <String>{};
     for (final app in _installedApps) {
-      tags.addAll(_getAppTags(app));
+      tagSet.addAll(_getAppTags(app));
     }
     for (final list in _customAppTags.values) {
-      tags.addAll(list);
+      tagSet.addAll(list);
     }
-    return tags.toList();
+    tagSet.removeWhere((t) => t.toLowerCase() == 'todas');
+    final sorted = tagSet.toList()
+      ..sort((a, b) {
+        final la = _tagLabel(a).toLowerCase();
+        final lb = _tagLabel(b).toLowerCase();
+        final cmp = la.compareTo(lb);
+        return cmp != 0 ? cmp : a.compareTo(b);
+      });
+    return ['Todas', ...sorted];
   }
 
   void _showAddCustomTagDialog(InstalledAppDto app) {
     final ctrl = TextEditingController();
+    final tokens = context.tokens;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(tr.adicionarTagP0(app.name), style: const TextStyle(fontSize: 16)),
+        title: Text(
+          tr.adicionarTagP0(app.name),
+          style: context.text.titleSmall,
+        ),
         content: TextField(
           controller: ctrl,
           autofocus: true,
           decoration: InputDecoration(
             labelText: tr.nomeDaTagExRedesSociais,
-            border: OutlineInputBorder(),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
+            ),
           ),
           onSubmitted: (val) {
             final clean = val.trim();
             if (clean.isNotEmpty) {
               setState(() {
-                final list = _customAppTags.putIfAbsent(app.exec.toLowerCase(), () => []);
+                final list = _customAppTags.putIfAbsent(
+                  app.exec.toLowerCase(),
+                  () => [],
+                );
                 if (!list.contains(clean)) list.add(clean);
                 _saveCustomTags();
                 _applyAppFilters();
@@ -496,7 +911,10 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
               final clean = ctrl.text.trim();
               if (clean.isNotEmpty) {
                 setState(() {
-                  final list = _customAppTags.putIfAbsent(app.exec.toLowerCase(), () => []);
+                  final list = _customAppTags.putIfAbsent(
+                    app.exec.toLowerCase(),
+                    () => [],
+                  );
                   if (!list.contains(clean)) list.add(clean);
                   _saveCustomTags();
                   _applyAppFilters();
@@ -517,16 +935,191 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
     });
   }
 
+
+  /// Normalized app keys referenced by a rule pattern / whitelist items.
+  static Iterable<String> _appKeysFromRaw(
+    String raw,
+    String targetType, {
+    String fallbackName = '',
+  }) sync* {
+    final text = raw.trim();
+    if (text.isEmpty && targetType.toUpperCase() != 'APP') return;
+    if (targetType.toUpperCase() == 'APP') {
+      final key = AddBlockDialog.normalizeAppConflictKey(
+        fallbackName,
+        text.isEmpty ? fallbackName : text,
+      );
+      if (key.isNotEmpty) yield key;
+      return;
+    }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      decoded = null;
+    }
+    Iterable<Object?> apps = const [];
+    if (decoded is Map && decoded['apps'] is List) {
+      apps = decoded['apps'] as List;
+    } else if (decoded is List) {
+      apps = decoded;
+    } else if (decoded == null && targetType.toUpperCase() == 'WHITELIST') {
+      apps = text.split(RegExp(r'[,\n]'));
+    }
+    for (final a in apps) {
+      if (a is Map) {
+        final name = (a['name'] ?? '').toString().trim();
+        final exec = (a['exec'] ?? '').toString().trim();
+        final key = AddBlockDialog.normalizeAppConflictKey(name, exec);
+        if (key.isNotEmpty) yield key;
+      } else {
+        final s = (a ?? '').toString().trim();
+        if (s.isNotEmpty) {
+          final key = AddBlockDialog.normalizeAppConflictKey(s, s);
+          if (key.isNotEmpty) yield key;
+        }
+      }
+    }
+  }
+
+  Future<void> _loadTakenApps() async {
+    final own = widget.initialRule?.entityId ?? widget.initialWhitelistGroup?.groupId;
+    final hidden = <String>{};
+    final usages = <String, List<_AppRuleUsage>>{};
+    try {
+      for (final r in await getAllRules()) {
+        if (r.entityId == own) continue;
+        final fallback = r.pattern.trim().isEmpty ? r.entityId : r.displayName;
+        final keys = _appKeysFromRaw(
+          r.pattern,
+          r.targetType,
+          fallbackName: fallback,
+        );
+        final days = AddBlockDialog.activeDaysFromScheduleJson(r.scheduleJson);
+        if (widget.isWhitelist) {
+          hidden.addAll(keys);
+        } else {
+          if (days.length >= 7) {
+            hidden.addAll(keys);
+          }
+        }
+        final usage = _AppRuleUsage(
+          ruleId: r.entityId,
+          ruleName: r.displayName,
+          activeDays: days,
+        );
+        for (final k in keys) {
+          usages.putIfAbsent(k, () => []).add(usage);
+        }
+      }
+    } catch (_) {}
+    try {
+      for (final g in await getAllWhitelistGroups()) {
+        if (g.groupId == own) continue;
+        final keys = _appKeysFromRaw(g.items, 'WHITELIST');
+        hidden.addAll(keys);
+        final usage = _AppRuleUsage(
+          ruleId: g.groupId,
+          ruleName: g.displayName,
+          activeDays: const {1, 2, 3, 4, 5, 6, 7},
+          isWhitelist: true,
+        );
+        for (final k in keys) {
+          usages.putIfAbsent(k, () => []).add(usage);
+        }
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _hiddenAppKeys = hidden;
+      _partialAppUsages = usages;
+      _applyAppFilters();
+    });
+  }
+
+  String _dayShortLabel(AppLocalizations loc, int day) => switch (day) {
+    1 => loc.seg,
+    2 => loc.ter,
+    3 => loc.qua,
+    4 => loc.qui,
+    5 => loc.sex,
+    6 => loc.sab,
+    7 => loc.dom,
+    _ => '',
+  };
+
+  String _formatConflictMessage(
+    BuildContext context,
+    String appName,
+    String groupName,
+    Set<int> days,
+  ) {
+    final loc = Localizations.of<AppLocalizations>(context, AppLocalizations) ?? tr;
+    final sorted = days.toList()..sort();
+    final daysStr = sorted.map((d) => _dayShortLabel(loc, d)).join(', ');
+    return loc.appConflitoDias(appName, groupName, daysStr);
+  }
+
+  String? _findAppDayConflict(
+    InstalledAppDto app,
+    Set<int> targetDays, {
+    bool ignoreInitialOverlap = false,
+  }) {
+    final appKey = AddBlockDialog.normalizeAppConflictKey(app.name, app.exec);
+    final usages = _partialAppUsages[appKey];
+    if (usages == null || usages.isEmpty) return null;
+    for (final u in usages) {
+      if (u.isWhitelist) {
+        if (widget.isWhitelist) {
+          return "${app.name} já está na lista branca (${u.ruleName}).";
+        }
+        return "${app.name} está na lista branca (${u.ruleName}).";
+      }
+      final overlap = targetDays.intersection(u.activeDays);
+      if (overlap.isEmpty) continue;
+      if (ignoreInitialOverlap &&
+          widget.initialRule != null &&
+          _initialRuleAppKeys.contains(appKey) &&
+          overlap.difference(_initialRuleDays).isEmpty) {
+        continue;
+      }
+      return _formatConflictMessage(context, app.name, u.ruleName, overlap);
+    }
+    return null;
+  }
+
+  String? _findFirstSelectedAppConflict(
+    Set<int> targetDays, {
+    bool ignoreInitialOverlap = false,
+  }) {
+    for (final app in _selectedAppObjects.values) {
+      final conflict = _findAppDayConflict(
+        app,
+        targetDays,
+        ignoreInitialOverlap: ignoreInitialOverlap,
+      );
+      if (conflict != null) return conflict;
+    }
+    return null;
+  }
+
   void _applyAppFilters() {
     final query = _groupSearchController.text.toLowerCase().trim();
     _filteredGroupApps = _installedApps.where((a) {
+      final appKey = AddBlockDialog.normalizeAppConflictKey(a.name, a.exec);
+      // Hidden when already in a whitelist or in a rule active every day of the week.
+      if (_hiddenAppKeys.contains(appKey) && !_selectedAppKeys.contains(_appUniqueKey(a))) {
+        return false;
+      }
       final appTags = _getAppTags(a);
-      if (_selectedTagFilter != 'Todas' && !appTags.contains(_selectedTagFilter)) {
+      if (_selectedTagFilter != 'Todas' &&
+          !appTags.any((t) => t.toLowerCase() == _selectedTagFilter.toLowerCase())) {
         return false;
       }
       if (query.isEmpty) return true;
       final matchesNameOrExec =
-          a.name.toLowerCase().contains(query) || a.exec.toLowerCase().contains(query);
+          a.name.toLowerCase().contains(query) ||
+          a.exec.toLowerCase().contains(query);
       final matchesTag = appTags.any((t) => t.toLowerCase().contains(query));
       return matchesNameOrExec || matchesTag;
     }).toList();
@@ -552,7 +1145,8 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
         finishLoad();
         return;
       }
-      if (_globalInstalledAppsCache != null && _globalInstalledAppsCache!.isNotEmpty) {
+      if (_globalInstalledAppsCache != null &&
+          _globalInstalledAppsCache!.isNotEmpty) {
         finishLoad(_globalInstalledAppsCache);
         return;
       }
@@ -582,7 +1176,9 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
     final id = _canonicalAppIdentity(app.name, app.exec);
     if (_lockedAppIdentities.contains(id)) return true;
     // Fallback para registros legados salvos apenas como string de exec
-    return _lockedAppIdentities.contains(_canonicalAppIdentity(app.exec, app.exec));
+    return _lockedAppIdentities.contains(
+      _canonicalAppIdentity(app.exec, app.exec),
+    );
   }
 
   bool _isSiteLocked(String item) {
@@ -628,13 +1224,15 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
         matched = synthetic;
       }
 
-      final syntheticKey = _appUniqueKey(InstalledAppDto(
-        id: 'saved___$refIdentity',
-        name: entry.name,
-        exec: entry.exec,
-        iconName: '',
-        iconPath: '',
-      ));
+      final syntheticKey = _appUniqueKey(
+        InstalledAppDto(
+          id: 'saved___$refIdentity',
+          name: entry.name,
+          exec: entry.exec,
+          iconName: '',
+          iconPath: '',
+        ),
+      );
       if (matched.id != 'saved___$refIdentity') {
         _selectedAppKeys.remove(syntheticKey);
         _selectedAppObjects.remove(syntheticKey);
@@ -644,23 +1242,34 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       _selectedAppKeys.add(matchedKey);
       _selectedAppObjects[matchedKey] = matched;
       if (lockExisting) {
-        _lockedAppIdentities.add(_canonicalAppIdentity(matched.name, matched.exec));
+        _lockedAppIdentities.add(
+          _canonicalAppIdentity(matched.name, matched.exec),
+        );
       }
     }
   }
 
   void _selectAllApps() {
     setState(() {
+      String? firstConflict;
       for (final app in _filteredGroupApps) {
         final key = _appUniqueKey(app);
+        if (_selectedAppKeys.contains(key)) continue;
+        final conflict = _findAppDayConflict(app, _selectedDays);
+        if (conflict != null) {
+          firstConflict ??= conflict;
+          continue;
+        }
         _selectedAppKeys.add(key);
         _selectedAppObjects[key] = app;
       }
+      _appConflictNotice = firstConflict;
     });
   }
 
   void _deselectAllApps() {
     setState(() {
+      _appConflictNotice = null;
       final toRemove = <String>[];
       for (final key in _selectedAppKeys) {
         final obj = _selectedAppObjects[key];
@@ -711,68 +1320,147 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       if (widget.isWhitelist && _ytTypes.isNotEmpty)
         'yt_types': [
           for (final e in _ytTypes.entries)
-            {'type': e.key, if (e.value != null && e.value! > 0) 'cap_minutes': e.value},
+            {
+              'type': e.key,
+              if (e.value != null && e.value! > 0) 'cap_minutes': e.value,
+            },
         ],
     });
   }
 
-  void _onUnifiedGroupContinue() {
-    if (_selectedAppKeys.isEmpty && _siteGroupItems.isEmpty && _keywordGroupItems.isEmpty) return;
+  bool _itemsUnchangedFromInitial() {
+    if (widget.initialRule == null) return false;
+    final currentAppKeys = {
+      for (final app in _selectedAppObjects.values)
+        AddBlockDialog.normalizeAppConflictKey(app.name, app.exec),
+    };
+    return currentAppKeys.length == _initialRuleAppKeys.length &&
+        currentAppKeys.containsAll(_initialRuleAppKeys) &&
+        _siteGroupItems.length == _initialSiteItems.length &&
+        _siteGroupItems.toSet().containsAll(_initialSiteItems) &&
+        _keywordGroupItems.length == _initialKeywordItems.length &&
+        _keywordGroupItems.toSet().containsAll(_initialKeywordItems);
+  }
 
-    final name = _groupNameController.text.trim().isEmpty ? tr.sessaoDeFoco : _groupNameController.text.trim();
-    final entityId = widget.initialRule?.entityId ??
+  void _onUnifiedGroupContinue() {
+    if (_selectedAppKeys.isEmpty &&
+        _siteGroupItems.isEmpty &&
+        _keywordGroupItems.isEmpty) {
+      return;
+    }
+
+    final name = _groupNameController.text.trim().isEmpty
+        ? tr.sessaoDeFoco
+        : _groupNameController.text.trim();
+    final entityId =
+        widget.initialRule?.entityId ??
         'group_${DateTime.now().millisecondsSinceEpoch}_${name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '_')}';
 
-    final patternJson = _buildGroupPatternJson();
+    final preserveInitial = _itemsUnchangedFromInitial();
+    final patternJson = preserveInitial
+        ? widget.initialRule!.pattern
+        : _buildGroupPatternJson();
+    final targetType = preserveInitial ? widget.initialRule!.targetType : 'GROUP';
 
     setState(() {
       _selectedId = entityId;
       _selectedName = name;
       _selectedPattern = patternJson;
-      _targetType = 'GROUP';
+      _targetType = targetType;
+      _saveConflictNotice = _findFirstSelectedAppConflict(
+        _selectedDays,
+        ignoreInitialOverlap: true,
+      );
       _step = 1;
     });
   }
 
   void _saveWhitelistDirectly() async {
-    if (_selectedAppKeys.isEmpty && _siteGroupItems.isEmpty && _keywordGroupItems.isEmpty && _ytTypes.isEmpty) return;
+    if (_selectedAppKeys.isEmpty &&
+        _siteGroupItems.isEmpty &&
+        _keywordGroupItems.isEmpty &&
+        _ytTypes.isEmpty) {
+      return;
+    }
 
-    final name = _groupNameController.text.trim().isEmpty ? tr.listaBranca : _groupNameController.text.trim();
-    final itemsJson = _buildGroupPatternJson();
+    const name = kWhitelistMainDisplayName;
 
-    final gId = widget.initialWhitelistGroup?.groupId ??
-        'wl_${DateTime.now().millisecondsSinceEpoch}';
+    // Load existing whitelist groups and merge
+    final existingGroups = await getAllWhitelistGroups();
+    final existingParsed = WhitelistService.parseAllGroups(existingGroups);
+
+    final newApps = _buildSerializedAppsPayload();
+    final newSites = _siteGroupItems;
+    final newKeywords = _keywordGroupItems;
+    final newYtTypes = [
+      for (final e in _ytTypes.entries)
+        WhitelistYtType(type: e.key, label: e.key, cap: e.value),
+    ];
+
+    final merged = WhitelistService.mergeParsedWhitelists([
+      existingParsed,
+      ParsedWhitelist(
+        apps: newApps.map((a) => RuleAppItem(a, WhitelistService.cleanAppName(a))).toList(),
+        sites: newSites,
+        keywords: newKeywords,
+        ytTypes: newYtTypes,
+      ),
+    ]);
+
+    final itemsJson = merged.toJsonString();
 
     final res = await saveWhitelistGroup(
-      groupId: gId,
+      groupId: kWhitelistMainGroupId,
       displayName: name,
       items: itemsJson,
     );
 
+    // Clean up any remaining legacy groups
+    for (final g in List<WhitelistGroupDto>.of(existingGroups)) {
+      if (g.groupId != kWhitelistMainGroupId) {
+        await deleteWhitelistGroup(groupId: g.groupId);
+      }
+    }
+
     if (mounted) {
-      Navigator.pop(context, BlockConfigResult(
-        entityId: gId,
-        displayName: name,
-        dailyQuotaSeconds: 0,
-        mode: 'WHITELIST',
-        targetType: 'GROUP',
-        pattern: itemsJson,
-        isCompletelyBlocked: false,
-      ));
+      final tokens = context.tokens;
+      Navigator.pop(
+        context,
+        BlockConfigResult(
+          entityId: kWhitelistMainGroupId,
+          displayName: name,
+          dailyQuotaSeconds: 0,
+          mode: 'WHITELIST',
+          targetType: 'GROUP',
+          pattern: itemsJson,
+          isCompletelyBlocked: false,
+        ),
+      );
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(res.message),
-          backgroundColor: res.success ? Colors.teal.shade700 : Colors.red.shade800,
+          backgroundColor: res.success ? tokens.success : tokens.danger,
         ),
       );
     }
   }
 
   void _saveAppsDirectly() {
-    if (_selectedAppKeys.isEmpty && _siteGroupItems.isEmpty && _keywordGroupItems.isEmpty) {
+    if (_selectedAppKeys.isEmpty &&
+        _siteGroupItems.isEmpty &&
+        _keywordGroupItems.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(tr.selecionePeloMenosUmAplicativoOu)),
       );
+      return;
+    }
+
+    final conflict = _findFirstSelectedAppConflict(
+      _selectedDays,
+      ignoreInitialOverlap: true,
+    );
+    if (conflict != null) {
+      setState(() => _appConflictNotice = conflict);
       return;
     }
 
@@ -780,7 +1468,11 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
         ? (_selectedName.isEmpty ? tr.sessaoDeFoco : _selectedName)
         : _groupNameController.text.trim();
 
-    final patternJson = _buildGroupPatternJson();
+    final preserveInitial = _itemsUnchangedFromInitial();
+    final patternJson = preserveInitial
+        ? widget.initialRule!.pattern
+        : _buildGroupPatternJson();
+    final targetType = preserveInitial ? widget.initialRule!.targetType : _targetType;
 
     final quotaSec = widget.initialRule != null
         ? widget.initialRule!.dailyQuotaSeconds
@@ -791,11 +1483,14 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       displayName: name,
       dailyQuotaSeconds: quotaSec,
       mode: widget.initialRule?.mode ?? widget.defaultMode,
-      targetType: _targetType,
+      targetType: targetType,
       pattern: patternJson,
-      isCompletelyBlocked: widget.initialRule?.isBlockedCompletely ?? _isCompletelyBlocked,
+      isCompletelyBlocked:
+          widget.initialRule?.isBlockedCompletely ?? _isCompletelyBlocked,
       weekendQuotaSeconds: widget.initialRule?.weekendQuotaSeconds,
       scheduleJson: widget.initialRule?.scheduleJson,
+      reason: _reasonController.text,
+      icon: _selectedIcon,
     );
 
     Navigator.pop(context, result);
@@ -820,6 +1515,10 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
         case 'CUSTOM':
           break;
       }
+      _saveConflictNotice = _findFirstSelectedAppConflict(
+        _selectedDays,
+        ignoreInitialOverlap: true,
+      );
     });
   }
 
@@ -828,25 +1527,16 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       if (_selectedDays.contains(day)) {
         if (_selectedDays.length > 1) {
           _selectedDays.remove(day);
-          _daysPreset = 'CUSTOM';
+          _daysPreset = _presetForDays(_selectedDays);
         }
       } else {
         _selectedDays.add(day);
-        if (_selectedDays.length == 7) {
-          _daysPreset = 'ALL';
-        } else if (_selectedDays.length == 5 &&
-            _selectedDays.contains(1) &&
-            _selectedDays.contains(2) &&
-            _selectedDays.contains(3) &&
-            _selectedDays.contains(4) &&
-            _selectedDays.contains(5)) {
-          _daysPreset = 'WEEKDAYS';
-        } else if (_selectedDays.length == 2 && _selectedDays.contains(6) && _selectedDays.contains(7)) {
-          _daysPreset = 'WEEKENDS';
-        } else {
-          _daysPreset = 'CUSTOM';
-        }
+        _daysPreset = _presetForDays(_selectedDays);
       }
+      _saveConflictNotice = _findFirstSelectedAppConflict(
+        _selectedDays,
+        ignoreInitialOverlap: true,
+      );
     });
   }
 
@@ -870,20 +1560,7 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
 
   Future<void> _pickTime({required bool isStart}) async {
     final initial = isStart ? _timeWindowStart : _timeWindowEnd;
-    final picked = await showTimePicker(
-      context: context,
-      initialTime: initial,
-      builder: (context, child) => Theme(
-        data: ThemeData.dark().copyWith(
-          colorScheme: const ColorScheme.dark(
-            primary: Colors.tealAccent,
-            onPrimary: Colors.black,
-            surface: Color(0xFF1E232B),
-          ),
-        ),
-        child: child!,
-      ),
-    );
+    final picked = await showTimePicker(context: context, initialTime: initial);
     if (picked != null) {
       setState(() {
         if (isStart) {
@@ -904,7 +1581,23 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   }
 
   void _finish() {
-    final quotaSec = _isCompletelyBlocked ? 0 : _quotaMinutes * 60;
+    final conflict = _findFirstSelectedAppConflict(
+      _selectedDays,
+      ignoreInitialOverlap: true,
+    );
+    if (conflict != null) {
+      setState(() => _saveConflictNotice = conflict);
+      return;
+    }
+
+    final initial = widget.initialRule;
+    final quotaUnchanged =
+        initial != null &&
+        _isCompletelyBlocked == initial.isBlockedCompletely &&
+        _quotaMinutes == (initial.dailyQuotaSeconds ~/ 60).clamp(0, 1440);
+    final quotaSec = quotaUnchanged
+        ? initial.dailyQuotaSeconds
+        : (_isCompletelyBlocked ? 0 : _quotaMinutes * 60);
     final weekendSec = _customWeekendQuota ? _weekendQuotaMinutes * 60 : null;
     final holidaySec = _customHolidayQuota ? _holidayQuotaMinutes * 60 : null;
 
@@ -921,79 +1614,196 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       'notify_remaining_mins': _notifyRemainingThresholds.toList()..sort(),
     };
 
+    final scheduleUnchanged =
+        initial != null && _currentScheduleSignature() == _initialScheduleSignature;
+
     final result = BlockConfigResult(
       entityId: _selectedId,
       displayName: _selectedName,
       dailyQuotaSeconds: quotaSec,
-      mode: widget.initialRule?.mode ?? widget.defaultMode,
+      mode: initial?.mode ?? widget.defaultMode,
       targetType: _targetType,
       pattern: _selectedPattern,
       isCompletelyBlocked: _isCompletelyBlocked,
       weekendQuotaSeconds: weekendSec,
       holidayQuotaSeconds: holidaySec,
-      scheduleJson: jsonEncode(scheduleMap),
+      scheduleJson: scheduleUnchanged ? initial.scheduleJson : jsonEncode(scheduleMap),
+      reason: _reasonController.text,
+      icon: _selectedIcon,
     );
 
     Navigator.pop(context, result);
   }
 
-  Widget _buildAppIcon(InstalledAppDto app, {double size = 32}) {
+  Widget _buildAppIcon(
+    BuildContext context,
+    InstalledAppDto app, {
+    double size = 32,
+  }) {
+    final tokens = context.tokens;
     if (app.iconPath.isNotEmpty) {
       final f = File(app.iconPath);
       if (f.existsSync()) {
         final pathLower = app.iconPath.toLowerCase();
         if (pathLower.endsWith('.png') || pathLower.endsWith('.xpm')) {
           return ClipRRect(
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
             child: Image.file(
               f,
               width: size,
               height: size,
               fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => _defaultAppIcon(size),
+              errorBuilder: (_, _, _) => _defaultAppIcon(context, size),
             ),
           );
         }
       }
     }
-    return _defaultAppIcon(size);
+    return _defaultAppIcon(context, size);
   }
 
-  Widget _defaultAppIcon(double size) {
+  Widget _defaultAppIcon(BuildContext context, double size) {
+    final tokens = context.tokens;
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: Colors.purple.shade900.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(6),
+        color: tokens.mutedBg,
+        borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
       ),
-      child: Icon(Icons.apps, size: size * 0.6, color: Colors.purpleAccent),
+      child: Icon(Icons.apps, size: size * 0.6, color: tokens.primary),
+    );
+  }
+
+  Widget _buildIconSelector(BuildContext context) {
+    final tokens = context.tokens;
+    final currentIconData = resolveRuleIcon(
+      _selectedIcon,
+      targetType: _targetType,
+      style: tokens.iconWeight,
+    );
+    final label = getRuleIconLabel(_selectedIcon);
+
+    return Container(
+      padding: EdgeInsets.all(context.space(2) + 2),
+      decoration: BoxDecoration(
+        color: tokens.mutedBg,
+        borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
+        border: Border.all(color: tokens.border),
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            backgroundColor: tokens.primary.withValues(alpha: 0.15),
+            foregroundColor: tokens.primary,
+            child: PhosphorIcon(currentIconData, size: 22, color: tokens.primary),
+          ),
+          SizedBox(width: context.space(3)),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  tr.simboloDoGrupo,
+                  style: context.text.labelMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: tokens.text,
+                  ),
+                ),
+                Text(
+                  label,
+                  style: context.text.bodySmall?.copyWith(
+                    color: tokens.mutedText,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          if (_selectedIcon != null)
+            IconButton(
+              key: const ValueKey('clear_rule_icon_button'),
+              tooltip: 'Remover símbolo customizado',
+              icon: ChronosIcon(ChronosGlyph.close, size: 18, color: tokens.mutedText),
+              onPressed: () => setState(() => _selectedIcon = null),
+            ),
+          OutlinedButton.icon(
+            key: const ValueKey('choose_rule_icon_button'),
+            style: OutlinedButton.styleFrom(
+              padding: EdgeInsets.symmetric(
+                horizontal: context.space(3),
+                vertical: context.space(2),
+              ),
+            ),
+            icon: const ChronosIcon(ChronosGlyph.palette, size: 16),
+            label: Text(tr.escolherSimbolo),
+            onPressed: () => _showIconPickerDialog(context),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showIconPickerDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (ctx) => _RuleIconPickerDialog(
+        initialIcon: _selectedIcon,
+        onSelected: (iconName) => setState(() => _selectedIcon = iconName),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final screenH = MediaQuery.of(context).size.height;
-    final maxH = math.min(720.0, math.max(400.0, screenH * 0.9));
+    final tokens = context.tokens;
+    final size = MediaQuery.sizeOf(context);
+    final isCompact =
+        ChronosBreakpoint.of(context) == ChronosBreakpoint.compact;
+    final isFullscreen = isCompact || size.height < 500;
+    final maxH = isFullscreen
+        ? size.height
+        : math.min(720.0, math.max(300.0, size.height - 32.0));
+
+    final dialogContent = Padding(
+      padding: EdgeInsets.all(
+        isFullscreen ? context.space(3) : context.space(5),
+      ),
+      child: _step == 0
+          ? _buildStepUnifiedGroupConfig()
+          : _buildStepQuotaAndConfirm(),
+    );
 
     return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      backgroundColor: const Color(0xFF141721),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 640, maxHeight: maxH),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: _step == 0 ? _buildStepUnifiedGroupConfig() : _buildStepQuotaAndConfirm(),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(
+          Radius.circular(isFullscreen ? 0 : tokens.radiusLg),
         ),
+      ),
+      backgroundColor: tokens.cardBg,
+      insetPadding: isFullscreen
+          ? EdgeInsets.zero
+          : EdgeInsets.symmetric(
+              horizontal: context.space(4),
+              vertical: context.space(4),
+            ),
+      child: ConstrainedBox(
+        constraints: isFullscreen
+            ? const BoxConstraints.expand()
+            : BoxConstraints(maxWidth: 560, maxHeight: maxH),
+        child: dialogContent,
       ),
     );
   }
 
   // ETAPA 0: Configuração Unificada de Sessão de Foco (Apps + Sites)
   Widget _buildStepUnifiedGroupConfig() {
+    final tokens = context.tokens;
     final totalSelected =
-        _selectedAppKeys.length + _siteGroupItems.length + (widget.isWhitelist ? _ytTypes.length : 0);
+        _selectedAppKeys.length +
+        _siteGroupItems.length +
+        (widget.isWhitelist ? _ytTypes.length : 0);
 
     return Column(
       key: const ValueKey('step_unified_group_config'),
@@ -1007,18 +1817,22 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                 children: [
                   Icon(
                     widget.isWhitelist ? Icons.verified_user : Icons.hub,
-                    color: Colors.tealAccent,
+                    color: tokens.accent,
                     size: 24,
                   ),
-                  const SizedBox(width: 10),
+                  SizedBox(width: context.space(2)),
                   Expanded(
                     child: Text(
                       widget.isWhitelist
-                          ? (widget.initialWhitelistGroup != null ? tr.editarGrupoDeListaBranca : tr.novoGrupoDeListaBranca)
+                          ? tr.adicionarItensAListaBranca
                           : (widget.dialogMode == BlockDialogMode.appsOnly
-                              ? tr.adicionarAplicativosSitesAoGrupo
-                              : (widget.initialRule != null ? tr.editarSessaoDeFoco : tr.criarSessaoDeFoco)),
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                                ? tr.adicionarAplicativosSitesAoGrupo
+                                : (widget.initialRule != null
+                                      ? tr.editarSessaoDeFoco
+                                      : tr.criarSessaoDeFoco)),
+                      style: context.text.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -1026,146 +1840,275 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
               ),
             ),
             IconButton(
-              icon: const Icon(Icons.close, color: Colors.white54),
+              icon: Icon(Icons.close, color: tokens.mutedText),
               onPressed: () => Navigator.pop(context),
             ),
           ],
         ),
-        if (widget.isWhitelist) ...[
-          const SizedBox(height: 4),
-          Text(
-            tr.appsESitesNaListaBranca,
-            style: TextStyle(color: Colors.white60, fontSize: 12),
-          ),
-        ],
-        const SizedBox(height: 12),
-        TextField(
-          controller: _groupNameController,
-          decoration: InputDecoration(
-            hintText: widget.isWhitelist
-                ? tr.digiteONomeDoGrupoDe
-                : tr.digiteONomeDaSessaoDe,
-            labelText: widget.isWhitelist ? tr.nomeDoGrupoDeListaBranca : tr.nomeDaSessaoDeFoco,
-            prefixIcon: Icon(widget.isWhitelist ? Icons.shield : Icons.label, color: Colors.tealAccent),
-            filled: true,
-            fillColor: Colors.teal.withValues(alpha: 0.08),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        const SizedBox(height: 12),
+        SizedBox(height: context.space(2)),
 
-        // Seletor de Sub-Aba: Aplicativos vs Sites (sem emojis)
-        Row(
-          children: [
-            Expanded(
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _groupSubTab == 0 ? Colors.purple.shade700 : Colors.white10,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                icon: const Icon(Icons.apps, size: 18),
-                label: Text(tr.aplicativosP0(_selectedAppKeys.length)),
-                onPressed: () => setState(() => _groupSubTab = 0),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _groupSubTab == 1 ? Colors.blue.shade700 : Colors.white10,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                icon: const Icon(Icons.public, size: 18),
-                label: Text(tr.sitesEPalavrasP0(_siteGroupItems.length)),
-                onPressed: () => setState(() => _groupSubTab = 1),
-              ),
-            ),
-            if (widget.isWhitelist) ...[
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _groupSubTab == 2 ? Colors.red.shade700 : Colors.white10,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: const Icon(Icons.smart_display, size: 18),
-                  label: Text(tr.youtubeP0(_ytTypes.length)),
-                  onPressed: () => setState(() => _groupSubTab = 2),
-                ),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 10),
-
-        // Conteúdo da Sub-Aba
+        // Corpo rolável da etapa 0
         Expanded(
-          child: _groupSubTab == 0
-              ? _buildAppsSection()
-              : (_groupSubTab == 2 && widget.isWhitelist ? _buildYoutubeTypesSection() : _buildSitesSection()),
+          child: LayoutBuilder(
+            builder: (context, bodyConstraints) {
+              return SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (widget.isWhitelist) ...[
+                      Text(
+                        tr.appsESitesNaListaBranca,
+                        style: context.text.bodySmall?.copyWith(
+                          color: tokens.mutedText,
+                        ),
+                      ),
+                      SizedBox(height: context.space(2)),
+                    ],
+                    if (!widget.isWhitelist) ...[
+                      TextField(
+                        controller: _groupNameController,
+                        decoration: InputDecoration(
+                          hintText: tr.digiteONomeDaSessaoDe,
+                          labelText: tr.nomeDaSessaoDeFoco,
+                          prefixIcon: Icon(
+                            Icons.label,
+                            color: tokens.accent,
+                          ),
+                          filled: true,
+                          fillColor: tokens.mutedBg,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.all(
+                              Radius.circular(tokens.radiusSm),
+                            ),
+                          ),
+                          isDense: true,
+                        ),
+                      ),
+                    ],
+                    if (!widget.isWhitelist && widget.dialogMode != BlockDialogMode.appsOnly) ...[
+                      SizedBox(height: context.space(3)),
+                      TextField(
+                        controller: _reasonController,
+                        maxLength: 120,
+                        decoration: InputDecoration(
+                          labelText: tr.motivoBloqueioLabel,
+                          hintText: tr.motivoBloqueioHint,
+                          prefixIcon: Icon(Icons.edit_note, color: tokens.accent),
+                        ),
+                      ),
+                    ],
+                    if (!widget.isWhitelist && widget.dialogMode != BlockDialogMode.appsOnly) ...[
+                      SizedBox(height: context.space(2)),
+                      _buildIconSelector(context),
+                    ],
+                    SizedBox(height: context.space(3)),
+
+                    // Seletor de Sub-Aba: Aplicativos vs Sites (sem emojis)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _groupSubTab == 0
+                                  ? tokens.primary
+                                  : tokens.mutedBg,
+                              foregroundColor: _groupSubTab == 0
+                                  ? tokens.onPrimary
+                                  : tokens.text,
+                              padding: EdgeInsets.symmetric(
+                                horizontal: context.space(2),
+                                vertical: context.space(2),
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.all(
+                                  Radius.circular(tokens.radiusSm),
+                                ),
+                              ),
+                            ),
+                            onPressed: () => setState(() => _groupSubTab = 0),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.apps, size: 18),
+                                SizedBox(width: context.space(1)),
+                                Flexible(
+                                  child: Text(
+                                    tr.aplicativosP0(_selectedAppKeys.length),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        SizedBox(width: context.space(2)),
+                        Expanded(
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _groupSubTab == 1
+                                  ? tokens.primary
+                                  : tokens.mutedBg,
+                              foregroundColor: _groupSubTab == 1
+                                  ? tokens.onPrimary
+                                  : tokens.text,
+                              padding: EdgeInsets.symmetric(
+                                horizontal: context.space(2),
+                                vertical: context.space(2),
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.all(
+                                  Radius.circular(tokens.radiusSm),
+                                ),
+                              ),
+                            ),
+                            onPressed: () => setState(() => _groupSubTab = 1),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.public, size: 18),
+                                SizedBox(width: context.space(1)),
+                                Flexible(
+                                  child: Text(
+                                    tr.sitesEPalavrasP0(_siteGroupItems.length),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (widget.isWhitelist) ...[
+                          SizedBox(width: context.space(2)),
+                          Expanded(
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: _groupSubTab == 2
+                                    ? tokens.primary
+                                    : tokens.mutedBg,
+                                foregroundColor: _groupSubTab == 2
+                                    ? tokens.onPrimary
+                                    : tokens.text,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: context.space(2),
+                                  vertical: context.space(2),
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.all(
+                                    Radius.circular(tokens.radiusSm),
+                                  ),
+                                ),
+                              ),
+                              onPressed: () => setState(() => _groupSubTab = 2),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.smart_display, size: 18),
+                                  SizedBox(width: context.space(1)),
+                                  Flexible(
+                                    child: Text(
+                                      tr.youtubeP0(_ytTypes.length),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    SizedBox(height: context.space(2)),
+
+                    // Conteúdo da Sub-Aba
+                    _groupSubTab == 0
+                        ? _buildAppsSection(
+                            availableHeight: bodyConstraints.maxHeight,
+                          )
+                        : (_groupSubTab == 2 && widget.isWhitelist
+                              ? _buildYoutubeTypesSection()
+                              : _buildSitesSection()),
+                  ],
+                ),
+              );
+            },
+          ),
         ),
 
-        const SizedBox(height: 10),
+        SizedBox(height: context.space(2)),
 
         // Barra inferior com resumo e botão de avançar
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.05),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Colors.white12),
+          padding: EdgeInsets.symmetric(
+            horizontal: context.space(3),
+            vertical: context.space(2),
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          decoration: BoxDecoration(
+            color: tokens.mutedBg,
+            borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
+            border: Border.all(color: tokens.border),
+          ),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: context.space(2),
+            runSpacing: context.space(2),
             children: [
-              Flexible(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.layers, size: 18, color: Colors.tealAccent),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        tr.p0AppsP1Sites(_selectedAppKeys.length, _siteGroupItems.length),
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.tealAccent),
-                        overflow: TextOverflow.ellipsis,
-                      ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.layers, size: 18, color: tokens.accent),
+                  SizedBox(width: context.space(2)),
+                  Text(
+                    tr.p0AppsP1Sites(
+                      _selectedAppKeys.length,
+                      _siteGroupItems.length,
                     ),
-                  ],
-                ),
+                    style: context.text.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                      color: tokens.accent,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
               FilledButton.icon(
                 style: FilledButton.styleFrom(
-                  backgroundColor: totalSelected > 0 ? Colors.teal.shade700 : Colors.grey.shade800,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  backgroundColor: totalSelected > 0
+                      ? tokens.primary
+                      : tokens.mutedBg,
+                  foregroundColor: totalSelected > 0
+                      ? tokens.onPrimary
+                      : tokens.mutedText,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: context.space(4),
+                    vertical: context.space(3),
+                  ),
                 ),
                 icon: Icon(
                   widget.isWhitelist
                       ? Icons.check
-                      : (widget.dialogMode == BlockDialogMode.appsOnly ? Icons.save : Icons.arrow_forward),
+                      : (widget.dialogMode == BlockDialogMode.appsOnly
+                            ? Icons.save
+                            : Icons.arrow_forward),
                   size: 18,
                 ),
                 label: Text(
                   widget.isWhitelist
                       ? tr.salvarListaBranca
                       : (widget.dialogMode == BlockDialogMode.appsOnly
-                          ? tr.salvarAppsNoGrupo
-                          : tr.avancarTempoDeTelaRegras),
+                            ? tr.salvarAppsNoGrupo
+                            : tr.avancarTempoDeTelaRegras),
                 ),
                 onPressed: totalSelected == 0
                     ? null
                     : (widget.isWhitelist
-                        ? _saveWhitelistDirectly
-                        : (widget.dialogMode == BlockDialogMode.appsOnly
-                            ? _saveAppsDirectly
-                            : _onUnifiedGroupContinue)),
+                          ? _saveWhitelistDirectly
+                          : (widget.dialogMode == BlockDialogMode.appsOnly
+                                ? _saveAppsDirectly
+                                : _onUnifiedGroupContinue)),
               ),
             ],
           ),
@@ -1174,212 +2117,364 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
     );
   }
 
-  Widget _buildAppsSection() {
+  Widget _buildAppsSection({required double availableHeight}) {
+    final tokens = context.tokens;
+    final isCompact =
+        ChronosBreakpoint.of(context) == ChronosBreakpoint.compact;
     final availableTags = _getAllAvailableTags();
+    final selectedTag = availableTags.firstWhere(
+      (t) => t.toLowerCase() == _selectedTagFilter.toLowerCase(),
+      orElse: () => 'Todas',
+    );
+    if (_selectedTagFilter != selectedTag) {
+      _selectedTagFilter = selectedTag;
+    }
+    final listHeight = math.max(
+      180.0,
+      availableHeight - (isCompact ? 260.0 : 210.0),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _groupSearchController,
-                decoration: InputDecoration(
-                  hintText: tr.buscarPorNomeExecutavelOuTag,
-                  prefixIcon: const Icon(Icons.search),
-                  filled: true,
-                  fillColor: Colors.white.withValues(alpha: 0.05),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        if (isCompact) ...[
+          TextField(
+            controller: _groupSearchController,
+            decoration: InputDecoration(
+              hintText: tr.buscarPorNomeExecutavelOuTag,
+              prefixIcon: const Icon(Icons.search),
+              filled: true,
+              fillColor: tokens.mutedBg,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.all(
+                  Radius.circular(tokens.radiusSm),
+                ),
+                borderSide: BorderSide.none,
+              ),
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: context.space(3),
+                vertical: context.space(2),
+              ),
+              isDense: true,
+            ),
+          ),
+          SizedBox(height: context.space(1)),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _selectAllApps,
+                  child: Text(
+                    tr.selecionarTudo,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton(
-              onPressed: _selectAllApps,
-              child: Text(tr.selecionarTudo),
-            ),
-            const SizedBox(width: 4),
-            OutlinedButton(
-              onPressed: _deselectAllApps,
-              child: Text(tr.limpar),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
+              SizedBox(width: context.space(1)),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _deselectAllApps,
+                  child: Text(tr.limpar, overflow: TextOverflow.ellipsis),
+                ),
+              ),
+            ],
+          ),
+        ] else ...[
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _groupSearchController,
+                  decoration: InputDecoration(
+                    hintText: tr.buscarPorNomeExecutavelOuTag,
+                    prefixIcon: const Icon(Icons.search),
+                    filled: true,
+                    fillColor: tokens.mutedBg,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.all(
+                        Radius.circular(tokens.radiusSm),
+                      ),
+                      borderSide: BorderSide.none,
+                    ),
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: context.space(3),
+                      vertical: context.space(2),
+                    ),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              SizedBox(width: context.space(2)),
+              OutlinedButton(
+                onPressed: _selectAllApps,
+                child: Text(tr.selecionarTudo),
+              ),
+              SizedBox(width: context.space(1)),
+              OutlinedButton(
+                onPressed: _deselectAllApps,
+                child: Text(tr.limpar),
+              ),
+            ],
+          ),
+        ],
+        SizedBox(height: context.space(2)),
 
-        // Barra horizontal de filtro rápido por Tags
-        SizedBox(
-          height: 34,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: availableTags.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 6),
-            itemBuilder: (context, idx) {
-              final tag = availableTags[idx];
-              final isSelected = _selectedTagFilter == tag;
-              return ChoiceChip(
-                label: Text(_tagLabel(tag), style: const TextStyle(fontSize: 11)),
-                selected: isSelected,
-                visualDensity: VisualDensity.compact,
-                selectedColor: Colors.purple.shade700,
-                onSelected: (_) {
-                  setState(() {
-                    _selectedTagFilter = tag;
-                    _applyAppFilters();
-                  });
-                },
+        // Dropdown com todas as tags disponíveis
+        KeyedSubtree(
+          key: const ValueKey('app_tags_filter_dropdown'),
+          child: ChronosDropdownFormField<String>(
+            dropdownKey: ValueKey('app_tags_dropdown_$selectedTag'),
+            initialValue: selectedTag,
+            isDense: true,
+            isExpanded: true,
+            labelText: tr.filtrarPorTag,
+            prefixIcon: PhosphorIcon(
+              styledPhosphorIcon(PhosphorIcons.tag, tokens.iconWeight) as dynamic,
+              size: 18,
+              color: tokens.mutedText,
+            ),
+            items: availableTags.map((tag) {
+              return DropdownMenuItem<String>(
+                value: tag,
+                child: Text(
+                  _tagLabel(tag),
+                  style: context.text.bodyMedium?.copyWith(
+                    color: tokens.text,
+                    fontFamily: tokens.fontBody,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
               );
+            }).toList(),
+            onChanged: (newTag) {
+              if (newTag == null) return;
+              setState(() {
+                _selectedTagFilter = newTag;
+                _applyAppFilters();
+              });
             },
           ),
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: context.space(2)),
 
-        Expanded(
+        if (_appConflictNotice != null) ...[
+          _buildConflictBanner(context, _appConflictNotice!),
+          SizedBox(height: context.space(2)),
+        ],
+
+        SizedBox(
+          height: listHeight,
           child: _loadingApps
               ? Center(
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      CircularProgressIndicator(),
-                      SizedBox(height: 12),
-                      Text(tr.carregandoAplicativosInstalados, style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      const CircularProgressIndicator(),
+                      SizedBox(height: context.space(3)),
+                      Text(
+                        tr.carregandoAplicativosInstalados,
+                        textAlign: TextAlign.center,
+                        style: context.text.bodyMedium?.copyWith(
+                          color: tokens.mutedText,
+                        ),
+                      ),
                     ],
                   ),
                 )
               : _filteredGroupApps.isEmpty
-                  ? Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        tr.nenhumAplicativoEncontradoParaOFiltro,
+                        textAlign: TextAlign.center,
+                        style: context.text.bodyMedium?.copyWith(
+                          color: tokens.mutedText,
+                        ),
+                      ),
+                      SizedBox(height: context.space(2)),
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.refresh, size: 16),
+                        label: Text(tr.limparFiltroDeTag),
+                        onPressed: () {
+                          setState(() {
+                            _selectedTagFilter = 'Todas';
+                            _groupSearchController.clear();
+                            _applyAppFilters();
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: _filteredGroupApps.length,
+                  itemBuilder: (context, index) {
+                    final app = _filteredGroupApps[index];
+                    final key = _appUniqueKey(app);
+                    final isLocked = _isAppLocked(app);
+                    final isSelected =
+                        isLocked || _selectedAppKeys.contains(key);
+                    final appTags = _getAppTags(app);
+                    return CheckboxListTile(
+                      value: isSelected,
+                      activeColor: isLocked ? tokens.accent : tokens.primary,
+                      secondary: Opacity(
+                        opacity: isLocked ? 0.6 : 1.0,
+                        child: _buildAppIcon(context, app, size: 32),
+                      ),
+                      title: Row(
                         children: [
-                          Text(tr.nenhumAplicativoEncontradoParaOFiltro, style: TextStyle(color: Colors.white54)),
-                          const SizedBox(height: 10),
-                          FilledButton.tonalIcon(
-                            icon: const Icon(Icons.refresh, size: 16),
-                            label: Text(tr.limparFiltroDeTag),
-                            onPressed: () {
-                              setState(() {
-                                _selectedTagFilter = 'Todas';
-                                _groupSearchController.clear();
-                                _applyAppFilters();
-                              });
-                            },
+                          Expanded(
+                            child: Text(
+                              app.name,
+                              style: context.text.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                                color: isLocked
+                                    ? tokens.mutedText
+                                    : tokens.text,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (isLocked) ...[
+                            SizedBox(width: context.space(1)),
+                            Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: context.space(1),
+                                vertical: context.space(1) / 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.all(
+                                  Radius.circular(tokens.radiusSm),
+                                ),
+                                border: Border.all(
+                                  color: tokens.accent.withValues(alpha: 0.4),
+                                ),
+                              ),
+                              child: Text(
+                                tr.jaNoGrupo,
+                                style: context.text.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.accent,
+                                ),
+                              ),
+                            ),
+                          ],
+                          SizedBox(width: context.space(1)),
+                          InkWell(
+                            borderRadius: BorderRadius.all(
+                              Radius.circular(tokens.radiusSm),
+                            ),
+                            onTap: () => _showAddCustomTagDialog(app),
+                            child: Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: context.space(1),
+                                vertical: context.space(1) / 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.mutedBg,
+                                borderRadius: BorderRadius.all(
+                                  Radius.circular(tokens.radiusSm),
+                                ),
+                                border: Border.all(color: tokens.border),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.local_offer_outlined,
+                                    size: 11,
+                                    color: tokens.accent,
+                                  ),
+                                  SizedBox(width: context.space(1) / 2),
+                                  Text(
+                                    tr.tag,
+                                    style: context.text.labelSmall?.copyWith(
+                                      color: tokens.accent,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                    )
-                  : ListView.builder(
-                      itemCount: _filteredGroupApps.length,
-                      itemBuilder: (context, index) {
-                        final app = _filteredGroupApps[index];
-                        final key = _appUniqueKey(app);
-                        final isLocked = _isAppLocked(app);
-                        final isSelected = isLocked || _selectedAppKeys.contains(key);
-                        final appTags = _getAppTags(app);
-                        return CheckboxListTile(
-                          value: isSelected,
-                          activeColor: isLocked ? Colors.tealAccent.shade700 : Colors.purpleAccent,
-                          secondary: Opacity(
-                            opacity: isLocked ? 0.6 : 1.0,
-                            child: _buildAppIcon(app, size: 32),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            app.exec,
+                            style: context.text.labelSmall?.copyWith(
+                              color: tokens.mutedText,
+                            ),
                           ),
-                          title: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  app.name,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: isLocked ? Colors.white60 : Colors.white,
+                          if (appTags.isNotEmpty) ...[
+                            SizedBox(height: context.space(1)),
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              children: appTags.map((t) {
+                                return Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
                                   ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              if (isLocked) ...[
-                                const SizedBox(width: 6),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: Colors.tealAccent.withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(color: Colors.tealAccent.withValues(alpha: 0.4)),
-                                  ),
-                                  child: Text(
-                                    tr.jaNoGrupo,
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.tealAccent,
+                                    color: tokens.primary.withValues(
+                                      alpha: 0.15,
+                                    ),
+                                    borderRadius: BorderRadius.all(
+                                      Radius.circular(tokens.radiusSm),
+                                    ),
+                                    border: Border.all(
+                                      color: tokens.primary.withValues(
+                                        alpha: 0.4,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
-                              const SizedBox(width: 6),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(6),
-                                onTap: () => _showAddCustomTagDialog(app),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white10,
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(color: Colors.white24),
+                                  child: Text(
+                                    t,
+                                    style: context.text.labelSmall?.copyWith(
+                                      color: tokens.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.local_offer_outlined, size: 11, color: Colors.tealAccent),
-                                      SizedBox(width: 3),
-                                      Text(tr.tag, style: TextStyle(fontSize: 10, color: Colors.tealAccent)),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(app.exec, style: const TextStyle(color: Colors.white54, fontSize: 11)),
-                              if (appTags.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Wrap(
-                                  spacing: 4,
-                                  runSpacing: 4,
-                                  children: appTags.map((t) {
-                                    return Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                                      decoration: BoxDecoration(
-                                        color: Colors.purple.withValues(alpha: 0.2),
-                                        borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(color: Colors.purpleAccent.withValues(alpha: 0.4)),
-                                      ),
-                                      child: Text(
-                                        t,
-                                        style: const TextStyle(fontSize: 9, color: Colors.purpleAccent, fontWeight: FontWeight.w600),
-                                      ),
-                                    );
-                                  }).toList(),
-                                ),
-                              ],
-                            ],
-                          ),
-                          onChanged: isLocked
-                              ? null
-                              : (val) {
-                                  setState(() {
-                                    if (val == true) {
-                                      _selectedAppKeys.add(key);
-                                      _selectedAppObjects[key] = app;
-                                    } else {
-                                      _selectedAppKeys.remove(key);
-                                      _selectedAppObjects.remove(key);
-                                    }
-                                  });
-                                },
-                        );
-                      },
-                    ),
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                        ],
+                      ),
+                      onChanged: isLocked
+                          ? null
+                          : (val) {
+                              setState(() {
+                                if (val == true) {
+                                  final conflict = _findAppDayConflict(
+                                    app,
+                                    _selectedDays,
+                                  );
+                                  if (conflict != null) {
+                                    _appConflictNotice = conflict;
+                                    return;
+                                  }
+                                  _appConflictNotice = null;
+                                  _selectedAppKeys.add(key);
+                                  _selectedAppObjects[key] = app;
+                                } else {
+                                  _appConflictNotice = null;
+                                  _selectedAppKeys.remove(key);
+                                  _selectedAppObjects.remove(key);
+                                }
+                              });
+                            },
+                    );
+                  },
+                ),
         ),
       ],
     );
@@ -1387,24 +2482,36 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
 
   /// Lista Branca: tipos de vídeo do YouTube que não descontam tempo (com teto opcional).
   Widget _buildYoutubeTypesSection() {
+    final tokens = context.tokens;
     final types = getYoutubeContentTypes();
-    return ListView(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: EdgeInsets.only(bottom: 10),
+          padding: EdgeInsets.only(bottom: context.space(2)),
           child: Text(
             tr.videosDessesTiposNaoDescontamO,
-            style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
+            style: context.text.bodyMedium?.copyWith(
+              color: tokens.mutedText,
+              height: 1.4,
+            ),
           ),
         ),
         for (final t in types)
           Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            margin: EdgeInsets.only(bottom: context.space(2)),
+            padding: EdgeInsets.symmetric(
+              horizontal: context.space(2),
+              vertical: context.space(1),
+            ),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.04),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: _ytTypes.containsKey(t.id) ? Colors.redAccent : Colors.white12),
+              color: tokens.mutedBg,
+              borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
+              border: Border.all(
+                color: _ytTypes.containsKey(t.id)
+                    ? tokens.danger
+                    : tokens.border,
+              ),
             ),
             child: Row(
               children: [
@@ -1418,7 +2525,7 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                     }
                   }),
                 ),
-                Expanded(child: Text(t.label, style: const TextStyle(fontSize: 14))),
+                Expanded(child: Text(t.label, style: context.text.bodyMedium)),
                 if (_ytTypes.containsKey(t.id))
                   SizedBox(
                     width: 150,
@@ -1433,7 +2540,10 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                       ),
                       onChanged: (v) {
                         final n = int.tryParse(v.trim());
-                        setState(() => _ytTypes[t.id] = (n != null && n > 0) ? n : null);
+                        setState(
+                          () =>
+                              _ytTypes[t.id] = (n != null && n > 0) ? n : null,
+                        );
                       },
                     ),
                   ),
@@ -1445,574 +2555,880 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   }
 
   Widget _buildSitesSection() {
-    return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _siteInputController,
-                  onChanged: (_) {
-                    if (_duplicateSiteNotice != null) {
-                      setState(() => _duplicateSiteNotice = null);
-                    }
-                  },
-                  decoration: InputDecoration(
-                    hintText: tr.digiteDominioOuPalavraChaveEx,
-                    prefixIcon: const Icon(Icons.add_link, color: Colors.cyanAccent),
-                    filled: true,
-                    fillColor: Colors.white.withValues(alpha: 0.05),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+    final tokens = context.tokens;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _siteInputController,
+                onChanged: (_) {
+                  if (_duplicateSiteNotice != null) {
+                    setState(() => _duplicateSiteNotice = null);
+                  }
+                },
+                decoration: InputDecoration(
+                  hintText: tr.digiteDominioOuPalavraChaveEx,
+                  prefixIcon: Icon(Icons.add_link, color: tokens.accent),
+                  filled: true,
+                  fillColor: tokens.mutedBg,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(tokens.radiusSm),
+                    ),
                   ),
-                  onSubmitted: _addSiteItem,
+                  isDense: true,
+                ),
+                onSubmitted: _addSiteItem,
+              ),
+            ),
+            SizedBox(width: context.space(2)),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: tokens.primary,
+                foregroundColor: tokens.onPrimary,
+                padding: EdgeInsets.symmetric(
+                  vertical: context.space(3),
+                  horizontal: context.space(3),
                 ),
               ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.blueAccent.shade700,
-                  padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
-                ),
-                icon: const Icon(Icons.add),
-                label: Text(tr.adicionar),
-                onPressed: () => _addSiteItem(_siteInputController.text),
-              ),
-            ],
-          ),
-          if (_duplicateSiteNotice != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              _duplicateSiteNotice!,
-              style: const TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.w600),
+              icon: const Icon(Icons.add),
+              label: Text(tr.adicionar),
+              onPressed: () => _addSiteItem(_siteInputController.text),
             ),
           ],
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: const Color(0xFF1B202B),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.3)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        tr.sitesEPalavrasChaveAdicionadosP0(_siteGroupItems.length),
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.blueAccent),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (_siteGroupItems.any((item) => !_isSiteLocked(item)))
-                      TextButton(
-                        onPressed: () => setState(() {
-                          _duplicateSiteNotice = null;
-                          _siteGroupItems.removeWhere((item) => !_isSiteLocked(item));
-                        }),
-                        child: Text(
-                          widget.dialogMode == BlockDialogMode.appsOnly && _lockedSiteItems.isNotEmpty
-                              ? tr.limparNovos
-                              : tr.limparTodos,
-                          style: const TextStyle(fontSize: 12, color: Colors.redAccent),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                if (_siteGroupItems.isEmpty)
-                  Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: Text(tr.nenhumSiteOuPalavraChaveAdicionado,
-                        style: TextStyle(color: Colors.white54, fontSize: 12)),
-                  )
-                else
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: _siteGroupItems.map((item) {
-                      final isLocked = _isSiteLocked(item);
-                      return Chip(
-                        backgroundColor: isLocked
-                            ? Colors.teal.shade900.withValues(alpha: 0.45)
-                            : Colors.blue.shade900.withValues(alpha: 0.5),
-                        side: isLocked
-                            ? BorderSide(color: Colors.tealAccent.withValues(alpha: 0.45))
-                            : BorderSide.none,
-                        avatar: isLocked
-                            ? const Icon(Icons.lock_outline, size: 14, color: Colors.tealAccent)
-                            : null,
-                        label: Text(
-                          isLocked ? tr.p0JaNoGrupo(item) : item,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                        ),
-                        deleteIcon: isLocked
-                            ? null
-                            : const Icon(Icons.close, size: 16, color: Colors.white70),
-                        onDeleted: isLocked
-                            ? null
-                            : () => setState(() => _siteGroupItems.remove(item)),
-                      );
-                    }).toList(),
-                  ),
-              ],
+        ),
+        if (_duplicateSiteNotice != null) ...[
+          SizedBox(height: context.space(2)),
+          Text(
+            _duplicateSiteNotice!,
+            style: context.text.bodySmall?.copyWith(
+              color: tokens.warning,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ],
-      ),
+        SizedBox(height: context.space(3)),
+        Container(
+          padding: EdgeInsets.all(context.space(3)),
+          decoration: BoxDecoration(
+            color: tokens.mutedBg,
+            borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
+            border: Border.all(color: tokens.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      tr.sitesEPalavrasChaveAdicionadosP0(
+                        _siteGroupItems.length,
+                      ),
+                      style: context.text.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: tokens.primary,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (_siteGroupItems.any((item) => !_isSiteLocked(item)))
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _duplicateSiteNotice = null;
+                        _siteGroupItems.removeWhere(
+                          (item) => !_isSiteLocked(item),
+                        );
+                      }),
+                      child: Text(
+                        widget.dialogMode == BlockDialogMode.appsOnly &&
+                                _lockedSiteItems.isNotEmpty
+                            ? tr.limparNovos
+                            : tr.limparTodos,
+                        style: context.text.bodySmall?.copyWith(
+                          color: tokens.danger,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              SizedBox(height: context.space(1)),
+              if (_siteGroupItems.isEmpty)
+                Padding(
+                  padding: EdgeInsets.symmetric(vertical: context.space(2)),
+                  child: Text(
+                    tr.nenhumSiteOuPalavraChaveAdicionado,
+                    style: context.text.bodySmall?.copyWith(
+                      color: tokens.mutedText,
+                    ),
+                  ),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: _siteGroupItems.map((item) {
+                    final isLocked = _isSiteLocked(item);
+                    return Chip(
+                      backgroundColor: isLocked
+                          ? tokens.accent.withValues(alpha: 0.2)
+                          : tokens.mutedBg,
+                      side: isLocked
+                          ? BorderSide(
+                              color: tokens.accent.withValues(alpha: 0.45),
+                            )
+                          : BorderSide(color: tokens.border),
+                      avatar: isLocked
+                          ? Icon(
+                              Icons.lock_outline,
+                              size: 14,
+                              color: tokens.accent,
+                            )
+                          : null,
+                      label: Text(
+                        isLocked ? tr.p0JaNoGrupo(item) : item,
+                        style: context.text.bodySmall?.copyWith(
+                          color: tokens.text,
+                        ),
+                      ),
+                      deleteIcon: isLocked
+                          ? null
+                          : Icon(
+                              Icons.close,
+                              size: 16,
+                              color: tokens.mutedText,
+                            ),
+                      onDeleted: isLocked
+                          ? null
+                          : () => setState(() => _siteGroupItems.remove(item)),
+                    );
+                  }).toList(),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
   // ETAPA 1: Definir Tempo de Tela com Relógio Digital, Janela de Horário e Notificações
   Widget _buildStepQuotaAndConfirm() {
-    return SingleChildScrollView(
+    final tokens = context.tokens;
+
+    return Column(
       key: const ValueKey('step_quota_confirm'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              if (widget.dialogMode != BlockDialogMode.timeOnly) ...[
-                IconButton(
-                  icon: const Icon(Icons.arrow_back),
-                  onPressed: () => setState(() => _step = 0),
-                ),
-                const SizedBox(width: 8),
-              ],
-              Expanded(
-                child: Text(
-                  widget.dialogMode == BlockDialogMode.timeOnly
-                      ? tr.editarTempoDeBloqueioP0(_selectedName)
-                      : tr.tempoDeTelaP0(_selectedName),
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            if (widget.dialogMode != BlockDialogMode.timeOnly) ...[
               IconButton(
-                icon: const Icon(Icons.close, color: Colors.white54),
-                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => setState(() => _step = 0),
               ),
+              SizedBox(width: context.space(2)),
             ],
-          ),
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: Colors.teal.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.tealAccent.withValues(alpha: 0.4)),
+            Expanded(
+              child: Text(
+                widget.dialogMode == BlockDialogMode.timeOnly
+                    ? tr.editarTempoDeBloqueioP0(_selectedName)
+                    : tr.tempoDeTelaP0(_selectedName),
+                style: context.text.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
+            IconButton(
+              icon: Icon(Icons.close, color: tokens.mutedText),
+              onPressed: () => Navigator.pop(context),
+            ),
+          ],
+        ),
+        SizedBox(height: context.space(2)),
+        Expanded(
+          child: SingleChildScrollView(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(tr.sessaoP0(_selectedName), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.tealAccent.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(6),
+                Container(
+                  padding: EdgeInsets.all(context.space(3)),
+                  decoration: BoxDecoration(
+                    color: tokens.accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(tokens.radiusSm),
+                    ),
+                    border: Border.all(
+                      color: tokens.accent.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              tr.sessaoP0(_selectedName),
+                              style: context.text.titleSmall?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          Container(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: context.space(2),
+                              vertical: context.space(1) / 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.accent.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(tokens.radiusSm),
+                              ),
+                            ),
+                            child: Text(
+                              tr.grupoDeFocoUnificado,
+                              style: context.text.labelSmall?.copyWith(
+                                color: tokens.accent,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      child: Text(
-                        tr.grupoDeFocoUnificado,
-                        style: TextStyle(
-                          color: Colors.tealAccent,
+                      SizedBox(height: context.space(1)),
+                      Text(
+                        tr.p0AplicativosEP1SitesInclusos(
+                          _selectedAppKeys.length,
+                          _siteGroupItems.length,
+                        ),
+                        style: context.text.bodySmall?.copyWith(
+                          color: tokens.accent,
                           fontWeight: FontWeight.bold,
-                          fontSize: 10,
+                        ),
+                      ),
+                      SizedBox(height: context.space(1)),
+                      Text(
+                        tr.todosOsAplicativosESitesDesta,
+                        style: context.text.labelSmall?.copyWith(
+                          color: tokens.mutedText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                SizedBox(height: context.space(4)),
+                Row(
+                  children: [
+                    Icon(Icons.schedule, size: 18, color: tokens.accent),
+                    SizedBox(width: context.space(2)),
+                    Expanded(
+                      child: Text(
+                        tr.limiteDeTempoDeTelaRelogio,
+                        style: context.text.titleSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  tr.p0AplicativosEP1SitesInclusos(_selectedAppKeys.length, _siteGroupItems.length),
-                  style: const TextStyle(color: Colors.tealAccent, fontSize: 12, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  tr.todosOsAplicativosESitesDesta,
-                  style: TextStyle(color: Colors.teal.shade200, fontSize: 11),
-                ),
-              ],
-            ),
-          ),
+                SizedBox(height: context.space(2)),
 
-          const SizedBox(height: 18),
-          Row(
-            children: [
-              Icon(Icons.schedule, size: 18, color: Colors.tealAccent),
-              SizedBox(width: 8),
-              Text(
-                tr.limiteDeTempoDeTelaRelogio,
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-
-          // Painel de Relógio Digital Interativo
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              color: Colors.black45,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: _isCompletelyBlocked
-                    ? Colors.redAccent.withValues(alpha: 0.5)
-                    : Colors.tealAccent.withValues(alpha: 0.4),
-                width: 1.5,
-              ),
-            ),
-            child: Column(
-              children: [
-                Text(
-                  _isCompletelyBlocked ? tr.bloqueioTotal2 : _formatDigitalTime(_quotaMinutes),
-                  style: TextStyle(
-                    fontSize: _isCompletelyBlocked ? 28 : 44,
-                    fontWeight: FontWeight.w900,
-                    fontFamily: 'monospace',
-                    letterSpacing: _isCompletelyBlocked ? 2 : 4,
-                    color: _isCompletelyBlocked ? Colors.redAccent : Colors.tealAccent,
+                // Painel de Relógio Digital Interativo
+                Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: context.space(4),
+                    vertical: context.space(3),
                   ),
-                ),
-                Text(
-                  _isCompletelyBlocked
-                      ? tr.nenhumAcessoPermitidoDuranteODia
-                      : tr.p0DeUsoPermitido(_formatReadableTime(_quotaMinutes)),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: _isCompletelyBlocked ? Colors.red.shade200 : Colors.white70,
+                  decoration: BoxDecoration(
+                    color: tokens.mutedBg,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(tokens.radiusMd),
+                    ),
+                    border: Border.all(
+                      color: _isCompletelyBlocked
+                          ? tokens.danger.withValues(alpha: 0.5)
+                          : tokens.accent.withValues(alpha: 0.4),
+                      width: 1.5,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-
-                // Seletor de Tambor (Cupertino Wheel Picker)
-                if (!_isCompletelyBlocked) ...[
-                  SizedBox(
-                    height: 120,
-                    child: CupertinoTheme(
-                      data: const CupertinoThemeData(
-                        brightness: Brightness.dark,
-                        textTheme: CupertinoTextThemeData(
-                          pickerTextStyle: TextStyle(color: Colors.white, fontSize: 20, fontFamily: 'monospace'),
+                  child: Column(
+                    children: [
+                      Text(
+                        _isCompletelyBlocked
+                            ? tr.bloqueioTotal2
+                            : _formatDigitalTime(_quotaMinutes),
+                        style:
+                            (_isCompletelyBlocked
+                                    ? context.text.headlineSmall
+                                    : context.text.displaySmall)
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w900,
+                                  fontFamily: tokens.fontMono,
+                                  letterSpacing: _isCompletelyBlocked ? 2 : 4,
+                                  color: _isCompletelyBlocked
+                                      ? tokens.danger
+                                      : tokens.accent,
+                                ),
+                      ),
+                      Text(
+                        _isCompletelyBlocked
+                            ? tr.nenhumAcessoPermitidoDuranteODia
+                            : tr.p0DeUsoPermitido(
+                                _formatReadableTime(_quotaMinutes),
+                              ),
+                        style: context.text.bodySmall?.copyWith(
+                          color: _isCompletelyBlocked
+                              ? tokens.danger
+                              : tokens.mutedText,
                         ),
                       ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          // Tambor de Horas (0 a 12 horas)
-                          SizedBox(
-                            width: 90,
-                            child: CupertinoPicker(
-                              scrollController: FixedExtentScrollController(initialItem: _quotaMinutes ~/ 60),
-                              itemExtent: 36,
-                              onSelectedItemChanged: (h) {
-                                setState(() {
-                                  final m = _quotaMinutes % 60;
-                                  _quotaMinutes = (h * 60 + m).clamp(1, 720);
-                                });
-                              },
-                              children: List.generate(13, (i) => Center(child: Text('$i h'))),
+                      SizedBox(height: context.space(3)),
+
+                      // Seletor de Tambor (Cupertino Wheel Picker)
+                      if (!_isCompletelyBlocked) ...[
+                        SizedBox(
+                          height: 120,
+                          child: CupertinoTheme(
+                            data: CupertinoThemeData(
+                              brightness: Theme.of(context).brightness,
+                              textTheme: CupertinoTextThemeData(
+                                pickerTextStyle:
+                                    (context.text.titleLarge ??
+                                            const TextStyle())
+                                        .copyWith(
+                                          color: tokens.text,
+                                          fontFamily: tokens.fontMono,
+                                        ),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                // Tambor de Horas (0 a 12 horas)
+                                SizedBox(
+                                  width: 90,
+                                  child: ChronosWheelPicker(
+                                    width: 90,
+                                    itemCount: 13,
+                                    initialIndex: _quotaMinutes ~/ 60,
+                                    label: (i) => '$i h',
+                                    onChanged: (h) {
+                                      setState(() {
+                                        final m = _quotaMinutes % 60;
+                                        _quotaMinutes = (h * 60 + m).clamp(
+                                          1,
+                                          720,
+                                        );
+                                      });
+                                    },
+                                  ),
+                                ),
+                                Text(
+                                  ':',
+                                  style: context.text.titleLarge?.copyWith(
+                                    fontWeight: FontWeight.bold,
+                                    color: tokens.accent,
+                                  ),
+                                ),
+                                // Tambor de Minutos (0 a 55 min em passos de 5)
+                                SizedBox(
+                                  width: 90,
+                                  child: ChronosWheelPicker(
+                                    width: 90,
+                                    itemCount: 12,
+                                    initialIndex: (_quotaMinutes % 60) ~/ 5,
+                                    label: (i) => '${i * 5} m',
+                                    onChanged: (idx) {
+                                      setState(() {
+                                        final h = _quotaMinutes ~/ 60;
+                                        final m = idx * 5;
+                                        _quotaMinutes = (h * 60 + m).clamp(
+                                          1,
+                                          720,
+                                        );
+                                      });
+                                    },
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          const Text(':', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.tealAccent)),
-                          // Tambor de Minutos (0 a 55 min em passos de 5)
-                          SizedBox(
-                            width: 90,
-                            child: CupertinoPicker(
-                              scrollController: FixedExtentScrollController(initialItem: (_quotaMinutes % 60) ~/ 5),
-                              itemExtent: 36,
-                              onSelectedItemChanged: (idx) {
-                                setState(() {
-                                  final h = _quotaMinutes ~/ 60;
-                                  final m = idx * 5;
-                                  _quotaMinutes = (h * 60 + m).clamp(1, 720);
-                                });
-                              },
-                              children: List.generate(12, (i) => Center(child: Text('${i * 5} m'))),
-                            ),
+                        ),
+                      ],
+
+                      SizedBox(height: context.space(2)),
+                      CheckboxListTile(
+                        title: Text(
+                          tr.bloquearTotalmente0MinDeTempo,
+                          style: context.text.bodyMedium,
+                        ),
+                        subtitle: Text(
+                          tr.impedeQualquerInicializacaoDoGrupoImediatamente,
+                          style: context.text.bodySmall?.copyWith(
+                            color: tokens.mutedText,
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-
-                const SizedBox(height: 8),
-                CheckboxListTile(
-                  title: Text(tr.bloquearTotalmente0MinDeTempo, style: TextStyle(fontSize: 13)),
-                  subtitle: Text(tr.impedeQualquerInicializacaoDoGrupoImediatamente, style: TextStyle(fontSize: 11, color: Colors.white54)),
-                  value: _isCompletelyBlocked,
-                  activeColor: Colors.redAccent,
-                  contentPadding: EdgeInsets.zero,
-                  onChanged: (val) => setState(() => _isCompletelyBlocked = val ?? false),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 16),
-
-          // Finais de Semana Personalizados
-          SwitchListTile(
-            title: Text(tr.tempoDeTelaDiferenciadoNoFinal, style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-            subtitle: Text(tr.permiteConfigurarMaisTempoParaSabado, style: TextStyle(fontSize: 11, color: Colors.white54)),
-            value: _customWeekendQuota,
-            activeThumbColor: Colors.tealAccent,
-            contentPadding: EdgeInsets.zero,
-            onChanged: (val) => setState(() => _customWeekendQuota = val),
-          ),
-          if (_customWeekendQuota) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.05),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(tr.tempoFimDeSemanaP0(_formatReadableTime(_weekendQuotaMinutes)), style: const TextStyle(fontSize: 12)),
-                  SizedBox(
-                    width: 140,
-                    child: Slider(
-                      value: _weekendQuotaMinutes.toDouble(),
-                      min: 15,
-                      max: 480,
-                      divisions: 31,
-                      activeColor: Colors.tealAccent,
-                      onChanged: (v) => setState(() => _weekendQuotaMinutes = v.toInt()),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-
-          // Feriados (prioridade: feriado > fim de semana > dia útil)
-          SwitchListTile(
-            title: Text(tr.tempoDeTelaDiferenciadoEmFeriados, style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-            subtitle: Text(
-              tr.valeNosFeriadosNacionaisENas(_todayHolidaySafe() != null ? tr.hojeP0('${_todayHolidaySafe()}') : ''),
-              style: const TextStyle(fontSize: 11, color: Colors.white54),
-            ),
-            value: _customHolidayQuota,
-            activeThumbColor: Colors.orangeAccent,
-            contentPadding: EdgeInsets.zero,
-            onChanged: (val) => setState(() => _customHolidayQuota = val),
-          ),
-          if (_customHolidayQuota) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.05),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(tr.tempoEmFeriadosP0(_formatReadableTime(_holidayQuotaMinutes)), style: const TextStyle(fontSize: 12)),
-                  SizedBox(
-                    width: 140,
-                    child: Slider(
-                      value: _holidayQuotaMinutes.toDouble(),
-                      min: 15,
-                      max: 720,
-                      divisions: 47,
-                      activeColor: Colors.orangeAccent,
-                      onChanged: (v) => setState(() => _holidayQuotaMinutes = v.toInt()),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(tr.diasDaSemanaAtivos, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-              Wrap(
-                spacing: 4,
-                children: [
-                  ChoiceChip(
-                    label: Text(tr.todos, style: TextStyle(fontSize: 10)),
-                    selected: _daysPreset == 'ALL',
-                    onSelected: (_) => _setPreset('ALL'),
-                  ),
-                  ChoiceChip(
-                    label: Text(tr.diasUteis, style: TextStyle(fontSize: 10)),
-                    selected: _daysPreset == 'WEEKDAYS',
-                    onSelected: (_) => _setPreset('WEEKDAYS'),
-                  ),
-                  ChoiceChip(
-                    label: Text(tr.finsDeSemana, style: TextStyle(fontSize: 10)),
-                    selected: _daysPreset == 'WEEKENDS',
-                    onSelected: (_) => _setPreset('WEEKENDS'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-
-          // Botões de Dias Compactos e Retangulares
-          Row(
-            children: [
-              _buildDayRectangle(1, tr.seg),
-              _buildDayRectangle(2, tr.ter),
-              _buildDayRectangle(3, tr.qua),
-              _buildDayRectangle(4, tr.qui),
-              _buildDayRectangle(5, tr.sex),
-              _buildDayRectangle(6, tr.sab),
-              _buildDayRectangle(7, tr.dom),
-            ],
-          ),
-
-          const SizedBox(height: 18),
-
-          // JANELA DE HORÁRIO (Time Window)
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.04),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: _timeWindowEnabled ? Colors.orangeAccent.withValues(alpha: 0.4) : Colors.white10),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SwitchListTile(
-                  title: Text(tr.bloqueioPorJanelaDeHorario, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  subtitle: Text(tr.bloqueiaOGrupoDentroDeUm, style: TextStyle(fontSize: 11, color: Colors.white54)),
-                  value: _timeWindowEnabled,
-                  activeThumbColor: Colors.orangeAccent,
-                  contentPadding: EdgeInsets.zero,
-                  onChanged: (val) => setState(() => _timeWindowEnabled = val),
-                ),
-                if (_timeWindowEnabled) ...[
-                  const Divider(color: Colors.white12),
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.access_time, size: 16, color: Colors.orangeAccent),
-                        label: Text(tr.inicioP0(_formatTimeOfDay(_timeWindowStart))),
-                        onPressed: () => _pickTime(isStart: true),
-                      ),
-                      const Icon(Icons.arrow_forward, size: 16, color: Colors.white54),
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.access_time_filled, size: 16, color: Colors.orangeAccent),
-                        label: Text(tr.fimP0(_formatTimeOfDay(_timeWindowEnd))),
-                        onPressed: () => _pickTime(isStart: false),
+                        ),
+                        value: _isCompletelyBlocked,
+                        activeColor: tokens.danger,
+                        contentPadding: EdgeInsets.zero,
+                        onChanged: (val) => setState(() {
+                          _isCompletelyBlocked = val ?? false;
+                          if (!_isCompletelyBlocked && _quotaMinutes <= 0) {
+                            _quotaMinutes = 60;
+                          }
+                        }),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  Row(
+                ),
+
+                SizedBox(height: context.space(4)),
+
+                // Finais de Semana Personalizados
+                SwitchListTile(
+                  title: Text(
+                    tr.tempoDeTelaDiferenciadoNoFinal,
+                    style: context.text.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  subtitle: Text(
+                    tr.permiteConfigurarMaisTempoParaSabado,
+                    style: context.text.bodySmall?.copyWith(
+                      color: tokens.mutedText,
+                    ),
+                  ),
+                  value: _customWeekendQuota,
+                  activeThumbColor: tokens.accent,
+                  contentPadding: EdgeInsets.zero,
+                  onChanged: (val) => setState(() => _customWeekendQuota = val),
+                ),
+                if (_customWeekendQuota) ...[
+                  Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: context.space(3),
+                      vertical: context.space(2),
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.mutedBg,
+                      borderRadius: BorderRadius.all(
+                        Radius.circular(tokens.radiusSm),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            tr.tempoFimDeSemanaP0(
+                              _formatReadableTime(_weekendQuotaMinutes),
+                            ),
+                            style: context.text.bodySmall,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        SizedBox(
+                          width: 140,
+                          child: Slider(
+                            value: _weekendQuotaMinutes.toDouble(),
+                            min: 15,
+                            max: 480,
+                            divisions: 31,
+                            activeColor: tokens.accent,
+                            onChanged: (v) => setState(
+                              () => _weekendQuotaMinutes = v.toInt(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                // Feriados (prioridade: feriado > fim de semana > dia útil)
+                SwitchListTile(
+                  title: Text(
+                    tr.tempoDeTelaDiferenciadoEmFeriados,
+                    style: context.text.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  subtitle: Text(
+                    tr.valeNosFeriadosNacionaisENas(
+                      _todayHolidaySafe() != null
+                          ? tr.hojeP0('${_todayHolidaySafe()}')
+                          : '',
+                    ),
+                    style: context.text.bodySmall?.copyWith(
+                      color: tokens.mutedText,
+                    ),
+                  ),
+                  value: _customHolidayQuota,
+                  activeThumbColor: tokens.warning,
+                  contentPadding: EdgeInsets.zero,
+                  onChanged: (val) => setState(() => _customHolidayQuota = val),
+                ),
+                if (_customHolidayQuota) ...[
+                  Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: context.space(3),
+                      vertical: context.space(2),
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.mutedBg,
+                      borderRadius: BorderRadius.all(
+                        Radius.circular(tokens.radiusSm),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            tr.tempoEmFeriadosP0(
+                              _formatReadableTime(_holidayQuotaMinutes),
+                            ),
+                            style: context.text.bodySmall,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        SizedBox(
+                          width: 140,
+                          child: Slider(
+                            value: _holidayQuotaMinutes.toDouble(),
+                            min: 15,
+                            max: 720,
+                            divisions: 47,
+                            activeColor: tokens.warning,
+                            onChanged: (v) => setState(
+                              () => _holidayQuotaMinutes = v.toInt(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                SizedBox(height: context.space(4)),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: context.space(2),
+                  runSpacing: context.space(1),
+                  children: [
+                    Text(
+                      tr.diasDaSemanaAtivos,
+                      style: context.text.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 4,
+                      children: [
+                        ChoiceChip(
+                          label: Text(tr.todos, style: context.text.labelSmall),
+                          selected: _daysPreset == 'ALL',
+                          onSelected: (_) => _setPreset('ALL'),
+                        ),
+                        ChoiceChip(
+                          label: Text(
+                            tr.diasUteis,
+                            style: context.text.labelSmall,
+                          ),
+                          selected: _daysPreset == 'WEEKDAYS',
+                          onSelected: (_) => _setPreset('WEEKDAYS'),
+                        ),
+                        ChoiceChip(
+                          label: Text(
+                            tr.finsDeSemana,
+                            style: context.text.labelSmall,
+                          ),
+                          selected: _daysPreset == 'WEEKENDS',
+                          onSelected: (_) => _setPreset('WEEKENDS'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                SizedBox(height: context.space(2)),
+
+                // Botões de Dias Compactos e Retangulares
+                Row(
+                  children: [
+                    _buildDayRectangle(1, tr.seg),
+                    _buildDayRectangle(2, tr.ter),
+                    _buildDayRectangle(3, tr.qua),
+                    _buildDayRectangle(4, tr.qui),
+                    _buildDayRectangle(5, tr.sex),
+                    _buildDayRectangle(6, tr.sab),
+                    _buildDayRectangle(7, tr.dom),
+                  ],
+                ),
+
+                SizedBox(height: context.space(4)),
+
+                // JANELA DE HORÁRIO (Time Window)
+                Container(
+                  padding: EdgeInsets.all(context.space(3)),
+                  decoration: BoxDecoration(
+                    color: tokens.mutedBg,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(tokens.radiusSm),
+                    ),
+                    border: Border.all(
+                      color: _timeWindowEnabled
+                          ? tokens.warning.withValues(alpha: 0.4)
+                          : tokens.border,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(tr.modo, style: TextStyle(fontSize: 12, color: Colors.white70)),
-                      const SizedBox(width: 8),
-                      ChoiceChip(
-                        label: Text(tr.bloquearDentro),
-                        selected: _timeWindowMode == 'BLOCK_INSIDE',
-                        onSelected: (_) => setState(() => _timeWindowMode = 'BLOCK_INSIDE'),
+                      SwitchListTile(
+                        title: Text(
+                          tr.bloqueioPorJanelaDeHorario,
+                          style: context.text.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        subtitle: Text(
+                          tr.bloqueiaOGrupoDentroDeUm,
+                          style: context.text.bodySmall?.copyWith(
+                            color: tokens.mutedText,
+                          ),
+                        ),
+                        value: _timeWindowEnabled,
+                        activeThumbColor: tokens.warning,
+                        contentPadding: EdgeInsets.zero,
+                        onChanged: (val) =>
+                            setState(() => _timeWindowEnabled = val),
                       ),
-                      const SizedBox(width: 6),
-                      ChoiceChip(
-                        label: Text(tr.permitirSomenteDentro),
-                        selected: _timeWindowMode == 'ALLOW_INSIDE',
-                        onSelected: (_) => setState(() => _timeWindowMode = 'ALLOW_INSIDE'),
-                      ),
+                      if (_timeWindowEnabled) ...[
+                        Divider(color: tokens.border),
+                        SizedBox(height: context.space(1)),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            OutlinedButton.icon(
+                              icon: Icon(
+                                Icons.access_time,
+                                size: 16,
+                                color: tokens.warning,
+                              ),
+                              label: Text(
+                                tr.inicioP0(_formatTimeOfDay(_timeWindowStart)),
+                              ),
+                              onPressed: () => _pickTime(isStart: true),
+                            ),
+                            Icon(
+                              Icons.arrow_forward,
+                              size: 16,
+                              color: tokens.mutedText,
+                            ),
+                            OutlinedButton.icon(
+                              icon: Icon(
+                                Icons.access_time_filled,
+                                size: 16,
+                                color: tokens.warning,
+                              ),
+                              label: Text(
+                                tr.fimP0(_formatTimeOfDay(_timeWindowEnd)),
+                              ),
+                              onPressed: () => _pickTime(isStart: false),
+                            ),
+                          ],
+                        ),
+                        SizedBox(height: context.space(2)),
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: context.space(2),
+                          runSpacing: context.space(1),
+                          children: [
+                            Text(
+                              tr.modo,
+                              style: context.text.bodySmall?.copyWith(
+                                color: tokens.mutedText,
+                              ),
+                            ),
+                            ChoiceChip(
+                              label: Text(tr.bloquearDentro),
+                              selected: _timeWindowMode == 'BLOCK_INSIDE',
+                              onSelected: (_) => setState(
+                                () => _timeWindowMode = 'BLOCK_INSIDE',
+                              ),
+                            ),
+                            ChoiceChip(
+                              label: Text(tr.permitirSomenteDentro),
+                              selected: _timeWindowMode == 'ALLOW_INSIDE',
+                              onSelected: (_) => setState(
+                                () => _timeWindowMode = 'ALLOW_INSIDE',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
-                ],
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 18),
-
-          // SISTEMA DE NOTIFICAÇÕES (Toggles Independentes)
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.04),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: (_notifyRemaining || _notifyPeriodic) ? Colors.tealAccent.withValues(alpha: 0.4) : Colors.white10),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SwitchListTile(
-                  title: Text(tr.notificacaoPorTempoRestante, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  subtitle: Text(tr.avisaAos155E1, style: TextStyle(fontSize: 11, color: Colors.white54)),
-                  value: _notifyRemaining,
-                  activeThumbColor: Colors.tealAccent,
-                  contentPadding: EdgeInsets.zero,
-                  onChanged: (val) => setState(() {
-                    _notifyRemaining = val;
-                    _notifyEnabled = _notifyRemaining || _notifyPeriodic;
-                    _notifyMode = (_notifyRemaining && _notifyPeriodic)
-                        ? 'both'
-                        : (_notifyRemaining ? 'remaining' : (_notifyPeriodic ? 'periodic' : 'none'));
-                  }),
                 ),
-                const Divider(color: Colors.white12),
-                SwitchListTile(
-                  title: Text(tr.notificacaoPeriodica, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  subtitle: Text(tr.emiteLembretesRegularesEnquantoASessao, style: TextStyle(fontSize: 11, color: Colors.white54)),
-                  value: _notifyPeriodic,
-                  activeThumbColor: Colors.tealAccent,
-                  contentPadding: EdgeInsets.zero,
-                  onChanged: (val) => setState(() {
-                    _notifyPeriodic = val;
-                    _notifyEnabled = _notifyRemaining || _notifyPeriodic;
-                    _notifyMode = (_notifyRemaining && _notifyPeriodic)
-                        ? 'both'
-                        : (_notifyRemaining ? 'remaining' : (_notifyPeriodic ? 'periodic' : 'none'));
-                  }),
-                ),
-                if (_notifyPeriodic) ...[
-                  const SizedBox(height: 8),
-                  Text(tr.intervaloDaNotificacaoPeriodica, style: TextStyle(color: Colors.white70, fontSize: 12)),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [1, 5, 10, 15, 30, 60].map((mins) {
-                      return ChoiceChip(
-                        label: Text(tr.aCadaP0Min(mins)),
-                        selected: _notifyIntervalMins == mins,
-                        onSelected: (_) => setState(() => _notifyIntervalMins = mins),
-                      );
-                    }).toList(),
+
+                SizedBox(height: context.space(4)),
+
+                // SISTEMA DE NOTIFICAÇÕES (Toggles Independentes)
+                Container(
+                  padding: EdgeInsets.all(context.space(3)),
+                  decoration: BoxDecoration(
+                    color: tokens.mutedBg,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(tokens.radiusSm),
+                    ),
+                    border: Border.all(
+                      color: (_notifyRemaining || _notifyPeriodic)
+                          ? tokens.accent.withValues(alpha: 0.4)
+                          : tokens.border,
+                    ),
                   ),
-                ],
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SwitchListTile(
+                        title: Text(
+                          tr.notificacaoPorTempoRestante,
+                          style: context.text.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        subtitle: Text(
+                          tr.avisaAos155E1,
+                          style: context.text.bodySmall?.copyWith(
+                            color: tokens.mutedText,
+                          ),
+                        ),
+                        value: _notifyRemaining,
+                        activeThumbColor: tokens.accent,
+                        contentPadding: EdgeInsets.zero,
+                        onChanged: (val) => setState(() {
+                          _notifyRemaining = val;
+                          _notifyEnabled = _notifyRemaining || _notifyPeriodic;
+                          _notifyMode = (_notifyRemaining && _notifyPeriodic)
+                              ? 'both'
+                              : (_notifyRemaining
+                                    ? 'remaining'
+                                    : (_notifyPeriodic ? 'periodic' : 'none'));
+                        }),
+                      ),
+                      Divider(color: tokens.border),
+                      SwitchListTile(
+                        title: Text(
+                          tr.notificacaoPeriodica,
+                          style: context.text.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        subtitle: Text(
+                          tr.emiteLembretesRegularesEnquantoASessao,
+                          style: context.text.bodySmall?.copyWith(
+                            color: tokens.mutedText,
+                          ),
+                        ),
+                        value: _notifyPeriodic,
+                        activeThumbColor: tokens.accent,
+                        contentPadding: EdgeInsets.zero,
+                        onChanged: (val) => setState(() {
+                          _notifyPeriodic = val;
+                          _notifyEnabled = _notifyRemaining || _notifyPeriodic;
+                          _notifyMode = (_notifyRemaining && _notifyPeriodic)
+                              ? 'both'
+                              : (_notifyRemaining
+                                    ? 'remaining'
+                                    : (_notifyPeriodic ? 'periodic' : 'none'));
+                        }),
+                      ),
+                      if (_notifyPeriodic) ...[
+                        SizedBox(height: context.space(2)),
+                        Text(
+                          tr.intervaloDaNotificacaoPeriodica,
+                          style: context.text.bodySmall?.copyWith(
+                            color: tokens.mutedText,
+                          ),
+                        ),
+                        SizedBox(height: context.space(1)),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [1, 5, 10, 15, 30, 60].map((mins) {
+                            return ChoiceChip(
+                              label: Text(tr.aCadaP0Min(mins)),
+                              selected: _notifyIntervalMins == mins,
+                              onSelected: (_) =>
+                                  setState(() => _notifyIntervalMins = mins),
+                            );
+                          }).toList(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
-
-          const SizedBox(height: 24),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              backgroundColor: Colors.teal.shade700,
+        ),
+        if (_saveConflictNotice != null) ...[
+          SizedBox(height: context.space(2)),
+          _buildConflictBanner(context, _saveConflictNotice!),
+        ],
+        SizedBox(height: context.space(2)),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            padding: EdgeInsets.symmetric(vertical: context.space(3)),
+            backgroundColor: tokens.primary,
+            foregroundColor: tokens.onPrimary,
+          ),
+          onPressed: _finish,
+          child: Text(
+            tr.salvarGrupoDeFoco,
+            style: context.text.titleSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: tokens.onPrimary,
             ),
-            onPressed: _finish,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConflictBanner(BuildContext context, String message) {
+    final tokens = context.tokens;
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: context.space(3),
+        vertical: context.space(2),
+      ),
+      decoration: BoxDecoration(
+        color: tokens.danger.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
+        border: Border.all(color: tokens.danger.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: tokens.danger, size: 18),
+          SizedBox(width: context.space(2)),
+          Expanded(
             child: Text(
-              tr.salvarGrupoDeFoco,
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              message,
+              style: context.text.bodySmall?.copyWith(
+                color: tokens.text,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
@@ -2021,36 +3437,250 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   }
 
   Widget _buildDayRectangle(int day, String label) {
+    final tokens = context.tokens;
     final isSelected = _selectedDays.contains(day);
     return Expanded(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 2),
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
           onTap: () => _toggleDay(day),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             height: 38,
             decoration: BoxDecoration(
-              color: isSelected ? Colors.tealAccent.shade700 : Colors.white10,
-              borderRadius: BorderRadius.circular(8),
+              color: isSelected ? tokens.accent : tokens.mutedBg,
+              borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
               border: Border.all(
-                color: isSelected ? Colors.white : Colors.white24,
+                color: isSelected ? tokens.accent : tokens.border,
                 width: isSelected ? 1.5 : 1,
               ),
             ),
             alignment: Alignment.center,
             child: Text(
               label,
-              style: TextStyle(
-                fontSize: 12,
+              style: context.text.bodySmall?.copyWith(
                 fontWeight: FontWeight.bold,
-                color: isSelected ? Colors.white : Colors.white70,
+                color: isSelected ? tokens.onPrimary : tokens.mutedText,
               ),
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _RuleIconPickerDialog extends StatefulWidget {
+  final String? initialIcon;
+  final ValueChanged<String?> onSelected;
+
+  const _RuleIconPickerDialog({
+    required this.initialIcon,
+    required this.onSelected,
+  });
+
+  @override
+  State<_RuleIconPickerDialog> createState() => _RuleIconPickerDialogState();
+}
+
+class _RuleIconPickerDialogState extends State<_RuleIconPickerDialog> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _selectedCategory = 'Todas';
+  String _query = '';
+
+  static const List<String> _categories = [
+    'Todas',
+    'Jogos',
+    'Vídeo',
+    'Social',
+    'Mensagens',
+    'Estudo',
+    'Trabalho',
+    'Áudio',
+    'Compras',
+    'Vida',
+  ];
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final tr = AppLocalizations.of(context);
+    final size = MediaQuery.sizeOf(context);
+    final isCompact = size.width < 480;
+
+    final filtered = kRuleIconChoices.where((choice) {
+      if (_selectedCategory != 'Todas' && choice.category != _selectedCategory) {
+        return false;
+      }
+      if (_query.isNotEmpty) {
+        final q = _query.toLowerCase();
+        final matchesLabel = choice.label.toLowerCase().contains(q);
+        final matchesName = choice.name.toLowerCase().contains(q);
+        final matchesCat = choice.category.toLowerCase().contains(q);
+        return matchesLabel || matchesName || matchesCat;
+      }
+      return true;
+    }).toList();
+
+    return AlertDialog(
+      title: Text(
+        'Escolher símbolo do grupo',
+        style: context.text.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+      ),
+      content: SizedBox(
+        width: 500,
+        height: math.min(480.0, size.height * 0.70),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Search field
+            TextField(
+              controller: _searchCtrl,
+              onChanged: (v) => setState(() => _query = v.trim()),
+              decoration: InputDecoration(
+                hintText: 'Buscar símbolo...',
+                prefixIcon: const ChronosIcon(ChronosGlyph.search, size: 16),
+                isDense: true,
+                filled: true,
+                fillColor: tokens.mutedBg,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(tokens.radiusSm),
+                  borderSide: BorderSide.none,
+                ),
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: context.space(3),
+                  vertical: context.space(2),
+                ),
+              ),
+            ),
+            SizedBox(height: context.space(2)),
+
+            // Category filter chips
+            SizedBox(
+              height: 32,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _categories.length,
+                separatorBuilder: (_, _) => SizedBox(width: context.space(1)),
+                itemBuilder: (ctx, idx) {
+                  final cat = _categories[idx];
+                  final isSelected = _selectedCategory == cat;
+                  return ChoiceChip(
+                    label: Text(cat, style: context.text.labelSmall),
+                    selected: isSelected,
+                    visualDensity: VisualDensity.compact,
+                    selectedColor: tokens.primary,
+                    onSelected: (_) => setState(() => _selectedCategory = cat),
+                  );
+                },
+              ),
+            ),
+            SizedBox(height: context.space(2)),
+
+            if (widget.initialIcon != null) ...[
+              InkWell(
+                onTap: () {
+                  widget.onSelected(null);
+                  Navigator.pop(context);
+                },
+                borderRadius: BorderRadius.circular(tokens.radiusSm),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: context.space(2),
+                    vertical: context.space(1),
+                  ),
+                  child: Row(
+                    children: [
+                      ChronosIcon(ChronosGlyph.refresh, size: 16, color: tokens.mutedText),
+                      SizedBox(width: context.space(2)),
+                      Text(
+                        'Usar ícone padrão',
+                        style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(color: tokens.border, height: 12),
+            ],
+
+            // Icons grid
+            Expanded(
+              child: filtered.isEmpty
+                  ? Center(
+                      child: Text(
+                        'Nenhum símbolo encontrado',
+                        style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                      ),
+                    )
+                  : LayoutBuilder(
+                      builder: (ctx, constraints) {
+                        final cols = isCompact
+                            ? 4
+                            : (constraints.maxWidth < 420 ? 5 : 6);
+                        return GridView.builder(
+                          itemCount: filtered.length,
+                          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: cols,
+                            mainAxisSpacing: 8,
+                            crossAxisSpacing: 8,
+                            childAspectRatio: 1.0,
+                          ),
+                          itemBuilder: (ctx, index) {
+                            final item = filtered[index];
+                            final isSelected = widget.initialIcon == item.name;
+                            return InkWell(
+                              key: ValueKey('icon_choice_${item.name}'),
+                              borderRadius: BorderRadius.circular(tokens.radiusSm),
+                              onTap: () {
+                                widget.onSelected(item.name);
+                                Navigator.pop(context);
+                              },
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? tokens.primary.withValues(alpha: 0.20)
+                                      : tokens.mutedBg,
+                                  borderRadius: BorderRadius.circular(tokens.radiusSm),
+                                  border: Border.all(
+                                    color: isSelected ? tokens.primary : tokens.border,
+                                    width: isSelected ? 2 : 1,
+                                  ),
+                                ),
+                                child: Tooltip(
+                                  message: item.label,
+                                  child: Center(
+                                    child: PhosphorIcon(
+                                      item.iconForStyle(tokens.iconWeight),
+                                      color: isSelected ? tokens.primary : tokens.text,
+                                      size: 26,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr.fechar),
+        ),
+      ],
     );
   }
 }

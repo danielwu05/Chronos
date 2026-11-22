@@ -68,3 +68,28 @@ update.xml
 Pasted image*.png
 .claude/
 .claude/
+
+# Agent coordination (local only)
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+docs/handoff.md
+scripts/claude-reload-hook.sh
+docs/handoff-pill.md
+docs/handoff-censor.md
+docs/handoff-nav.md
+docs/handoff-tick.md
+docs/handoff-firefox-update.md
+docs/handoff-censor-next.md
+docs/handoff-platform.md
+docs/handoff-contract.md
+docs/handoff-whitelist.md
+docs/handoff-censor-fp.md
+docs/handoff-next.md
+docs/handoff-sync.md
+docs/handoff-gray.md
+docs/handoff-perf.md
+docs/handoff-guest.md
+docs/handoff-guest-next.md
+docs/handoff-settings.md
+docs/handoff-winddown.md

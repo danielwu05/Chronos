@@ -39,41 +39,58 @@ command -v npx >/dev/null || die "npx (Node.js) não encontrado."
 VERSION="${CHRONOS_XPI_VERSION:-}"
 [ -n "$VERSION" ] || VERSION="$(curl -fsS http://127.0.0.1:4545/extension/update.xml 2>/dev/null | grep -o "version='[0-9.]*'" | tail -1 | tr -d "version='")"
 [ -n "$VERSION" ] || VERSION="$(python3 -c "import json;print(json.load(open('$ROOT/chronos_extension_firefox/manifest.json'))['version'])")"
-# AMO never accepts the same version twice (not even after a failed attempt), so each
-# signing gets a unique 4th part (minutes since 1970): 1.1.109 -> 1.1.109.29361234.
-# Firefox and the app treat it as >= the Chromium version.
-if [ "$(echo "$VERSION" | tr -cd '.' | wc -c)" -lt 3 ]; then
-  VERSION="$VERSION.$(( $(date +%s) / 60 ))"
-fi
 LOG_DIR="$HOME/.cache/chronos"
 LOG="$LOG_DIR/sign-firefox.log"
 mkdir -p "$LOG_DIR"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK/src" "$WORK/out"
-(cd "$ROOT/chronos_extension_firefox" && tar --exclude='*.xpi' --exclude='*.pem' -cf - .) | (cd "$WORK/src" && tar -xf -)
-python3 - "$WORK/src/manifest.json" "$VERSION" <<'PY'
+
+# Firefox gets the same version as Chromium (1.1.143). AMO never accepts a version
+# twice, not even after a failed attempt, so only then a short 4th part is added
+# (1.1.143.1, 1.1.143.2, ...) — it stays above every earlier version either way.
+sign_version() {
+  local version="$1"
+  rm -rf "$WORK/src" "$WORK/out"
+  mkdir -p "$WORK/src" "$WORK/out"
+  (cd "$ROOT/chronos_extension_firefox" && tar --exclude='*.xpi' --exclude='*.pem' -cf - .) | (cd "$WORK/src" && tar -xf -)
+  python3 - "$WORK/src/manifest.json" "$version" <<'PY'
 import json, sys
 path, version = sys.argv[1], sys.argv[2]
 m = json.load(open(path))
 m["version"] = version
 json.dump(m, open(path, "w"), indent=2, ensure_ascii=False)
 PY
+  echo "==> assinando Chronos $version para Firefox (AMO, unlisted); log: $LOG"
+  # Keys go through the environment (web-ext reads WEB_EXT_*): never on the command
+  # line, which npm writes to ~/.npm/_logs.
+  set +e
+  WEB_EXT_API_KEY="$AMO_JWT_ISSUER" WEB_EXT_API_SECRET="$AMO_JWT_SECRET" \
+    npx --yes --loglevel=error web-ext@8 sign \
+    --channel=unlisted \
+    --source-dir "$WORK/src" \
+    --artifacts-dir "$WORK/out" \
+    --approval-timeout 900000 2>&1 | tee "$LOG"
+  local status=${PIPESTATUS[0]}
+  set -e
+  return "$status"
+}
 
-echo "==> assinando Chronos $VERSION para Firefox (AMO, unlisted); log: $LOG"
-# Keys go through the environment (web-ext reads WEB_EXT_*): never on the command line,
-# which npm writes to ~/.npm/_logs.
-set +e
-WEB_EXT_API_KEY="$AMO_JWT_ISSUER" WEB_EXT_API_SECRET="$AMO_JWT_SECRET" \
-  npx --yes --loglevel=error web-ext@8 sign \
-  --channel=unlisted \
-  --source-dir "$WORK/src" \
-  --artifacts-dir "$WORK/out" \
-  --approval-timeout 900000 2>&1 | tee "$LOG"
-status=${PIPESTATUS[0]}
-set -e
-[ "$status" -eq 0 ] || die "web-ext falhou (código $status); veja $LOG"
+candidates=("$VERSION")
+if [ "$(echo "$VERSION" | tr -cd '.' | wc -c)" -lt 3 ]; then
+  for n in 1 2 3 4 5; do candidates+=("$VERSION.$n"); done
+fi
+signed_ok=0
+for candidate in "${candidates[@]}"; do
+  if sign_version "$candidate"; then
+    signed_ok=1
+    break
+  fi
+  # Only a version AMO already knows is retried with the next suffix.
+  grep -qiE "already exists|already been used|version.*(exists|duplicate)|duplicate.*version" "$LOG" || die "web-ext falhou; veja $LOG"
+  echo "==> a AMO já conhece a versão $candidate; tentando a próxima"
+done
+[ "$signed_ok" -eq 1 ] || die "todas as versões ${candidates[*]} já existem na AMO; veja $LOG"
 
 SIGNED="$(ls "$WORK"/out/*.xpi 2>/dev/null | head -1)"
 [ -n "$SIGNED" ] || die "a AMO não devolveu um XPI assinado."

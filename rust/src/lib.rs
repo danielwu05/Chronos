@@ -6,6 +6,7 @@ pub mod db;
 pub mod detector;
 pub mod engine;
 pub mod firefox_updates;
+pub mod grayscale;
 pub mod holidays;
 pub mod i18n;
 pub mod launchers;
@@ -13,12 +14,17 @@ pub mod local_api;
 pub mod profile;
 pub mod proxy;
 pub mod steam_api;
+pub mod streak;
 pub mod trusted_time;
 pub mod vault;
 pub mod youtube;
 pub mod nsfw_net;
+pub mod platform;
 pub mod screen_guard;
+pub mod censor_overlay;
 pub mod wrappers;
+pub mod desktop_pill;
+pub mod pill_theme;
 mod frb_generated;
 
 #[cfg(test)]
@@ -314,3 +320,4 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(db_file);
     }
 }
+pub mod pomodoro;

@@ -7,8 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `resolve_steam_lang_pair`, `trigger_daemon_nudge`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `compute_next_tick_target_ms`, `is_current`, `new`, `next_generation`, `resolve_steam_lang_pair`, `run_tracking_loop`, `system_now_ms`, `to_live_engine_tick`, `trigger_daemon_nudge`, `wait_until_ms`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `TrackingCoordinator`, `TrackingState`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<EngineStatus> getEngineStatus() =>
     RustLib.instance.api.crateApiSimpleGetEngineStatus();
@@ -124,6 +125,9 @@ Future<ActionFeedback> saveRule({
 Future<ActionFeedback> deleteRule({required String entityId}) =>
     RustLib.instance.api.crateApiSimpleDeleteRule(entityId: entityId);
 
+Future<ActionFeedback> restoreDeletedRule({required String entityId}) =>
+    RustLib.instance.api.crateApiSimpleRestoreDeletedRule(entityId: entityId);
+
 Future<ActionFeedback> toggleEntityBlock({
   required String entityId,
   required bool blocked,
@@ -159,6 +163,12 @@ Future<ActionFeedback> saveWhitelistGroup({
 Future<ActionFeedback> deleteWhitelistGroup({required String groupId}) =>
     RustLib.instance.api.crateApiSimpleDeleteWhitelistGroup(groupId: groupId);
 
+Future<ActionFeedback> restoreDeletedWhitelistGroup({
+  required String groupId,
+}) => RustLib.instance.api.crateApiSimpleRestoreDeletedWhitelistGroup(
+  groupId: groupId,
+);
+
 Future<ActionFeedback> reviewQuarantineItem({
   required String requestId,
   required bool approved,
@@ -178,6 +188,11 @@ Future<String> getThemeMode() =>
 
 Future<ActionFeedback> setThemeMode({required String mode}) =>
     RustLib.instance.api.crateApiSimpleSetThemeMode(mode: mode);
+
+Future<String> getUiStyle() => RustLib.instance.api.crateApiSimpleGetUiStyle();
+
+Future<ActionFeedback> setUiStyle({required String style}) =>
+    RustLib.instance.api.crateApiSimpleSetUiStyle(style: style);
 
 Future<FocusFiltersDto> getFocusFilters() =>
     RustLib.instance.api.crateApiSimpleGetFocusFilters();
@@ -272,6 +287,50 @@ List<ConflictDto> getConflicts() =>
 /// Extension version reported live by each browser (more reliable than profile files).
 List<ExtensionReportDto> getExtensionReports() =>
     RustLib.instance.api.crateApiSimpleGetExtensionReports();
+
+/// What is being counted now with the least time left (None = nothing counting).
+TimeLeftDto? getTimeLeftNow() =>
+    RustLib.instance.api.crateApiSimpleGetTimeLeftNow();
+
+/// PNG of the tray icon showing `label` (None when no font is available).
+Uint8List? renderTrayIcon({required String label, required int urgency}) =>
+    RustLib.instance.api.crateApiSimpleRenderTrayIcon(
+      label: label,
+      urgency: urgency,
+    );
+
+bool getDesktopPillEnabled() =>
+    RustLib.instance.api.crateApiSimpleGetDesktopPillEnabled();
+
+Future<ActionFeedback> setDesktopPillEnabled({required bool enabled}) =>
+    RustLib.instance.api.crateApiSimpleSetDesktopPillEnabled(enabled: enabled);
+
+bool getDesktopPillAutohide() =>
+    RustLib.instance.api.crateApiSimpleGetDesktopPillAutohide();
+
+/// Hide the desktop pill while nothing is being counted.
+Future<ActionFeedback> setDesktopPillAutohide({required bool enabled}) =>
+    RustLib.instance.api.crateApiSimpleSetDesktopPillAutohide(enabled: enabled);
+
+/// Puts the desktop pill back in the bottom-right corner.
+Future<ActionFeedback> resetDesktopPillPosition() =>
+    RustLib.instance.api.crateApiSimpleResetDesktopPillPosition();
+
+/// Saves the optional "why" of a rule (allowed with Anti-Burla active: it never loosens anything).
+Future<ActionFeedback> setRuleReason({
+  required String entityId,
+  required String reason,
+}) => RustLib.instance.api.crateApiSimpleSetRuleReason(
+  entityId: entityId,
+  reason: reason,
+);
+
+/// Saves the optional Material icon name of a rule (allowed with Anti-Burla active: it never loosens anything).
+Future<ActionFeedback> setRuleIcon({required String entityId, String? icon}) =>
+    RustLib.instance.api.crateApiSimpleSetRuleIcon(
+      entityId: entityId,
+      icon: icon,
+    );
 
 class ActionFeedback {
   final bool success;
@@ -511,6 +570,7 @@ class FocusFiltersDto {
   final bool blockComments;
   final bool blockNotifications;
   final bool ytBlockShorts;
+  final bool ytBlockPlayables;
   final bool ytEducationalMode;
   final bool ytBlockSidebar;
   final bool ytBlockComments;
@@ -544,6 +604,7 @@ class FocusFiltersDto {
     required this.blockComments,
     required this.blockNotifications,
     required this.ytBlockShorts,
+    required this.ytBlockPlayables,
     required this.ytEducationalMode,
     required this.ytBlockSidebar,
     required this.ytBlockComments,
@@ -579,6 +640,7 @@ class FocusFiltersDto {
       blockComments.hashCode ^
       blockNotifications.hashCode ^
       ytBlockShorts.hashCode ^
+      ytBlockPlayables.hashCode ^
       ytEducationalMode.hashCode ^
       ytBlockSidebar.hashCode ^
       ytBlockComments.hashCode ^
@@ -616,6 +678,7 @@ class FocusFiltersDto {
           blockComments == other.blockComments &&
           blockNotifications == other.blockNotifications &&
           ytBlockShorts == other.ytBlockShorts &&
+          ytBlockPlayables == other.ytBlockPlayables &&
           ytEducationalMode == other.ytEducationalMode &&
           ytBlockSidebar == other.ytBlockSidebar &&
           ytBlockComments == other.ytBlockComments &&
@@ -893,6 +956,8 @@ class RuleItemDto {
   final String pattern;
   final PlatformInt64? weekendQuotaSeconds;
   final String? scheduleJson;
+  final String? reason;
+  final String? icon;
 
   const RuleItemDto({
     required this.entityId,
@@ -906,6 +971,8 @@ class RuleItemDto {
     required this.pattern,
     this.weekendQuotaSeconds,
     this.scheduleJson,
+    this.reason,
+    this.icon,
   });
 
   @override
@@ -920,7 +987,9 @@ class RuleItemDto {
       targetType.hashCode ^
       pattern.hashCode ^
       weekendQuotaSeconds.hashCode ^
-      scheduleJson.hashCode;
+      scheduleJson.hashCode ^
+      reason.hashCode ^
+      icon.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -937,7 +1006,9 @@ class RuleItemDto {
           targetType == other.targetType &&
           pattern == other.pattern &&
           weekendQuotaSeconds == other.weekendQuotaSeconds &&
-          scheduleJson == other.scheduleJson;
+          scheduleJson == other.scheduleJson &&
+          reason == other.reason &&
+          icon == other.icon;
 }
 
 class SiteStatusDto {
@@ -1071,6 +1142,41 @@ class TagDisplayEntryDto {
           runtimeType == other.runtimeType &&
           canonicalEn == other.canonicalEn &&
           displayName == other.displayName;
+}
+
+class TimeLeftDto {
+  final String name;
+  final PlatformInt64 remainingSeconds;
+
+  /// Short label for the tray icon ("23", "2h").
+  final String label;
+
+  /// 0 = plenty, 1 = under 10 min, 2 = under 2 min
+  final int urgency;
+
+  const TimeLeftDto({
+    required this.name,
+    required this.remainingSeconds,
+    required this.label,
+    required this.urgency,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      remainingSeconds.hashCode ^
+      label.hashCode ^
+      urgency.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TimeLeftDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          remainingSeconds == other.remainingSeconds &&
+          label == other.label &&
+          urgency == other.urgency;
 }
 
 class TopEntityDto {

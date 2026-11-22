@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 
 import 'app_profile.dart';
 import 'app_version.dart';
@@ -195,5 +198,227 @@ WantedBy=default.target
     }
 
     return await isApiDaemonHealthy();
+  }
+}
+
+/// App-wide SSE listener for `/api/events` on the local daemon (`chronos_proxy`).
+///
+/// Notifies listeners via [revision] whenever the pill, another client, or the
+/// daemon mutates shared SQLite state so the app updates without restarting.
+class ChronosDaemonEvents {
+  ChronosDaemonEvents._();
+  static final ChronosDaemonEvents instance = ChronosDaemonEvents._();
+
+  @visibleForTesting
+  ChronosDaemonEvents.forTesting();
+
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  HttpClient? _client;
+  StreamSubscription<String>? _sub;
+  Timer? _reconnectTimer;
+  Uri? _overrideUri;
+  Future<Stream<String>> Function()? _lineStreamOverride;
+  bool _running = false;
+  bool _seenFirstEvent = false;
+  int? _lastStateRevision;
+  int _generation = 0;
+  Map<String, dynamic>? _lastSsePayload;
+  String? _pendingLocalUiStyle;
+  String? _pendingLocalThemeMode;
+
+  /// Connects to `/api/events` and reconnects on drop.
+  ///
+  /// Skipped automatically under `FLUTTER_TEST` unless [eventsUriOverride] or
+  /// [lineStreamOverride] is supplied (for SSE tests).
+  void start({
+    Uri? eventsUriOverride,
+    @visibleForTesting Future<Stream<String>> Function()? lineStreamOverride,
+  }) {
+    if (eventsUriOverride == null &&
+        lineStreamOverride == null &&
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    _overrideUri = eventsUriOverride;
+    _lineStreamOverride = lineStreamOverride;
+    if (_running) return;
+    _running = true;
+    _connect();
+  }
+
+  /// Triggers listeners as if a remote daemon event arrived (also useful in tests).
+  void notifyExternalChange() {
+    revision.value = revision.value + 1;
+  }
+
+  /// Records a local appearance write from the app so the resulting daemon SSE
+  /// echo does not trigger redundant full-app reloads.
+  void noteLocalAppearanceWrite({String? uiStyle, String? themeMode}) {
+    if (uiStyle != null) _pendingLocalUiStyle = uiStyle;
+    if (themeMode != null) _pendingLocalThemeMode = themeMode;
+  }
+
+  static bool _jsonEquals(Object? a, Object? b) {
+    if (identical(a, b)) return true;
+    if (a is Map && b is Map) {
+      if (a.length != b.length) return false;
+      for (final key in a.keys) {
+        if (!b.containsKey(key) || !_jsonEquals(a[key], b[key])) return false;
+      }
+      return true;
+    }
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_jsonEquals(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    return a == b;
+  }
+
+  bool _consumeIfSelfAppearanceEcho(Map<String, dynamic> decoded) {
+    final prev = _lastSsePayload;
+    if (prev == null) return false;
+    if (!decoded.containsKey('uiStyle') || !decoded.containsKey('themeMode')) {
+      return false;
+    }
+    if (_pendingLocalUiStyle == null && _pendingLocalThemeMode == null) {
+      return false;
+    }
+    const ignoredKeys = {'revision', 'stateRevision', 'uiStyle', 'themeMode'};
+    final keys = <String>{...prev.keys, ...decoded.keys};
+    for (final k in keys) {
+      if (ignoredKeys.contains(k)) continue;
+      if (!_jsonEquals(prev[k], decoded[k])) return false;
+    }
+    final uiChanged = decoded['uiStyle'] != prev['uiStyle'];
+    final modeChanged = decoded['themeMode'] != prev['themeMode'];
+    if (uiChanged && decoded['uiStyle'] != _pendingLocalUiStyle) return false;
+    if (modeChanged && decoded['themeMode'] != _pendingLocalThemeMode) return false;
+    if (uiChanged) _pendingLocalUiStyle = null;
+    if (modeChanged) _pendingLocalThemeMode = null;
+    return true;
+  }
+
+  void _connect() {
+    if (!_running) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _sub?.cancel();
+    _sub = null;
+    _client?.close(force: true);
+
+    final gen = ++_generation;
+    if (_lineStreamOverride != null) {
+      () async {
+        try {
+          final lines = await _lineStreamOverride!();
+          if (!_running || gen != _generation) return;
+          _listenLines(lines, gen);
+        } catch (_) {
+          _scheduleReconnect(gen);
+        }
+      }();
+      return;
+    }
+
+    final client = HttpClient();
+    _client = client;
+    final uri = _overrideUri ?? Uri.parse('${ChronosProfile.apiBase}/api/events');
+
+    () async {
+      try {
+        final req = await client.getUrl(uri);
+        final res = await req.close();
+        if (!_running || gen != _generation || res.statusCode != 200) {
+          client.close(force: true);
+          if (_running && gen == _generation) _scheduleReconnect(gen);
+          return;
+        }
+        _listenLines(res.transform(utf8.decoder).transform(const LineSplitter()), gen);
+      } catch (_) {
+        _scheduleReconnect(gen);
+      }
+    }();
+  }
+
+  void _listenLines(Stream<String> lines, int gen) {
+    var seenInitOnConn = false;
+    _sub = lines.listen(
+      (line) {
+        if (!_running || gen != _generation) return;
+        if (!line.startsWith('data:')) return;
+        final raw = line.substring(5).trim();
+        int? rev;
+        Map<String, dynamic>? decodedMap;
+        if (raw.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(raw);
+            if (decoded is Map) {
+              decodedMap = Map<String, dynamic>.from(decoded);
+              if (decoded['stateRevision'] is num) {
+                rev = (decoded['stateRevision'] as num).toInt();
+              }
+            }
+          } catch (_) {}
+        }
+        if (!seenInitOnConn) {
+          seenInitOnConn = true;
+          final firstEver = !_seenFirstEvent;
+          _seenFirstEvent = true;
+          final changedAcrossReconnect =
+              !firstEver && rev != null && _lastStateRevision != null && rev != _lastStateRevision;
+          if (rev != null) _lastStateRevision = rev;
+          if (decodedMap != null) _lastSsePayload = decodedMap;
+          if (changedAcrossReconnect) {
+            notifyExternalChange();
+          }
+          return;
+        }
+        if (rev != null) _lastStateRevision = rev;
+        if (decodedMap != null) {
+          final isSelfEcho = _consumeIfSelfAppearanceEcho(decodedMap);
+          _lastSsePayload = decodedMap;
+          if (isSelfEcho) return;
+        }
+        notifyExternalChange();
+      },
+      onError: (_) => _scheduleReconnect(gen),
+      onDone: () => _scheduleReconnect(gen),
+      cancelOnError: true,
+    );
+  }
+
+  void _scheduleReconnect(int gen) {
+    if (!_running || gen != _generation) return;
+    _client?.close(force: true);
+    _client = null;
+    _sub = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(const Duration(seconds: 3), () {
+      if (_running && gen == _generation) {
+        _connect();
+      }
+    });
+  }
+
+  Future<void> stop() async {
+    _running = false;
+    _generation++;
+    _seenFirstEvent = false;
+    _lastStateRevision = null;
+    _lastSsePayload = null;
+    _pendingLocalUiStyle = null;
+    _pendingLocalThemeMode = null;
+    _overrideUri = null;
+    _lineStreamOverride = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    await _sub?.cancel();
+    _sub = null;
+    _client?.close(force: true);
+    _client = null;
   }
 }

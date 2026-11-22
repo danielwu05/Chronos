@@ -1450,14 +1450,14 @@ pub fn detect_and_enforce_launcher_filters_with_options(force: bool) -> Option<L
                 w.title, w.class, w.pid
             );
             if !w.address.is_empty() {
-                let _ = Command::new("hyprctl")
-                    .args(["dispatch", "closewindow", &format!("address:{}", w.address)])
-                    .output();
+                let _ = crate::platform::current()
+                    .active_window()
+                    .close_window_by_address(&w.address);
             } else {
                 detector::ActivityDetector::close_window_by_title(&w.title);
             }
             if w.pid > 0 && !is_launcher_host_window(w) {
-                let _ = Command::new("kill").args(["-15", &w.pid.to_string()]).output();
+                let _ = crate::platform::current().process_info().terminate_pid(w.pid);
             }
             blocked_event = Some(LauncherBlockEvent {
                 title: effective_title.to_string(),
@@ -1472,16 +1472,12 @@ pub fn detect_and_enforce_launcher_filters_with_options(force: bool) -> Option<L
 
     if let Some(ref ev) = blocked_event {
         *LAST_BLOCK_EVENT.lock() = Some(ev.clone());
-        let _ = Command::new("notify-send")
-            .args([
-                "-a",
-                "Chronos Focus",
-                "-u",
-                "critical",
-                "Conteúdo Bloqueado no Launcher",
-                &format!("{} bloqueado ({})", ev.title, ev.reason),
-            ])
-            .output();
+        let _ = crate::platform::current().notifier().notify(crate::platform::NotificationRequest {
+            app_name: "Chronos Focus",
+            summary: "Conteúdo Bloqueado no Launcher",
+            body: &format!("{} bloqueado ({})", ev.title, ev.reason),
+            urgency: crate::platform::NotifyUrgency::Critical,
+        });
     }
 
     blocked_event

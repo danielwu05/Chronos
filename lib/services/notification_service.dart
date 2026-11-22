@@ -1,5 +1,5 @@
+import 'package:chronos_app/platform/platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart';
-import 'dart:io';
 
 class NotificationService {
   static final NotificationService _instance = NotificationService._internal();
@@ -22,47 +22,22 @@ class NotificationService {
   final Set<String> _monitoredNotifiedApps = {};
 
   /// Whether the desktop's "Do not disturb" mode is on (notifications are then hidden).
-  /// Checks Omarchy, mako, dunst, SwayNC and GNOME; false when none answers.
-  static Future<bool> isDoNotDisturbOn() async {
-    Future<String> out(String exe, List<String> args) async {
-      try {
-        final r = await Process.run(exe, args).timeout(const Duration(seconds: 2));
-        return r.exitCode == 0 ? r.stdout.toString().trim().toLowerCase() : '';
-      } catch (_) {
-        return '';
-      }
-    }
+  static Future<bool> isDoNotDisturbOn() => PlatformServices.current.isDoNotDisturbOn();
 
-    if (await out('omarchy-shell', ['notifications', 'isDnd']) == 'on') return true;
-    if ((await out('makoctl', ['mode'])).contains('do-not-disturb')) return true;
-    if (await out('dunstctl', ['is-paused']) == 'true') return true;
-    if (await out('swaync-client', ['-D']) == 'true') return true;
-    if (await out('gsettings', ['get', 'org.gnome.desktop.notifications', 'show-banners']) == 'false') return true;
-    return false;
-  }
-
-  /// Sends a desktop notification using notify-send on Linux.
+  /// Sends a desktop notification via the active platform backend.
   Future<void> sendNotification({
     required String title,
     required String body,
     String urgency = 'normal', // low, normal, critical
     int expireTimeMs = 5000,
   }) async {
-    try {
-      final exe = File('/usr/bin/notify-send').existsSync() ? '/usr/bin/notify-send' : 'notify-send';
-      await Process.run(exe, [
-        '-u',
-        urgency,
-        '-t',
-        expireTimeMs.toString(),
-        '-a',
-        tr.chronosFocus,
-        title,
-        body,
-      ]);
-    } catch (_) {
-      // Fallback silently if notify-send is unavailable
-    }
+    await PlatformServices.current.sendNotification(
+      title: title,
+      body: body,
+      urgency: urgency,
+      expireTimeMs: expireTimeMs,
+      appName: tr.chronosFocus,
+    );
   }
 
   /// Notifica que um aplicativo monitorado acabou de entrar em execução

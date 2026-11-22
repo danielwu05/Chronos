@@ -1,3 +1,4 @@
+import 'package:chronos_app/services/app_locale.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -155,7 +156,7 @@ class UpdateService {
       final res = await req.close().timeout(timeout);
       if (res.statusCode != 200) {
         await res.drain<void>();
-        throw HttpException('Falha ao baixar a atualização (HTTP ${res.statusCode})');
+        throw HttpException(tr.falhaBaixarAtualizacao('${res.statusCode}'));
       }
       final total = info.archiveSize > 0 ? info.archiveSize : res.contentLength;
       final sink = part.openWrite();
@@ -188,7 +189,7 @@ class UpdateService {
     final digest = (await hashFile(archive)).toLowerCase();
     if (digest != info.archiveSha256.toLowerCase()) {
       File(archive).deleteSync();
-      throw StateError('O pacote baixado não confere com a assinatura da release (SHA-256).');
+      throw StateError(tr.pacoteNaoConfereAssinatura);
     }
 
     onProgress(UpdateStage.installing, null);
@@ -199,7 +200,7 @@ class UpdateService {
     final tar = await Process.run('tar', ['-xzf', archive, '-C', staging.path]);
     if (tar.exitCode != 0) {
       staging.deleteSync(recursive: true);
-      throw StateError('Falha ao extrair a atualização: ${tar.stderr}');
+      throw StateError(tr.falhaExtrairAtualizacao('${tar.stderr}'));
     }
     for (final required in ['chronos_app', 'chronos_proxy', 'data/chronos_assets/chronos_extension/manifest.json']) {
       if (!File('${staging.path}/$required').existsSync()) {

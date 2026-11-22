@@ -11,6 +11,11 @@
       : hasOwn(f, "yt_block_shorts")
         ? !!f.yt_block_shorts
         : false;
+    const ytBlockPlayables = hasOwn(f, "ytBlockPlayables")
+      ? !!f.ytBlockPlayables
+      : hasOwn(f, "yt_block_playables")
+        ? !!f.yt_block_playables
+        : false;
     const ytEducationalMode = hasOwn(f, "ytEducationalMode")
       ? !!f.ytEducationalMode
       : hasOwn(f, "yt_educational_mode")
@@ -152,6 +157,7 @@
 
     return {
       ytBlockShorts,
+      ytBlockPlayables,
       ytEducationalMode,
       ytBlockSidebar,
       ytBlockComments,
@@ -262,6 +268,24 @@ yt-chip-cloud-chip-renderer:has([title="Shorts"]),
 ytd-shorts,
 #shorts-container,
 a[href^="/shorts"] {
+  display: none !important;
+}
+`;
+      }
+
+      if (filters.ytBlockPlayables) {
+        css += `
+ytd-rich-section-renderer:has(a[href*="/playables"]),
+ytd-rich-shelf-renderer:has(a[href*="/playables"]),
+grid-shelf-view-model:has(a[href*="/playables"]),
+ytd-shelf-renderer:has(a[href*="/playables"]),
+ytd-mini-game-card-view-model,
+yt-mini-game-card-view-model,
+ytd-rich-item-renderer:has(a[href*="/playables"]),
+ytd-video-renderer:has(a[href*="/playables"]),
+ytd-guide-entry-renderer:has(a[href^="/playables"]),
+ytd-mini-guide-entry-renderer:has(a[href^="/playables"]),
+a[href^="/playables"] {
   display: none !important;
 }
 `;
@@ -495,8 +519,13 @@ faceplate-tracker[noun="notifications"] .badge-count,
     const origin = String(originInput || "").replace(/\/+$/, "");
     if (!origin) return null;
 
-    if (host.includes("youtube.com") && filters.ytBlockShorts && path.startsWith("/shorts")) {
-      return `${origin}/`;
+    if (host.includes("youtube.com")) {
+      if (filters.ytBlockShorts && path.startsWith("/shorts")) {
+        return `${origin}/`;
+      }
+      if (filters.ytBlockPlayables && (path === "/playables" || path.startsWith("/playables/"))) {
+        return `${origin}/`;
+      }
     }
     if (host.includes("instagram.com")) {
       if (filters.igBlockReels && path.startsWith("/reels")) {

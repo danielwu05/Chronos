@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:chronos_app/services/app_locale.dart';
 import 'dart:io';
 
@@ -7,7 +8,8 @@ import 'package:path_provider/path_provider.dart';
 
 import 'app_profile.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
-import 'package:chronos_app/src/rust/api/adult.dart' show getPrivateBrowsingBlock;
+import 'package:chronos_app/src/rust/api/adult.dart'
+    show getGuestModeBlock, getPrivateBrowsingBlock;
 
 class ChronosGuardStatus {
   final bool isInstalled;
@@ -137,10 +139,14 @@ class ChronosGuardService {
             !binContent.contains('chronos-proxy-ca.crt') ||
             !binContent.contains('xpi_has_mozilla_signature') ||
             !binContent.contains('cmd_set_incognito') ||
+            !binContent.contains('cmd_set_guest') ||
+            !binContent.contains('BrowserAddPersonEnabled') ||
             !binContent.contains('ProxyPacUrl') ||
             !binContent.contains('prepare_versioned_xpi') ||
+            !guardScriptSupportsCurrentContract(binContent) ||
             (!binContent.contains('vault_sync') && findVaultBinary() != null) ||
-            _vaultBinaryOutdated()) {
+            _vaultBinaryOutdated() ||
+            _guardScriptDiffersFromBundled(binContent)) {
           isGuardOutdated = true;
         }
       } catch (_) {}
@@ -213,7 +219,31 @@ class ChronosGuardService {
     return null;
   }
 
+  /// Whether [script] includes current-session contract enforcement (deny-all
+  /// sudoers + polkit, open root-session termination, and maintenance sudoers marker).
+  static bool guardScriptSupportsCurrentContract(String script) =>
+      script.contains('cmd_contract_apply') &&
+      script.contains('ALL=(ALL:ALL) !ALL') &&
+      script.contains('zz-chronos-contract') &&
+      script.contains('kill_user_root_sessions') &&
+      script.contains('.sudoers-present');
+
   /// Installed root vault missing or different from the one shipped with this app.
+  /// The installed guard differs from the one shipped with this app (any change, e.g. a
+  /// new Chrome policy): it must be reinstalled ("Atualizar Guard").
+  static bool _guardScriptDiffersFromBundled(String installed) {
+    if (ChronosProfile.isDev) return false; // dev builds never touch the system guard
+    try {
+      final root = ExtensionPackager.findProjectRoot();
+      if (root == null) return false;
+      final bundled = File('$root/system/guard/chronos-guard');
+      if (!bundled.existsSync()) return false;
+      return bundled.readAsStringSync() != installed;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static bool _vaultBinaryOutdated() {
     final shipped = findVaultBinary();
     if (shipped == null) return false;
@@ -258,10 +288,15 @@ class ChronosGuardService {
     }
 
     var blockPrivate = true;
+    var blockGuest = true;
     try {
       blockPrivate = getPrivateBrowsingBlock();
     } catch (_) {}
+    try {
+      blockGuest = getGuestModeBlock();
+    } catch (_) {}
     final privateFlag = blockPrivate ? 1 : 0;
+    final guestFlag = blockGuest ? 1 : 0;
     // Layered anti-cheat: the root vault watches this user's database.
     final vaultSrc = findVaultBinary(projectRootOverride: root);
     if (vaultSrc != null) {
@@ -280,7 +315,7 @@ EXTENSION_ID="${pkg.extensionId}"
 FIREFOX_ADDON_ID="${ExtensionPackager.firefoxAddonId}"
 VERSION="${pkg.version}"
 BLOCK_INCOGNITO=$privateFlag
-BLOCK_GUEST=$privateFlag
+BLOCK_GUEST=$guestFlag
 PROXY_PORT="4546"
 TARGET_USER="$targetUser"
 DB_PATH="$dbPath"
@@ -342,46 +377,87 @@ DB_PATH="$dbPath"
   }
 
   static const String privateBrowsingConf = '/usr/local/share/chronos/private.conf';
+  static const String guestModeConf = '/usr/local/share/chronos/guest.conf';
 
-  /// Block state currently applied by the guard (null when the guard never received a choice).
-  static bool? appliedPrivateBrowsingBlock() {
+  static Future<String?> Function(bool blocked)? applyPrivateBrowsingBlockOverride;
+  static Future<String?> Function(bool blocked)? applyGuestModeBlockOverride;
+
+  static bool? _readGuardFlag(String path, String key) {
     try {
-      final m = RegExp(r'BLOCK_PRIVATE=([01])').firstMatch(File(privateBrowsingConf).readAsStringSync());
+      final m = RegExp('$key=([01])').firstMatch(File(path).readAsStringSync());
       return m == null ? null : m.group(1) == '1';
     } catch (_) {
       return null;
     }
   }
 
-  /// Applies the incognito/guest block in all browsers through the root guard.
-  /// Turning it on is passwordless; turning it off asks for the admin password and is
-  /// refused by the guard while anti-cheat is active. Returns null on success.
-  static Future<String?> applyPrivateBrowsingBlock(bool blocked) async {
+  /// Block state currently applied by the guard (null when the guard never received a choice).
+  static bool? appliedPrivateBrowsingBlock() =>
+      _readGuardFlag(privateBrowsingConf, 'BLOCK_PRIVATE');
+
+  /// Guest mode block state currently applied by the guard (null when never set).
+  static bool? appliedGuestModeBlock() =>
+      _readGuardFlag(guestModeConf, 'BLOCK_GUEST');
+
+  static Future<String?> _applyGuardFlag({
+    required bool blocked,
+    required bool? currentApplied,
+    required String subcommand,
+    required List<String> requiredTokens,
+  }) async {
     if (ChronosProfile.isDev) return ChronosProfile.devUnavailableMessage;
     if (!File(guardBinary).existsSync()) {
-      return 'Chronos Guard não instalado: ative a proteção dos navegadores antes.';
+      return tr.guardNaoInstaladoAtiveAProtecao;
     }
-    if (appliedPrivateBrowsingBlock() == blocked) return null;
-    // Guards installed before this option lack `set-incognito`: upgrade the guard (one
+    if (currentApplied == blocked) return null;
+    // Guards installed before this option lack the subcommand: upgrade the guard (one
     // admin prompt). The new guard.conf already carries the saved choice.
     var hasCommand = false;
     try {
       final bin = File(guardBinary).readAsStringSync();
-      hasCommand = bin.contains('cmd_set_incognito') && bin.contains('ProxyPacUrl');
+      hasCommand = requiredTokens.every(bin.contains);
     } catch (_) {}
     if (!hasCommand) {
       final up = await installViaPkexec();
       return up.success ? null : up.message;
     }
     try {
-      final res = await Process.run('pkexec', [guardBinary, 'set-incognito', blocked ? '1' : '0']);
+      final res = await Process.run('pkexec', [guardBinary, subcommand, blocked ? '1' : '0']);
       if (res.exitCode == 0) return null;
-      if (res.exitCode == 126) return 'Autorização cancelada.';
+      if (res.exitCode == 126) return tr.autorizacaoCancelada;
       final err = res.stderr.toString().trim();
-      return err.isEmpty ? 'Falha ao aplicar (código ${res.exitCode}).' : err;
+      return err.isEmpty ? tr.falhaAplicarCodigo('${res.exitCode}') : err;
     } catch (e) {
-      return 'Falha ao aplicar: $e';
+      return tr.falhaAplicar('$e');
     }
+  }
+
+  /// Applies the incognito/private browsing block in all browsers through the root guard.
+  /// Turning it on is passwordless; turning it off asks for the admin password and is
+  /// refused by the guard while anti-cheat is active. Returns null on success.
+  static Future<String?> applyPrivateBrowsingBlock(bool blocked) async {
+    final override = applyPrivateBrowsingBlockOverride;
+    if (override != null) return override(blocked);
+    return _applyGuardFlag(
+      blocked: blocked,
+      currentApplied: appliedPrivateBrowsingBlock(),
+      subcommand: 'set-incognito',
+      requiredTokens: const ['cmd_set_incognito', 'ProxyPacUrl'],
+    );
+  }
+
+  /// Applies the guest mode + new profile block in Chromium browsers through the root guard.
+  /// Turning it on is passwordless; turning it off asks for the admin password and is
+  /// refused by the guard while anti-cheat is active. Returns null on success.
+  static Future<String?> applyGuestModeBlock(bool blocked) async {
+    final override = applyGuestModeBlockOverride;
+    if (override != null) return override(blocked);
+    return _applyGuardFlag(
+      blocked: blocked,
+      currentApplied: appliedGuestModeBlock(),
+      subcommand: 'set-guest',
+      requiredTokens: const ['cmd_set_guest', 'BrowserAddPersonEnabled'],
+    );
   }
 
   /// Parental mode: whether this account is an administrator (wheel/sudo/admin) and
@@ -422,25 +498,203 @@ DB_PATH="$dbPath"
     }
   }
 
+  /// Tests replace the root-guard contract calls (they invoke `pkexec`).
+  @visibleForTesting
+  static Future<ActionFeedback> Function({required String mode, int? untilUtc})?
+      applyAdminContractOverride;
+
+  @visibleForTesting
+  static Future<ActionFeedback> Function({required String authorization})?
+      releaseAdminContractOverride;
+
+  /// Reads the admin contract status from `chronos-guard contract-status` (no elevation).
+  static Future<({bool active, bool expired, String mode, int untilUtc, int remainingSeconds})>
+      contractStatus({
+    String? userOverride,
+    Future<ProcessResult> Function(String exe, List<String> args)? processRunner,
+    bool? guardInstalledOverride,
+  }) async {
+    const empty = (active: false, expired: false, mode: '', untilUtc: 0, remainingSeconds: 0);
+    if (!Platform.isLinux) return empty;
+    final installed = guardInstalledOverride ?? File(guardBinary).existsSync();
+    if (!installed) return empty;
+    final user = userOverride ?? Platform.environment['USER'] ?? '';
+    final runner = processRunner ?? Process.run;
+    try {
+      final res = await runner(guardBinary, [
+        'contract-status',
+        if (user.isNotEmpty) user,
+      ]);
+      if (res.exitCode != 0) return empty;
+      final out = res.stdout.toString();
+      String field(String key) =>
+          RegExp('^$key=(.*)\$', multiLine: true).firstMatch(out)?.group(1)?.trim() ?? '';
+      return (
+        active: field('active') == '1',
+        expired: field('expired') == '1',
+        mode: field('mode'),
+        untilUtc: int.tryParse(field('until_utc')) ?? 0,
+        remainingSeconds: int.tryParse(field('remaining_seconds')) ?? 0,
+      );
+    } catch (_) {
+      return empty;
+    }
+  }
+
+  /// Applies the Linux admin contract via `pkexec chronos-guard contract-apply`.
+  /// Should ONLY be called after the user explicitly confirms in the Anti-Burla activation flow.
+  static Future<ActionFeedback> applyAdminContract({
+    required String mode,
+    int? untilUtc,
+    String? userOverride,
+    Future<ProcessResult> Function(String exe, List<String> args)? processRunner,
+    bool? guardInstalledOverride,
+    bool? guardSupportsContractOverride,
+    String? installedGuardScriptOverride,
+    Future<ActionFeedback> Function()? upgradeGuardOverride,
+  }) async {
+    final override = applyAdminContractOverride;
+    if (override != null) return override(mode: mode, untilUtc: untilUtc);
+    if (!Platform.isLinux) {
+      return const ActionFeedback(success: false, message: 'Contrato de administrador disponível apenas no Linux.');
+    }
+    if (ChronosProfile.isDev) {
+      return const ActionFeedback(success: false, message: ChronosProfile.devUnavailableMessage);
+    }
+    final installed = guardInstalledOverride ?? File(guardBinary).existsSync();
+    if (!installed) {
+      return ActionFeedback(success: false, message: tr.guardNaoInstaladoAtiveAProtecao);
+    }
+    final user = userOverride ?? Platform.environment['USER'] ?? '';
+    if (user.isEmpty) {
+      return const ActionFeedback(success: false, message: 'USER?');
+    }
+    final normalizedMode = mode.toUpperCase() == 'PARENTAL' ? 'PARENTAL' : 'SELF_CONTROL';
+    final untilArg = (untilUtc != null && untilUtc > 0) ? '$untilUtc' : '0';
+
+    var supportsContract = guardSupportsContractOverride ??
+        (installedGuardScriptOverride == null && processRunner != null);
+    if (guardSupportsContractOverride == null) {
+      try {
+        final binContent =
+            installedGuardScriptOverride ?? File(guardBinary).readAsStringSync();
+        if (installedGuardScriptOverride != null || processRunner == null) {
+          supportsContract = guardScriptSupportsCurrentContract(binContent) &&
+              (installedGuardScriptOverride != null ||
+                  !_guardScriptDiffersFromBundled(binContent));
+        }
+      } catch (_) {}
+    }
+    if (!supportsContract) {
+      final up = upgradeGuardOverride != null
+          ? await upgradeGuardOverride()
+          : await installViaPkexec(processRunner: processRunner);
+      if (!up.success) return up;
+    }
+
+    final runner = processRunner ?? Process.run;
+    try {
+      final res = await runner('pkexec', [
+        guardBinary,
+        'contract-apply',
+        user,
+        normalizedMode,
+        untilArg,
+      ]);
+      if (res.exitCode == 0) {
+        return ActionFeedback(
+          success: true,
+          message: tr.contratoAdminAplicado,
+        );
+      }
+      if (res.exitCode == 126 || res.exitCode == 127) {
+        return ActionFeedback(success: false, message: tr.autorizacaoCancelada);
+      }
+      final err = res.stderr.toString().trim().replaceFirst('chronos-guard: ', '');
+      return ActionFeedback(
+        success: false,
+        message: err.isEmpty ? 'exit ${res.exitCode}' : err,
+      );
+    } catch (e) {
+      return ActionFeedback(success: false, message: '$e');
+    }
+  }
+
+  /// Releases the Linux admin contract via `pkexec chronos-guard contract-release`.
+  static Future<ActionFeedback> releaseAdminContract({
+    required String authorization,
+    String? userOverride,
+    Future<ProcessResult> Function(String exe, List<String> args)? processRunner,
+    bool? guardInstalledOverride,
+  }) async {
+    final override = releaseAdminContractOverride;
+    if (override != null) return override(authorization: authorization);
+    if (!Platform.isLinux) {
+      return const ActionFeedback(success: false, message: 'Contrato de administrador disponível apenas no Linux.');
+    }
+    if (ChronosProfile.isDev) {
+      return const ActionFeedback(success: false, message: ChronosProfile.devUnavailableMessage);
+    }
+    final installed = guardInstalledOverride ?? File(guardBinary).existsSync();
+    if (!installed) {
+      return ActionFeedback(success: false, message: tr.guardNaoInstaladoAtiveAProtecao);
+    }
+    final user = userOverride ?? Platform.environment['USER'] ?? '';
+    if (user.isEmpty) {
+      return const ActionFeedback(success: false, message: 'USER?');
+    }
+    final runner = processRunner ?? Process.run;
+    try {
+      final res = await runner('pkexec', [
+        guardBinary,
+        'contract-release',
+        user,
+        authorization,
+      ]);
+      if (res.exitCode == 0) {
+        return const ActionFeedback(
+          success: true,
+          message: 'Contrato de administrador encerrado.',
+        );
+      }
+      if (res.exitCode == 126 || res.exitCode == 127) {
+        return ActionFeedback(success: false, message: tr.autorizacaoCancelada);
+      }
+      final err = res.stderr.toString().trim().replaceFirst('chronos-guard: ', '');
+      return ActionFeedback(
+        success: false,
+        message: err.isEmpty ? 'exit ${res.exitCode}' : err,
+      );
+    } catch (e) {
+      return ActionFeedback(success: false, message: '$e');
+    }
+  }
+
   /// Applies system-wide family DNS + browser SafeSearch policies through the root guard.
   /// Enabling/switching is passwordless (polkit); turning off asks for the admin password
   /// and is refused by the guard while anti-cheat is active.
   /// Returns null on success or an error message.
+  /// Tests replace the root-guard call (it runs `pkexec`, which must never happen in a test).
+  @visibleForTesting
+  static Future<String?> Function({required String provider, required bool safeSearch})? applyFamilyDnsOverride;
+
   static Future<String?> applyFamilyDns({required String provider, required bool safeSearch}) async {
+    final override = applyFamilyDnsOverride;
+    if (override != null) return override(provider: provider, safeSearch: safeSearch);
     if (ChronosProfile.isDev) return ChronosProfile.devUnavailableMessage;
     if (!File(guardBinary).existsSync()) {
-      return 'Chronos Guard não instalado: ative a proteção dos navegadores antes.';
+      return tr.guardNaoInstaladoAtiveAProtecao;
     }
     final current = appliedFamilyDns();
     if (current.provider == provider && current.safeSearch == safeSearch) return null;
     try {
       final res = await Process.run('pkexec', [guardBinary, 'set-dns', provider, safeSearch ? '1' : '0']);
       if (res.exitCode == 0) return null;
-      if (res.exitCode == 126) return 'Autorização cancelada.';
+      if (res.exitCode == 126) return tr.autorizacaoCancelada;
       final err = res.stderr.toString().trim();
-      return err.isEmpty ? 'Falha ao aplicar o DNS família (código ${res.exitCode}).' : err;
+      return err.isEmpty ? tr.falhaDnsCodigo('${res.exitCode}') : err;
     } catch (e) {
-      return 'Falha ao aplicar o DNS família: $e';
+      return tr.falhaDns('$e');
     }
   }
 
@@ -673,9 +927,9 @@ read -rp "Pressione ENTER para fechar..."
 
     final installScript = File('$targetStaging/install-guard.sh');
     if (!installScript.existsSync()) {
-      return const ActionFeedback(
+      return ActionFeedback(
         success: false,
-        message: 'Script install-guard.sh não encontrado nos assets do Chronos.',
+        message: tr.installGuardNaoEncontrado,
       );
     }
 
@@ -689,36 +943,36 @@ read -rp "Pressione ENTER para fechar..."
         targetStaging,
       ]);
       if (res.exitCode == 0) {
-        return const ActionFeedback(
+        return ActionFeedback(
           success: true,
           message:
-              'Chronos Guard instalado e políticas aplicadas em todos os navegadores!',
+              tr.guardInstaladoPoliticas,
         );
       }
       final err = res.stderr.toString().trim();
       if (res.exitCode == 126) {
-        return const ActionFeedback(
+        return ActionFeedback(
           success: false,
-          message: 'Autenticação administrativa cancelada pelo usuário.',
+          message: tr.autenticacaoCancelada,
         );
       }
       if (res.exitCode == 127) {
-        return const ActionFeedback(
+        return ActionFeedback(
           success: false,
           message:
-              'Agente gráfico do Polkit indisponível nesta sessão. Use o fallback manual no terminal.',
+              tr.polkitIndisponivel,
         );
       }
       return ActionFeedback(
         success: false,
         message: err.isNotEmpty
-            ? 'Falha na instalação via pkexec: $err'
-            : 'Falha ao instalar Guard (código ${res.exitCode}).',
+            ? tr.falhaPkexec(err)
+            : tr.falhaInstalarGuard('${res.exitCode}'),
       );
     } catch (e) {
       return ActionFeedback(
         success: false,
-        message: 'Erro ao iniciar autenticação pkexec: $e',
+        message: tr.erroIniciarPkexec('$e'),
       );
     }
   }
@@ -782,8 +1036,8 @@ read -rp "Pressione ENTER para fechar..."
 
     final summary = guardOk
         ? (pendingOpen.isEmpty
-            ? 'Navegadores configurados e proteção Guard aplicada com sucesso!'
-            : 'Políticas aplicadas! Confirme o reinício para ${pendingOpen.map((b) => b.name).join(', ')}.')
+            ? tr.navegadoresConfiguradosGuard
+            : tr.politicasAplicadasConfirmeReinicio(pendingOpen.map((b) => b.name).join(', ')))
         : (guardMsg.isNotEmpty ? guardMsg : installReport.message);
 
     return UnifiedBrowserSetupResult(
@@ -810,8 +1064,8 @@ read -rp "Pressione ENTER para fechar..."
       return ActionFeedback(
         success: false,
         message: ac.mode == 'NUKE'
-            ? 'Remoção bloqueada: Modo Nuke ativo. Aguarde o tempo expirar.'
-            : 'Remoção bloqueada: Anti-Burla ativo. Conclua o desafio antes de remover.',
+            ? tr.remocaoBloqueadaNuke
+            : tr.remocaoBloqueadaAntiBurla,
       );
     }
 
@@ -820,9 +1074,9 @@ read -rp "Pressione ENTER para fechar..."
       await BrowserExtensionInstaller.removeExtensionFromUserBrowsers(
         homeOverride: homeOverride,
       );
-      return const ActionFeedback(
+      return ActionFeedback(
         success: true,
-        message: 'Nenhum Guard de sistema instalado; limpeza de perfil concluída.',
+        message: tr.nenhumGuardLimpeza,
       );
     }
 
@@ -836,22 +1090,22 @@ read -rp "Pressione ENTER para fechar..."
         await BrowserExtensionInstaller.removeExtensionFromUserBrowsers(
           homeOverride: homeOverride,
         );
-        return const ActionFeedback(
+        return ActionFeedback(
           success: true,
-          message: 'Chronos Guard e políticas dos navegadores removidos com sucesso.',
+          message: tr.guardRemovido,
         );
       }
       final err = res.stderr.toString().trim();
       return ActionFeedback(
         success: false,
         message: err.isNotEmpty
-            ? 'Falha ao remover Guard: $err'
-            : 'Autenticação administrativa cancelada (código ${res.exitCode}).',
+            ? tr.falhaRemoverGuard(err)
+            : tr.autenticacaoCanceladaCodigo('${res.exitCode}'),
       );
     } catch (e) {
       return ActionFeedback(
         success: false,
-        message: 'Erro ao executar desinstalação do Guard: $e',
+        message: tr.erroDesinstalarGuard('$e'),
       );
     }
   }

@@ -747,6 +747,9 @@ class AppLocalizationsPt extends AppLocalizations {
   String get limparFiltroDeTag => 'Limpar Filtro de Tag';
 
   @override
+  String get filtrarPorTag => 'Filtrar por tag';
+
+  @override
   String get jaNoGrupo => 'Já no grupo';
 
   @override
@@ -2538,7 +2541,7 @@ class AppLocalizationsPt extends AppLocalizations {
   String get expandirItens => 'Expandir itens';
 
   @override
-  String get editarGrupo => 'Editar Grupo';
+  String get editarGrupo => 'Editar grupo';
 
   @override
   String get removerGrupo => 'Remover Grupo';
@@ -2889,4 +2892,707 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get ok => 'OK';
+
+  @override
+  String trayTempoRestante(String name, String time) {
+    return '$name: $time restantes hoje';
+  }
+
+  @override
+  String get pilulaNaAreaDeTrabalho => 'Pílula do Chronos na tela';
+
+  @override
+  String get pilulaNaAreaDeTrabalhoDescricao =>
+      'Fica na tela desde o login, por cima de tudo. Mostra o tempo do que está sendo contado e, com o navegador em foco, o site da aba atual. Clique para ver o painel; arraste para mover. Substitui a pílula que ficava dentro do navegador. Atalho: Alt+Shift+C mostra ou esconde a pílula (no Hyprland, registrado automaticamente).';
+
+  @override
+  String get pilulaEsconderSemContagem =>
+      'Esconder quando nada estiver sendo contado';
+
+  @override
+  String get pilulaOlhoAoEsconder => 'Ao esconder, deixar um olho na tela';
+
+  @override
+  String get pilulaOlhoAoEsconderDescricao =>
+      'Desligado, o botão de esconder some com a pílula até ela ser religada aqui.';
+
+  @override
+  String get pilulaTransparencia => 'Opacidade';
+
+  @override
+  String get pilulaTamanho => 'Tamanho';
+
+  @override
+  String get pilulaVoltarAoCanto => 'Voltar a pílula para o canto';
+
+  @override
+  String get pilulaVoltouAoCanto =>
+      'A pílula voltou para o canto inferior direito.';
+
+  @override
+  String get esconderPilula => 'Esconder pílula';
+
+  @override
+  String get mostrarPilula => 'Mostrar pílula';
+
+  @override
+  String get tempoDeTelaFocoAoVivo => 'Tempo de Tela & Foco ao Vivo';
+
+  @override
+  String get onbAutoControleDesc =>
+      'Personalização de tempo de tela e bloqueios sob medida para seus hábitos.';
+
+  @override
+  String get onbParentalDesc =>
+      'Autoridade remota: Regras e limites controlados pelo dispositivo do responsável.';
+
+  @override
+  String get onbPaiDesc =>
+      'Acesso completo para alterar tempo de tela e aprovar tempo adicional.';
+
+  @override
+  String get onbDaemonDesc =>
+      'O daemon monitora janelas e mídia em segundo plano.';
+
+  @override
+  String reinicieParaAplicarVersao(String browsers, String version) {
+    return 'Reinicie $browsers para aplicar a versão v$version.';
+  }
+
+  @override
+  String get desatualizada => 'desatualizada';
+
+  @override
+  String extPendenteReabra(String from, String to, String browser) {
+    return 'Extensão $from -> v$to pendente: feche e reabra o $browser.';
+  }
+
+  @override
+  String extPendenteAbra(String from, String to, String browser) {
+    return 'Extensão $from -> v$to pendente: abra o $browser.';
+  }
+
+  @override
+  String politicaReabra(String version, String browser) {
+    return 'Política v$version configurada: feche e reabra o $browser para baixar a extensão.';
+  }
+
+  @override
+  String politicaAbra(String version, String browser) {
+    return 'Política v$version configurada: abra o $browser para baixar a extensão.';
+  }
+
+  @override
+  String get extensaoProxyAtivos => 'Extensão + Proxy Ativos';
+
+  @override
+  String get proxySeletivoAtivo => 'Proxy Seletivo Ativo';
+
+  @override
+  String get requerGuardProxy => 'Requer Guard/Proxy';
+
+  @override
+  String get aguardandoAbrirReiniciar => 'Aguardando Abrir/Reiniciar';
+
+  @override
+  String get requerGuardAtivacao => 'Requer Guard / Ativação';
+
+  @override
+  String get pendente => 'Pendente';
+
+  @override
+  String falhaBaixarAtualizacao(String code) {
+    return 'Falha ao baixar a atualização (HTTP $code)';
+  }
+
+  @override
+  String get pacoteNaoConfereAssinatura =>
+      'O pacote baixado não confere com a assinatura da release (SHA-256).';
+
+  @override
+  String falhaExtrairAtualizacao(String error) {
+    return 'Falha ao extrair a atualização: $error';
+  }
+
+  @override
+  String get hojeNaoDescontou => 'Hoje — não descontou do tempo de tela';
+
+  @override
+  String get fonteExtensaoNaoEncontrada =>
+      'Fonte chronos_extension não encontrada.';
+
+  @override
+  String falhaChaveRsa(String error) {
+    return 'Falha ao gerar chave RSA da extensão: $error';
+  }
+
+  @override
+  String falhaCompactarExtensao(String error) {
+    return 'Falha ao compactar extensão Chromium: $error';
+  }
+
+  @override
+  String falhaAplicarCodigo(String code) {
+    return 'Falha ao aplicar (código $code).';
+  }
+
+  @override
+  String falhaAplicar(String error) {
+    return 'Falha ao aplicar: $error';
+  }
+
+  @override
+  String falhaDnsCodigo(String code) {
+    return 'Falha ao aplicar o DNS família (código $code).';
+  }
+
+  @override
+  String falhaDns(String error) {
+    return 'Falha ao aplicar o DNS família: $error';
+  }
+
+  @override
+  String get installGuardNaoEncontrado =>
+      'Script install-guard.sh não encontrado nos assets do Chronos.';
+
+  @override
+  String get guardInstaladoPoliticas =>
+      'Chronos Guard instalado e políticas aplicadas em todos os navegadores!';
+
+  @override
+  String get autenticacaoCancelada =>
+      'Autenticação administrativa cancelada pelo usuário.';
+
+  @override
+  String get polkitIndisponivel =>
+      'Agente gráfico do Polkit indisponível nesta sessão. Use o fallback manual no terminal.';
+
+  @override
+  String falhaPkexec(String error) {
+    return 'Falha na instalação via pkexec: $error';
+  }
+
+  @override
+  String falhaInstalarGuard(String code) {
+    return 'Falha ao instalar Guard (código $code).';
+  }
+
+  @override
+  String erroIniciarPkexec(String error) {
+    return 'Erro ao iniciar autenticação pkexec: $error';
+  }
+
+  @override
+  String get navegadoresConfiguradosGuard =>
+      'Navegadores configurados e proteção Guard aplicada com sucesso!';
+
+  @override
+  String get remocaoBloqueadaNuke =>
+      'Remoção bloqueada: Modo Nuke ativo. Aguarde o tempo expirar.';
+
+  @override
+  String get remocaoBloqueadaAntiBurla =>
+      'Remoção bloqueada: Anti-Burla ativo. Conclua o desafio antes de remover.';
+
+  @override
+  String get nenhumGuardLimpeza =>
+      'Nenhum Guard de sistema instalado; limpeza de perfil concluída.';
+
+  @override
+  String get guardRemovido =>
+      'Chronos Guard e políticas dos navegadores removidos com sucesso.';
+
+  @override
+  String falhaRemoverGuard(String error) {
+    return 'Falha ao remover Guard: $error';
+  }
+
+  @override
+  String autenticacaoCanceladaCodigo(String code) {
+    return 'Autenticação administrativa cancelada (código $code).';
+  }
+
+  @override
+  String erroDesinstalarGuard(String error) {
+    return 'Erro ao executar desinstalação do Guard: $error';
+  }
+
+  @override
+  String politicasAplicadasConfirmeReinicio(String browsers) {
+    return 'Políticas aplicadas! Confirme o reinício para $browsers.';
+  }
+
+  @override
+  String get bloquearYoutubePlayables => 'Bloquear Playables';
+
+  @override
+  String get ocultaPlayablesDoYoutube =>
+      'Oculta a seção e os mini-jogos Playables do YouTube e bloqueia /playables.';
+
+  @override
+  String get styleMinimalSlateName => 'Minimalista';
+
+  @override
+  String get styleMinimalSlateDesc =>
+      'Superfícies neutras, respiro amplo, bordas finas e zero ruído visual';
+
+  @override
+  String get styleIosCleanName => 'Estilo iOS';
+
+  @override
+  String get styleIosCleanDesc =>
+      'Agrupamentos arredondados, azul sistema e hierarquia visual nítida';
+
+  @override
+  String get styleTechOpsName => 'Tecnológico';
+
+  @override
+  String get styleTechOpsDesc =>
+      'Painel denso com tipografia monoespelhada, ciano e verde terminal';
+
+  @override
+  String get styleWarmStudioName => 'Warm Studio';
+
+  @override
+  String get styleWarmStudioDesc =>
+      'Tons terrosos quentes, curvas suaves e sensação editorial acolhedora';
+
+  @override
+  String get styleBrutalistName => 'Brutalista';
+
+  @override
+  String get styleBrutalistDesc =>
+      'Contornos pretos marcantes de 2px, sombras duras e tipografia expressiva';
+
+  @override
+  String get stylePlayfulName => 'Lúdico';
+
+  @override
+  String get stylePlayfulDesc =>
+      'Cantos bem arredondados, cores pastéis e visual amigável e descontraído';
+
+  @override
+  String get styleAuroraName => 'Aurora';
+
+  @override
+  String get styleAuroraDesc =>
+      'Fundo escuro profundo com degradê violeta e ciano translúcido';
+
+  @override
+  String get styleHighContrastName => 'Alto Contraste';
+
+  @override
+  String get styleHighContrastDesc =>
+      'Contraste máximo ≥ 7:1, foco reforçado e tipografia ultra legível';
+
+  @override
+  String get backupDasConfiguracoes => 'Backup das configurações';
+
+  @override
+  String get backupDescricao =>
+      'Exporte ou restaure suas regras, lista branca e preferências em ~/Documents/chronos-backup-*.json.';
+
+  @override
+  String get exportarConfiguracoes => 'Exportar';
+
+  @override
+  String get importarConfiguracoes => 'Importar';
+
+  @override
+  String get exportandoBackup => 'Exportando...';
+
+  @override
+  String get importandoBackup => 'Importando...';
+
+  @override
+  String get backupsEncontrados => 'Backups em ~/Documents e ~/Downloads';
+
+  @override
+  String get nenhumBackupEncontrado =>
+      'Nenhum arquivo chronos-backup-*.json encontrado em ~/Documents ou ~/Downloads.';
+
+  @override
+  String get caminhoManualDoBackup => 'Caminho do arquivo de backup';
+
+  @override
+  String get caminhoManualPlaceholder =>
+      '/home/usuario/Documents/chronos-backup-20261120-1200.json';
+
+  @override
+  String get importarDoCaminho => 'Importar caminho';
+
+  @override
+  String get atualizarLista => 'Atualizar lista';
+
+  @override
+  String get antiBurlaAtivoImportacaoBloqueada =>
+      'Anti-Burla ativo: a importação de backup fica bloqueada até você desativar o Anti-Burla.';
+
+  @override
+  String get confirmarImportacaoBackup => 'Importar configurações?';
+
+  @override
+  String confirmarImportacaoBackupMensagem(String fileName) {
+    return 'As regras, grupos da lista branca e preferências de \"$fileName\" serão mesclados às configurações atuais (itens existentes fora do backup são mantidos).';
+  }
+
+  @override
+  String backupResumoImportado(int rules, int groups, int configs) {
+    return 'Importado: $rules regra(s), $groups grupo(s) e $configs preferência(s).';
+  }
+
+  @override
+  String backupExportadoPara(String path) {
+    return 'Backup salvo em $path';
+  }
+
+  @override
+  String get pomodoroTitulo => 'Modo Foco (Pomodoro)';
+
+  @override
+  String get pomodoroDescricao =>
+      'Durante o foco, todos os apps e sites com regra ficam bloqueados; na pausa, tudo é liberado.';
+
+  @override
+  String get pomodoroFoco => 'Foco';
+
+  @override
+  String get pomodoroPausa => 'Pausa';
+
+  @override
+  String get pomodoroCiclos => 'Ciclos';
+
+  @override
+  String get pomodoroIniciar => 'Iniciar';
+
+  @override
+  String get pomodoroParar => 'Parar';
+
+  @override
+  String get pomodoroParado => 'Pomodoro encerrado.';
+
+  @override
+  String get pomodoroFaseFoco => 'Foco — tudo bloqueado';
+
+  @override
+  String get pomodoroFasePausa => 'Pausa — liberado';
+
+  @override
+  String pomodoroCicloXdeY(int x, int y) {
+    return 'Ciclo $x de $y';
+  }
+
+  @override
+  String pomodoroMinutos(int n) {
+    return '$n min';
+  }
+
+  @override
+  String pomodoroNotifFoco(int x, int y) {
+    return 'Foco do ciclo $x de $y: tudo bloqueado.';
+  }
+
+  @override
+  String pomodoroNotifPausa(int n) {
+    return 'Pausa de $n min: liberado.';
+  }
+
+  @override
+  String get pomodoroNotifFim => 'Sessão de foco concluída!';
+
+  @override
+  String get pomodoroErroAntiBurla =>
+      'O Anti-Burla está ativo: não é possível parar o Pomodoro agora.';
+
+  @override
+  String get pomodoroErroGenerico =>
+      'Não foi possível concluir a ação do Pomodoro.';
+
+  @override
+  String get motivoPomodoro => 'Foco do Pomodoro em andamento.';
+
+  @override
+  String get aparencia => 'Aparência';
+
+  @override
+  String get cobrirATela => 'Cobrir a tela';
+
+  @override
+  String get censurarSoAImagem => 'Censurar só a imagem';
+
+  @override
+  String get temaEscuroCurto => 'Escuro';
+
+  @override
+  String get temaClaroCurto => 'Claro';
+
+  @override
+  String get configBuscarHint => 'Buscar nas configurações';
+
+  @override
+  String configBuscarNenhum(String q) {
+    return 'Nenhuma configuração encontrada para “$q”.';
+  }
+
+  @override
+  String get configBuscarLimpar => 'Limpar busca';
+
+  @override
+  String get desfazer => 'Desfazer';
+
+  @override
+  String get exclusaoDesfeita => 'Exclusão desfeita.';
+
+  @override
+  String get naoFoiPossivelDesfazer => 'Não foi possível desfazer a exclusão.';
+
+  @override
+  String get statusBloqueado => 'BLOQUEADO';
+
+  @override
+  String get extensaoAtiva => 'Extensão Ativa';
+
+  @override
+  String extensaoDesatualizadaVersao(String current, String expected) {
+    return 'Desatualizada (v$current → v$expected)';
+  }
+
+  @override
+  String extFirefoxPendenteAtualizar(String current, String expected) {
+    return 'Extensão desatualizada (v$current → v$expected): o Firefox atualiza sozinho pelo servidor local; se não atualizar, feche e reabra o navegador ou reinstale a extensão.';
+  }
+
+  @override
+  String get fecharJanela => 'Fechar a janela';
+
+  @override
+  String get sensibilidade => 'Sensibilidade';
+
+  @override
+  String get sensibilidadeSoExplicito => 'Só explícito';
+
+  @override
+  String get sensibilidadeEquilibrado => 'Equilibrado';
+
+  @override
+  String get sensibilidadeRigoroso => 'Rigoroso';
+
+  @override
+  String get homeConsumido => 'Consumido';
+
+  @override
+  String get homeCotaDiaria => 'Cota diária';
+
+  @override
+  String get homeReinicio => 'Reinício';
+
+  @override
+  String get homeHoje => 'Hoje';
+
+  @override
+  String get homeTotalHoje => 'Total hoje';
+
+  @override
+  String get homeTopDistracoes => 'Mais usados (7 dias)';
+
+  @override
+  String get homeNenhumUsoHoje => 'Nenhum uso monitorado hoje. Foco total!';
+
+  @override
+  String get limiaresAvancado => 'Avançado';
+
+  @override
+  String get limiarPorn => 'Pornografia';
+
+  @override
+  String get limiarHentai => 'Hentai';
+
+  @override
+  String get limiarSexy => 'Sugestivo (Sexy)';
+
+  @override
+  String get limiarCombinado => 'Combinado (soma)';
+
+  @override
+  String get limiaresDicaAntiBurla =>
+      'Anti-Burla ativo: cada limiar só pode diminuir.';
+
+  @override
+  String get exportarCsv => 'Exportar CSV';
+
+  @override
+  String historicoExportadoPara(String path) {
+    return 'Histórico exportado para \'$path\'.';
+  }
+
+  @override
+  String erroExportarHistorico(String error) {
+    return 'Erro ao exportar histórico: $error';
+  }
+
+  @override
+  String get motivoBloqueioLabel => 'Por que você está bloqueando isto?';
+
+  @override
+  String get motivoBloqueioHint => 'Ex.: preciso focar nos estudos (opcional)';
+
+  @override
+  String get motivo => 'Motivo';
+
+  @override
+  String get contratoAdminTitulo => 'Contrato de administrador';
+
+  @override
+  String get contratoAdminDescricaoSelfControl =>
+      'Ao confirmar, o Chronos Guard vai restringir temporariamente seus privilégios de administrador (removendo sua conta dos grupos de admin como wheel/sudo) enquanto o Anti-Burla estiver ativo. Manutenção normal continua permitida (atualizar o sistema, montar discos, rede, impressoras e serviços comuns). Acesso root pleno (su, sudo -i, editores como root) e alterações no Chronos ficam bloqueados. As permissões originais voltam automaticamente ao concluir o desafio ou quando o Modo Nuke expirar.';
+
+  @override
+  String get contratoAdminDescricaoParental =>
+      'Ao confirmar, o Chronos Guard vai restringir os privilégios de administrador desta conta durante o contrato parental. Manutenção normal continua permitida (atualizar o sistema, montar discos, rede, impressoras e serviços comuns). A liberação só ocorre com autorização do responsável.';
+
+  @override
+  String get contratoAdminAvisoSenha =>
+      'Ao prosseguir, o sistema pedirá sua senha de administrador uma única vez (o Chronos nunca a armazena).';
+
+  @override
+  String get contratoAdminCheckbox =>
+      'Aplicar contrato de administrador (impede desinstalar ou parar o Chronos)';
+
+  @override
+  String get contratoAdminGuardAusente =>
+      'O Chronos Guard ainda não está instalado no sistema; o Anti-Burla será ativado sem restrição de administrador no sistema.';
+
+  @override
+  String get contratoAdminAplicado => 'Contrato de administrador aplicado.';
+
+  @override
+  String contratoAdminFalha(String erro) {
+    return 'Não foi possível aplicar o contrato de administrador: $erro';
+  }
+
+  @override
+  String get contratoAdminCancelado =>
+      'Autorização do contrato de administrador cancelada. O Anti-Burla foi ativado no app, mas sem restrição de admin no sistema.';
+
+  @override
+  String get simboloDoGrupo => 'Símbolo do grupo';
+
+  @override
+  String get escolherSimbolo => 'Escolher';
+
+  @override
+  String get escolherSimboloDoGrupo => 'Escolher símbolo do grupo';
+
+  @override
+  String get removerSimboloCustomizado => 'Remover símbolo customizado';
+
+  @override
+  String get usarIconePadrao => 'Usar ícone padrão';
+
+  @override
+  String get padraoConformeTipo => 'Padrão (conforme tipo)';
+
+  @override
+  String get pilulaEsconderTelaCheiaCompartilhamento =>
+      'Esconder em tela cheia ao compartilhar';
+
+  @override
+  String get pilulaEsconderTelaCheiaCompartilhamentoDescricao =>
+      'Oculta a pílula quando a janela em foco está em tela cheia durante compartilhamento de tela.';
+
+  @override
+  String get adicionarItensAListaBranca => 'Adicionar itens à lista branca';
+
+  @override
+  String get itensDaListaBranca => 'Itens da Lista Branca';
+
+  @override
+  String get nenhumItemNaListaBranca =>
+      'Nenhum item na lista branca.\nApps e sites na lista branca são protegidos contra bloqueios e finalizações.';
+
+  @override
+  String homeStreakLabel(Object best, Object current) {
+    return '🔥 $current dias seguidos na meta · recorde $best';
+  }
+
+  @override
+  String appConflitoDias(String app, String group, String days) {
+    return '$app já está em \'$group\' em $days.';
+  }
+
+  @override
+  String get bloquearGuiaAnonima => 'Bloquear guia anônima';
+
+  @override
+  String impedeJanelasAnonimasPrivadas(Object p0) {
+    return 'Impede janelas anônimas/privadas em todos os navegadores$p0. Liberar pede senha de administrador e fica bloqueado com o Anti-Burla ativo.';
+  }
+
+  @override
+  String get bloquearModoConvidado =>
+      'Bloquear modo convidado (e novos perfis)';
+
+  @override
+  String impedeModoConvidadoENovosPerfis(Object p0) {
+    return 'Impede o modo convidado e a criação de novos perfis no Chrome/Chromium$p0. Liberar pede senha de administrador e fica bloqueado com o Anti-Burla ativo.';
+  }
+
+  @override
+  String get modoConvidadoBloqueadoNosNavegadores =>
+      'Modo convidado bloqueado nos navegadores.';
+
+  @override
+  String get modoConvidadoLiberado => 'Modo convidado liberado.';
+
+  @override
+  String get tonsDeCinzaTitulo => 'Tons de cinza';
+
+  @override
+  String get tonsDeCinzaDescricao =>
+      'Reduza o apelo visual da tela manualmente ou na hora de desacelerar.';
+
+  @override
+  String get tonsDeCinzaModoManual => 'Modo manual (sempre ativo)';
+
+  @override
+  String get tonsDeCinzaModoManualDesc =>
+      'Mantém o alcance selecionado em preto e branco o tempo todo.';
+
+  @override
+  String get tonsDeCinzaAlcance => 'Alcance';
+
+  @override
+  String get tonsDeCinzaAlcanceNavegador => 'Navegador';
+
+  @override
+  String get tonsDeCinzaAlcancePcInteiro => 'PC inteiro';
+
+  @override
+  String get tonsDeCinzaAlcanceAmbos => 'Ambos';
+
+  @override
+  String get tonsDeCinzaPcIndisponivel =>
+      'PC inteiro disponível apenas no Linux com Hyprland.';
+
+  @override
+  String get tonsDeCinzaHoraDeDesacelerar => 'Hora de desacelerar';
+
+  @override
+  String tonsDeCinzaHoraDeDesacelerarDesc(Object minutes) {
+    return 'Sobe gradualmente até 100% em $minutes min antes do horário e mantém até 06:00.';
+  }
+
+  @override
+  String get tonsDeCinzaHorarioAlvo => 'Horário';
+
+  @override
+  String tonsDeCinzaIntensidadeAtual(Object pct) {
+    return 'Intensidade atual: $pct%';
+  }
+
+  @override
+  String get tonsDeCinzaDesligado => 'Desligado';
+
+  @override
+  String get tonsDeCinzaManualResumo => 'Manual';
 }

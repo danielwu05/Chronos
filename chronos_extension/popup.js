@@ -44,6 +44,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   const fYtShorts = document.getElementById("f-yt-shorts");
+  const fYtPlayables = document.getElementById("f-yt-playables");
   const fYtEdu = document.getElementById("f-yt-edu");
   const fYtSidebar = document.getElementById("f-yt-sidebar");
   const fYtComments = document.getElementById("f-yt-comments");
@@ -301,6 +302,7 @@ document.addEventListener("DOMContentLoaded", () => {
     lastSavedFilters = Object.assign({}, filters);
 
     if (fYtShorts) fYtShorts.checked = !!filters.ytBlockShorts;
+    if (fYtPlayables) fYtPlayables.checked = !!filters.ytBlockPlayables;
     if (fYtEdu) fYtEdu.checked = !!filters.ytEducationalMode;
     if (fYtSidebar) fYtSidebar.checked = !!filters.ytBlockSidebar;
     if (fYtComments) fYtComments.checked = !!filters.ytBlockComments;
@@ -389,6 +391,7 @@ document.addEventListener("DOMContentLoaded", () => {
       blockNotifications: isNotif,
 
       ytBlockShorts: fYtShorts ? fYtShorts.checked : false,
+      ytBlockPlayables: fYtPlayables ? fYtPlayables.checked : false,
       ytEducationalMode: fYtEdu ? fYtEdu.checked : false,
       ytBlockSidebar: fYtSidebar ? fYtSidebar.checked : false,
       ytBlockComments: fYtComments ? fYtComments.checked : false,
@@ -593,7 +596,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   [
-    fYtShorts, fYtEdu, fYtSidebar, fYtComments, fYtShowOnly,
+    fYtShorts, fYtPlayables, fYtEdu, fYtSidebar, fYtComments, fYtShowOnly,
     fIgReels, fIgFeed, fIgComments,
     fTtFeed,
     fRdFeed, fRdComments,

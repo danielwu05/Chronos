@@ -18,6 +18,7 @@
       cls: "c-grp-yt",
       items: [
         ["ytBlockShorts", "Bloquear Shorts"],
+        ["ytBlockPlayables", "Bloquear Playables"],
         ["ytEducationalMode", "Ocultar Feed da Home"],
         ["ytBlockSidebar", "Ocultar Vídeos Relacionados"],
         ["ytBlockComments", "Ocultar Comentários"],

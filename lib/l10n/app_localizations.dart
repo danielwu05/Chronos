@@ -1343,6 +1343,12 @@ abstract class AppLocalizations {
   /// **'Limpar Filtro de Tag'**
   String get limparFiltroDeTag;
 
+  /// No description provided for @filtrarPorTag.
+  ///
+  /// In pt, this message translates to:
+  /// **'Filtrar por tag'**
+  String get filtrarPorTag;
+
   /// No description provided for @jaNoGrupo.
   ///
   /// In pt, this message translates to:
@@ -4238,7 +4244,7 @@ abstract class AppLocalizations {
   /// No description provided for @editarGrupo.
   ///
   /// In pt, this message translates to:
-  /// **'Editar Grupo'**
+  /// **'Editar grupo'**
   String get editarGrupo;
 
   /// No description provided for @removerGrupo.
@@ -4810,6 +4816,1152 @@ abstract class AppLocalizations {
   /// In pt, this message translates to:
   /// **'OK'**
   String get ok;
+
+  /// No description provided for @trayTempoRestante.
+  ///
+  /// In pt, this message translates to:
+  /// **'{name}: {time} restantes hoje'**
+  String trayTempoRestante(String name, String time);
+
+  /// No description provided for @pilulaNaAreaDeTrabalho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pílula do Chronos na tela'**
+  String get pilulaNaAreaDeTrabalho;
+
+  /// No description provided for @pilulaNaAreaDeTrabalhoDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fica na tela desde o login, por cima de tudo. Mostra o tempo do que está sendo contado e, com o navegador em foco, o site da aba atual. Clique para ver o painel; arraste para mover. Substitui a pílula que ficava dentro do navegador. Atalho: Alt+Shift+C mostra ou esconde a pílula (no Hyprland, registrado automaticamente).'**
+  String get pilulaNaAreaDeTrabalhoDescricao;
+
+  /// No description provided for @pilulaEsconderSemContagem.
+  ///
+  /// In pt, this message translates to:
+  /// **'Esconder quando nada estiver sendo contado'**
+  String get pilulaEsconderSemContagem;
+
+  /// No description provided for @pilulaOlhoAoEsconder.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ao esconder, deixar um olho na tela'**
+  String get pilulaOlhoAoEsconder;
+
+  /// No description provided for @pilulaOlhoAoEsconderDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desligado, o botão de esconder some com a pílula até ela ser religada aqui.'**
+  String get pilulaOlhoAoEsconderDescricao;
+
+  /// No description provided for @pilulaTransparencia.
+  ///
+  /// In pt, this message translates to:
+  /// **'Opacidade'**
+  String get pilulaTransparencia;
+
+  /// No description provided for @pilulaTamanho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tamanho'**
+  String get pilulaTamanho;
+
+  /// No description provided for @pilulaVoltarAoCanto.
+  ///
+  /// In pt, this message translates to:
+  /// **'Voltar a pílula para o canto'**
+  String get pilulaVoltarAoCanto;
+
+  /// No description provided for @pilulaVoltouAoCanto.
+  ///
+  /// In pt, this message translates to:
+  /// **'A pílula voltou para o canto inferior direito.'**
+  String get pilulaVoltouAoCanto;
+
+  /// No description provided for @esconderPilula.
+  ///
+  /// In pt, this message translates to:
+  /// **'Esconder pílula'**
+  String get esconderPilula;
+
+  /// No description provided for @mostrarPilula.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mostrar pílula'**
+  String get mostrarPilula;
+
+  /// No description provided for @tempoDeTelaFocoAoVivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tempo de Tela & Foco ao Vivo'**
+  String get tempoDeTelaFocoAoVivo;
+
+  /// No description provided for @onbAutoControleDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Personalização de tempo de tela e bloqueios sob medida para seus hábitos.'**
+  String get onbAutoControleDesc;
+
+  /// No description provided for @onbParentalDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Autoridade remota: Regras e limites controlados pelo dispositivo do responsável.'**
+  String get onbParentalDesc;
+
+  /// No description provided for @onbPaiDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Acesso completo para alterar tempo de tela e aprovar tempo adicional.'**
+  String get onbPaiDesc;
+
+  /// No description provided for @onbDaemonDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'O daemon monitora janelas e mídia em segundo plano.'**
+  String get onbDaemonDesc;
+
+  /// No description provided for @reinicieParaAplicarVersao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Reinicie {browsers} para aplicar a versão v{version}.'**
+  String reinicieParaAplicarVersao(String browsers, String version);
+
+  /// No description provided for @desatualizada.
+  ///
+  /// In pt, this message translates to:
+  /// **'desatualizada'**
+  String get desatualizada;
+
+  /// No description provided for @extPendenteReabra.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão {from} -> v{to} pendente: feche e reabra o {browser}.'**
+  String extPendenteReabra(String from, String to, String browser);
+
+  /// No description provided for @extPendenteAbra.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão {from} -> v{to} pendente: abra o {browser}.'**
+  String extPendenteAbra(String from, String to, String browser);
+
+  /// No description provided for @politicaReabra.
+  ///
+  /// In pt, this message translates to:
+  /// **'Política v{version} configurada: feche e reabra o {browser} para baixar a extensão.'**
+  String politicaReabra(String version, String browser);
+
+  /// No description provided for @politicaAbra.
+  ///
+  /// In pt, this message translates to:
+  /// **'Política v{version} configurada: abra o {browser} para baixar a extensão.'**
+  String politicaAbra(String version, String browser);
+
+  /// No description provided for @extensaoProxyAtivos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão + Proxy Ativos'**
+  String get extensaoProxyAtivos;
+
+  /// No description provided for @proxySeletivoAtivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Proxy Seletivo Ativo'**
+  String get proxySeletivoAtivo;
+
+  /// No description provided for @requerGuardProxy.
+  ///
+  /// In pt, this message translates to:
+  /// **'Requer Guard/Proxy'**
+  String get requerGuardProxy;
+
+  /// No description provided for @aguardandoAbrirReiniciar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aguardando Abrir/Reiniciar'**
+  String get aguardandoAbrirReiniciar;
+
+  /// No description provided for @requerGuardAtivacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Requer Guard / Ativação'**
+  String get requerGuardAtivacao;
+
+  /// No description provided for @pendente.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pendente'**
+  String get pendente;
+
+  /// No description provided for @falhaBaixarAtualizacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao baixar a atualização (HTTP {code})'**
+  String falhaBaixarAtualizacao(String code);
+
+  /// No description provided for @pacoteNaoConfereAssinatura.
+  ///
+  /// In pt, this message translates to:
+  /// **'O pacote baixado não confere com a assinatura da release (SHA-256).'**
+  String get pacoteNaoConfereAssinatura;
+
+  /// No description provided for @falhaExtrairAtualizacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao extrair a atualização: {error}'**
+  String falhaExtrairAtualizacao(String error);
+
+  /// No description provided for @hojeNaoDescontou.
+  ///
+  /// In pt, this message translates to:
+  /// **'Hoje — não descontou do tempo de tela'**
+  String get hojeNaoDescontou;
+
+  /// No description provided for @fonteExtensaoNaoEncontrada.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fonte chronos_extension não encontrada.'**
+  String get fonteExtensaoNaoEncontrada;
+
+  /// No description provided for @falhaChaveRsa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao gerar chave RSA da extensão: {error}'**
+  String falhaChaveRsa(String error);
+
+  /// No description provided for @falhaCompactarExtensao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao compactar extensão Chromium: {error}'**
+  String falhaCompactarExtensao(String error);
+
+  /// No description provided for @falhaAplicarCodigo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao aplicar (código {code}).'**
+  String falhaAplicarCodigo(String code);
+
+  /// No description provided for @falhaAplicar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao aplicar: {error}'**
+  String falhaAplicar(String error);
+
+  /// No description provided for @falhaDnsCodigo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao aplicar o DNS família (código {code}).'**
+  String falhaDnsCodigo(String code);
+
+  /// No description provided for @falhaDns.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao aplicar o DNS família: {error}'**
+  String falhaDns(String error);
+
+  /// No description provided for @installGuardNaoEncontrado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Script install-guard.sh não encontrado nos assets do Chronos.'**
+  String get installGuardNaoEncontrado;
+
+  /// No description provided for @guardInstaladoPoliticas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Chronos Guard instalado e políticas aplicadas em todos os navegadores!'**
+  String get guardInstaladoPoliticas;
+
+  /// No description provided for @autenticacaoCancelada.
+  ///
+  /// In pt, this message translates to:
+  /// **'Autenticação administrativa cancelada pelo usuário.'**
+  String get autenticacaoCancelada;
+
+  /// No description provided for @polkitIndisponivel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Agente gráfico do Polkit indisponível nesta sessão. Use o fallback manual no terminal.'**
+  String get polkitIndisponivel;
+
+  /// No description provided for @falhaPkexec.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha na instalação via pkexec: {error}'**
+  String falhaPkexec(String error);
+
+  /// No description provided for @falhaInstalarGuard.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao instalar Guard (código {code}).'**
+  String falhaInstalarGuard(String code);
+
+  /// No description provided for @erroIniciarPkexec.
+  ///
+  /// In pt, this message translates to:
+  /// **'Erro ao iniciar autenticação pkexec: {error}'**
+  String erroIniciarPkexec(String error);
+
+  /// No description provided for @navegadoresConfiguradosGuard.
+  ///
+  /// In pt, this message translates to:
+  /// **'Navegadores configurados e proteção Guard aplicada com sucesso!'**
+  String get navegadoresConfiguradosGuard;
+
+  /// No description provided for @remocaoBloqueadaNuke.
+  ///
+  /// In pt, this message translates to:
+  /// **'Remoção bloqueada: Modo Nuke ativo. Aguarde o tempo expirar.'**
+  String get remocaoBloqueadaNuke;
+
+  /// No description provided for @remocaoBloqueadaAntiBurla.
+  ///
+  /// In pt, this message translates to:
+  /// **'Remoção bloqueada: Anti-Burla ativo. Conclua o desafio antes de remover.'**
+  String get remocaoBloqueadaAntiBurla;
+
+  /// No description provided for @nenhumGuardLimpeza.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum Guard de sistema instalado; limpeza de perfil concluída.'**
+  String get nenhumGuardLimpeza;
+
+  /// No description provided for @guardRemovido.
+  ///
+  /// In pt, this message translates to:
+  /// **'Chronos Guard e políticas dos navegadores removidos com sucesso.'**
+  String get guardRemovido;
+
+  /// No description provided for @falhaRemoverGuard.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao remover Guard: {error}'**
+  String falhaRemoverGuard(String error);
+
+  /// No description provided for @autenticacaoCanceladaCodigo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Autenticação administrativa cancelada (código {code}).'**
+  String autenticacaoCanceladaCodigo(String code);
+
+  /// No description provided for @erroDesinstalarGuard.
+  ///
+  /// In pt, this message translates to:
+  /// **'Erro ao executar desinstalação do Guard: {error}'**
+  String erroDesinstalarGuard(String error);
+
+  /// No description provided for @politicasAplicadasConfirmeReinicio.
+  ///
+  /// In pt, this message translates to:
+  /// **'Políticas aplicadas! Confirme o reinício para {browsers}.'**
+  String politicasAplicadasConfirmeReinicio(String browsers);
+
+  /// No description provided for @bloquearYoutubePlayables.
+  ///
+  /// In pt, this message translates to:
+  /// **'Bloquear Playables'**
+  String get bloquearYoutubePlayables;
+
+  /// No description provided for @ocultaPlayablesDoYoutube.
+  ///
+  /// In pt, this message translates to:
+  /// **'Oculta a seção e os mini-jogos Playables do YouTube e bloqueia /playables.'**
+  String get ocultaPlayablesDoYoutube;
+
+  /// No description provided for @styleMinimalSlateName.
+  ///
+  /// In pt, this message translates to:
+  /// **'Minimalista'**
+  String get styleMinimalSlateName;
+
+  /// No description provided for @styleMinimalSlateDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Superfícies neutras, respiro amplo, bordas finas e zero ruído visual'**
+  String get styleMinimalSlateDesc;
+
+  /// No description provided for @styleIosCleanName.
+  ///
+  /// In pt, this message translates to:
+  /// **'Estilo iOS'**
+  String get styleIosCleanName;
+
+  /// No description provided for @styleIosCleanDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Agrupamentos arredondados, azul sistema e hierarquia visual nítida'**
+  String get styleIosCleanDesc;
+
+  /// No description provided for @styleTechOpsName.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tecnológico'**
+  String get styleTechOpsName;
+
+  /// No description provided for @styleTechOpsDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Painel denso com tipografia monoespelhada, ciano e verde terminal'**
+  String get styleTechOpsDesc;
+
+  /// No description provided for @styleWarmStudioName.
+  ///
+  /// In pt, this message translates to:
+  /// **'Warm Studio'**
+  String get styleWarmStudioName;
+
+  /// No description provided for @styleWarmStudioDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tons terrosos quentes, curvas suaves e sensação editorial acolhedora'**
+  String get styleWarmStudioDesc;
+
+  /// No description provided for @styleBrutalistName.
+  ///
+  /// In pt, this message translates to:
+  /// **'Brutalista'**
+  String get styleBrutalistName;
+
+  /// No description provided for @styleBrutalistDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Contornos pretos marcantes de 2px, sombras duras e tipografia expressiva'**
+  String get styleBrutalistDesc;
+
+  /// No description provided for @stylePlayfulName.
+  ///
+  /// In pt, this message translates to:
+  /// **'Lúdico'**
+  String get stylePlayfulName;
+
+  /// No description provided for @stylePlayfulDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cantos bem arredondados, cores pastéis e visual amigável e descontraído'**
+  String get stylePlayfulDesc;
+
+  /// No description provided for @styleAuroraName.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aurora'**
+  String get styleAuroraName;
+
+  /// No description provided for @styleAuroraDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fundo escuro profundo com degradê violeta e ciano translúcido'**
+  String get styleAuroraDesc;
+
+  /// No description provided for @styleHighContrastName.
+  ///
+  /// In pt, this message translates to:
+  /// **'Alto Contraste'**
+  String get styleHighContrastName;
+
+  /// No description provided for @styleHighContrastDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Contraste máximo ≥ 7:1, foco reforçado e tipografia ultra legível'**
+  String get styleHighContrastDesc;
+
+  /// No description provided for @backupDasConfiguracoes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Backup das configurações'**
+  String get backupDasConfiguracoes;
+
+  /// No description provided for @backupDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exporte ou restaure suas regras, lista branca e preferências em ~/Documents/chronos-backup-*.json.'**
+  String get backupDescricao;
+
+  /// No description provided for @exportarConfiguracoes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exportar'**
+  String get exportarConfiguracoes;
+
+  /// No description provided for @importarConfiguracoes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Importar'**
+  String get importarConfiguracoes;
+
+  /// No description provided for @exportandoBackup.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exportando...'**
+  String get exportandoBackup;
+
+  /// No description provided for @importandoBackup.
+  ///
+  /// In pt, this message translates to:
+  /// **'Importando...'**
+  String get importandoBackup;
+
+  /// No description provided for @backupsEncontrados.
+  ///
+  /// In pt, this message translates to:
+  /// **'Backups em ~/Documents e ~/Downloads'**
+  String get backupsEncontrados;
+
+  /// No description provided for @nenhumBackupEncontrado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum arquivo chronos-backup-*.json encontrado em ~/Documents ou ~/Downloads.'**
+  String get nenhumBackupEncontrado;
+
+  /// No description provided for @caminhoManualDoBackup.
+  ///
+  /// In pt, this message translates to:
+  /// **'Caminho do arquivo de backup'**
+  String get caminhoManualDoBackup;
+
+  /// No description provided for @caminhoManualPlaceholder.
+  ///
+  /// In pt, this message translates to:
+  /// **'/home/usuario/Documents/chronos-backup-20261120-1200.json'**
+  String get caminhoManualPlaceholder;
+
+  /// No description provided for @importarDoCaminho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Importar caminho'**
+  String get importarDoCaminho;
+
+  /// No description provided for @atualizarLista.
+  ///
+  /// In pt, this message translates to:
+  /// **'Atualizar lista'**
+  String get atualizarLista;
+
+  /// No description provided for @antiBurlaAtivoImportacaoBloqueada.
+  ///
+  /// In pt, this message translates to:
+  /// **'Anti-Burla ativo: a importação de backup fica bloqueada até você desativar o Anti-Burla.'**
+  String get antiBurlaAtivoImportacaoBloqueada;
+
+  /// No description provided for @confirmarImportacaoBackup.
+  ///
+  /// In pt, this message translates to:
+  /// **'Importar configurações?'**
+  String get confirmarImportacaoBackup;
+
+  /// No description provided for @confirmarImportacaoBackupMensagem.
+  ///
+  /// In pt, this message translates to:
+  /// **'As regras, grupos da lista branca e preferências de \"{fileName}\" serão mesclados às configurações atuais (itens existentes fora do backup são mantidos).'**
+  String confirmarImportacaoBackupMensagem(String fileName);
+
+  /// No description provided for @backupResumoImportado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Importado: {rules} regra(s), {groups} grupo(s) e {configs} preferência(s).'**
+  String backupResumoImportado(int rules, int groups, int configs);
+
+  /// No description provided for @backupExportadoPara.
+  ///
+  /// In pt, this message translates to:
+  /// **'Backup salvo em {path}'**
+  String backupExportadoPara(String path);
+
+  /// No description provided for @pomodoroTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Modo Foco (Pomodoro)'**
+  String get pomodoroTitulo;
+
+  /// No description provided for @pomodoroDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Durante o foco, todos os apps e sites com regra ficam bloqueados; na pausa, tudo é liberado.'**
+  String get pomodoroDescricao;
+
+  /// No description provided for @pomodoroFoco.
+  ///
+  /// In pt, this message translates to:
+  /// **'Foco'**
+  String get pomodoroFoco;
+
+  /// No description provided for @pomodoroPausa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pausa'**
+  String get pomodoroPausa;
+
+  /// No description provided for @pomodoroCiclos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ciclos'**
+  String get pomodoroCiclos;
+
+  /// No description provided for @pomodoroIniciar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Iniciar'**
+  String get pomodoroIniciar;
+
+  /// No description provided for @pomodoroParar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Parar'**
+  String get pomodoroParar;
+
+  /// No description provided for @pomodoroParado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pomodoro encerrado.'**
+  String get pomodoroParado;
+
+  /// No description provided for @pomodoroFaseFoco.
+  ///
+  /// In pt, this message translates to:
+  /// **'Foco — tudo bloqueado'**
+  String get pomodoroFaseFoco;
+
+  /// No description provided for @pomodoroFasePausa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pausa — liberado'**
+  String get pomodoroFasePausa;
+
+  /// No description provided for @pomodoroCicloXdeY.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ciclo {x} de {y}'**
+  String pomodoroCicloXdeY(int x, int y);
+
+  /// No description provided for @pomodoroMinutos.
+  ///
+  /// In pt, this message translates to:
+  /// **'{n} min'**
+  String pomodoroMinutos(int n);
+
+  /// No description provided for @pomodoroNotifFoco.
+  ///
+  /// In pt, this message translates to:
+  /// **'Foco do ciclo {x} de {y}: tudo bloqueado.'**
+  String pomodoroNotifFoco(int x, int y);
+
+  /// No description provided for @pomodoroNotifPausa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pausa de {n} min: liberado.'**
+  String pomodoroNotifPausa(int n);
+
+  /// No description provided for @pomodoroNotifFim.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sessão de foco concluída!'**
+  String get pomodoroNotifFim;
+
+  /// No description provided for @pomodoroErroAntiBurla.
+  ///
+  /// In pt, this message translates to:
+  /// **'O Anti-Burla está ativo: não é possível parar o Pomodoro agora.'**
+  String get pomodoroErroAntiBurla;
+
+  /// No description provided for @pomodoroErroGenerico.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não foi possível concluir a ação do Pomodoro.'**
+  String get pomodoroErroGenerico;
+
+  /// No description provided for @motivoPomodoro.
+  ///
+  /// In pt, this message translates to:
+  /// **'Foco do Pomodoro em andamento.'**
+  String get motivoPomodoro;
+
+  /// No description provided for @aparencia.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aparência'**
+  String get aparencia;
+
+  /// No description provided for @cobrirATela.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cobrir a tela'**
+  String get cobrirATela;
+
+  /// No description provided for @censurarSoAImagem.
+  ///
+  /// In pt, this message translates to:
+  /// **'Censurar só a imagem'**
+  String get censurarSoAImagem;
+
+  /// No description provided for @temaEscuroCurto.
+  ///
+  /// In pt, this message translates to:
+  /// **'Escuro'**
+  String get temaEscuroCurto;
+
+  /// No description provided for @temaClaroCurto.
+  ///
+  /// In pt, this message translates to:
+  /// **'Claro'**
+  String get temaClaroCurto;
+
+  /// No description provided for @configBuscarHint.
+  ///
+  /// In pt, this message translates to:
+  /// **'Buscar nas configurações'**
+  String get configBuscarHint;
+
+  /// No description provided for @configBuscarNenhum.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhuma configuração encontrada para “{q}”.'**
+  String configBuscarNenhum(String q);
+
+  /// No description provided for @configBuscarLimpar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Limpar busca'**
+  String get configBuscarLimpar;
+
+  /// No description provided for @desfazer.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desfazer'**
+  String get desfazer;
+
+  /// No description provided for @exclusaoDesfeita.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exclusão desfeita.'**
+  String get exclusaoDesfeita;
+
+  /// No description provided for @naoFoiPossivelDesfazer.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não foi possível desfazer a exclusão.'**
+  String get naoFoiPossivelDesfazer;
+
+  /// No description provided for @statusBloqueado.
+  ///
+  /// In pt, this message translates to:
+  /// **'BLOQUEADO'**
+  String get statusBloqueado;
+
+  /// No description provided for @extensaoAtiva.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão Ativa'**
+  String get extensaoAtiva;
+
+  /// No description provided for @extensaoDesatualizadaVersao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desatualizada (v{current} → v{expected})'**
+  String extensaoDesatualizadaVersao(String current, String expected);
+
+  /// No description provided for @extFirefoxPendenteAtualizar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão desatualizada (v{current} → v{expected}): o Firefox atualiza sozinho pelo servidor local; se não atualizar, feche e reabra o navegador ou reinstale a extensão.'**
+  String extFirefoxPendenteAtualizar(String current, String expected);
+
+  /// No description provided for @fecharJanela.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fechar a janela'**
+  String get fecharJanela;
+
+  /// No description provided for @sensibilidade.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sensibilidade'**
+  String get sensibilidade;
+
+  /// No description provided for @sensibilidadeSoExplicito.
+  ///
+  /// In pt, this message translates to:
+  /// **'Só explícito'**
+  String get sensibilidadeSoExplicito;
+
+  /// No description provided for @sensibilidadeEquilibrado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Equilibrado'**
+  String get sensibilidadeEquilibrado;
+
+  /// No description provided for @sensibilidadeRigoroso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Rigoroso'**
+  String get sensibilidadeRigoroso;
+
+  /// No description provided for @homeConsumido.
+  ///
+  /// In pt, this message translates to:
+  /// **'Consumido'**
+  String get homeConsumido;
+
+  /// No description provided for @homeCotaDiaria.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cota diária'**
+  String get homeCotaDiaria;
+
+  /// No description provided for @homeReinicio.
+  ///
+  /// In pt, this message translates to:
+  /// **'Reinício'**
+  String get homeReinicio;
+
+  /// No description provided for @homeHoje.
+  ///
+  /// In pt, this message translates to:
+  /// **'Hoje'**
+  String get homeHoje;
+
+  /// No description provided for @homeTotalHoje.
+  ///
+  /// In pt, this message translates to:
+  /// **'Total hoje'**
+  String get homeTotalHoje;
+
+  /// No description provided for @homeTopDistracoes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mais usados (7 dias)'**
+  String get homeTopDistracoes;
+
+  /// No description provided for @homeNenhumUsoHoje.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum uso monitorado hoje. Foco total!'**
+  String get homeNenhumUsoHoje;
+
+  /// No description provided for @limiaresAvancado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Avançado'**
+  String get limiaresAvancado;
+
+  /// No description provided for @limiarPorn.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pornografia'**
+  String get limiarPorn;
+
+  /// No description provided for @limiarHentai.
+  ///
+  /// In pt, this message translates to:
+  /// **'Hentai'**
+  String get limiarHentai;
+
+  /// No description provided for @limiarSexy.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sugestivo (Sexy)'**
+  String get limiarSexy;
+
+  /// No description provided for @limiarCombinado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Combinado (soma)'**
+  String get limiarCombinado;
+
+  /// No description provided for @limiaresDicaAntiBurla.
+  ///
+  /// In pt, this message translates to:
+  /// **'Anti-Burla ativo: cada limiar só pode diminuir.'**
+  String get limiaresDicaAntiBurla;
+
+  /// No description provided for @exportarCsv.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exportar CSV'**
+  String get exportarCsv;
+
+  /// No description provided for @historicoExportadoPara.
+  ///
+  /// In pt, this message translates to:
+  /// **'Histórico exportado para \'{path}\'.'**
+  String historicoExportadoPara(String path);
+
+  /// No description provided for @erroExportarHistorico.
+  ///
+  /// In pt, this message translates to:
+  /// **'Erro ao exportar histórico: {error}'**
+  String erroExportarHistorico(String error);
+
+  /// No description provided for @motivoBloqueioLabel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Por que você está bloqueando isto?'**
+  String get motivoBloqueioLabel;
+
+  /// No description provided for @motivoBloqueioHint.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ex.: preciso focar nos estudos (opcional)'**
+  String get motivoBloqueioHint;
+
+  /// No description provided for @motivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Motivo'**
+  String get motivo;
+
+  /// No description provided for @contratoAdminTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Contrato de administrador'**
+  String get contratoAdminTitulo;
+
+  /// No description provided for @contratoAdminDescricaoSelfControl.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ao confirmar, o Chronos Guard vai restringir temporariamente seus privilégios de administrador (removendo sua conta dos grupos de admin como wheel/sudo) enquanto o Anti-Burla estiver ativo. Manutenção normal continua permitida (atualizar o sistema, montar discos, rede, impressoras e serviços comuns). Acesso root pleno (su, sudo -i, editores como root) e alterações no Chronos ficam bloqueados. As permissões originais voltam automaticamente ao concluir o desafio ou quando o Modo Nuke expirar.'**
+  String get contratoAdminDescricaoSelfControl;
+
+  /// No description provided for @contratoAdminDescricaoParental.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ao confirmar, o Chronos Guard vai restringir os privilégios de administrador desta conta durante o contrato parental. Manutenção normal continua permitida (atualizar o sistema, montar discos, rede, impressoras e serviços comuns). A liberação só ocorre com autorização do responsável.'**
+  String get contratoAdminDescricaoParental;
+
+  /// No description provided for @contratoAdminAvisoSenha.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ao prosseguir, o sistema pedirá sua senha de administrador uma única vez (o Chronos nunca a armazena).'**
+  String get contratoAdminAvisoSenha;
+
+  /// No description provided for @contratoAdminCheckbox.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aplicar contrato de administrador (impede desinstalar ou parar o Chronos)'**
+  String get contratoAdminCheckbox;
+
+  /// No description provided for @contratoAdminGuardAusente.
+  ///
+  /// In pt, this message translates to:
+  /// **'O Chronos Guard ainda não está instalado no sistema; o Anti-Burla será ativado sem restrição de administrador no sistema.'**
+  String get contratoAdminGuardAusente;
+
+  /// No description provided for @contratoAdminAplicado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Contrato de administrador aplicado.'**
+  String get contratoAdminAplicado;
+
+  /// No description provided for @contratoAdminFalha.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não foi possível aplicar o contrato de administrador: {erro}'**
+  String contratoAdminFalha(String erro);
+
+  /// No description provided for @contratoAdminCancelado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Autorização do contrato de administrador cancelada. O Anti-Burla foi ativado no app, mas sem restrição de admin no sistema.'**
+  String get contratoAdminCancelado;
+
+  /// No description provided for @simboloDoGrupo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Símbolo do grupo'**
+  String get simboloDoGrupo;
+
+  /// No description provided for @escolherSimbolo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Escolher'**
+  String get escolherSimbolo;
+
+  /// No description provided for @escolherSimboloDoGrupo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Escolher símbolo do grupo'**
+  String get escolherSimboloDoGrupo;
+
+  /// No description provided for @removerSimboloCustomizado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Remover símbolo customizado'**
+  String get removerSimboloCustomizado;
+
+  /// No description provided for @usarIconePadrao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Usar ícone padrão'**
+  String get usarIconePadrao;
+
+  /// No description provided for @padraoConformeTipo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Padrão (conforme tipo)'**
+  String get padraoConformeTipo;
+
+  /// No description provided for @pilulaEsconderTelaCheiaCompartilhamento.
+  ///
+  /// In pt, this message translates to:
+  /// **'Esconder em tela cheia ao compartilhar'**
+  String get pilulaEsconderTelaCheiaCompartilhamento;
+
+  /// No description provided for @pilulaEsconderTelaCheiaCompartilhamentoDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Oculta a pílula quando a janela em foco está em tela cheia durante compartilhamento de tela.'**
+  String get pilulaEsconderTelaCheiaCompartilhamentoDescricao;
+
+  /// No description provided for @adicionarItensAListaBranca.
+  ///
+  /// In pt, this message translates to:
+  /// **'Adicionar itens à lista branca'**
+  String get adicionarItensAListaBranca;
+
+  /// No description provided for @itensDaListaBranca.
+  ///
+  /// In pt, this message translates to:
+  /// **'Itens da Lista Branca'**
+  String get itensDaListaBranca;
+
+  /// No description provided for @nenhumItemNaListaBranca.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum item na lista branca.\nApps e sites na lista branca são protegidos contra bloqueios e finalizações.'**
+  String get nenhumItemNaListaBranca;
+
+  /// No description provided for @homeStreakLabel.
+  ///
+  /// In pt, this message translates to:
+  /// **'🔥 {current} dias seguidos na meta · recorde {best}'**
+  String homeStreakLabel(Object best, Object current);
+
+  /// No description provided for @appConflitoDias.
+  ///
+  /// In pt, this message translates to:
+  /// **'{app} já está em \'{group}\' em {days}.'**
+  String appConflitoDias(String app, String group, String days);
+
+  /// No description provided for @bloquearGuiaAnonima.
+  ///
+  /// In pt, this message translates to:
+  /// **'Bloquear guia anônima'**
+  String get bloquearGuiaAnonima;
+
+  /// No description provided for @impedeJanelasAnonimasPrivadas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Impede janelas anônimas/privadas em todos os navegadores{p0}. Liberar pede senha de administrador e fica bloqueado com o Anti-Burla ativo.'**
+  String impedeJanelasAnonimasPrivadas(Object p0);
+
+  /// No description provided for @bloquearModoConvidado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Bloquear modo convidado (e novos perfis)'**
+  String get bloquearModoConvidado;
+
+  /// No description provided for @impedeModoConvidadoENovosPerfis.
+  ///
+  /// In pt, this message translates to:
+  /// **'Impede o modo convidado e a criação de novos perfis no Chrome/Chromium{p0}. Liberar pede senha de administrador e fica bloqueado com o Anti-Burla ativo.'**
+  String impedeModoConvidadoENovosPerfis(Object p0);
+
+  /// No description provided for @modoConvidadoBloqueadoNosNavegadores.
+  ///
+  /// In pt, this message translates to:
+  /// **'Modo convidado bloqueado nos navegadores.'**
+  String get modoConvidadoBloqueadoNosNavegadores;
+
+  /// No description provided for @modoConvidadoLiberado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Modo convidado liberado.'**
+  String get modoConvidadoLiberado;
+
+  /// No description provided for @tonsDeCinzaTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tons de cinza'**
+  String get tonsDeCinzaTitulo;
+
+  /// No description provided for @tonsDeCinzaDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Reduza o apelo visual da tela manualmente ou na hora de desacelerar.'**
+  String get tonsDeCinzaDescricao;
+
+  /// No description provided for @tonsDeCinzaModoManual.
+  ///
+  /// In pt, this message translates to:
+  /// **'Modo manual (sempre ativo)'**
+  String get tonsDeCinzaModoManual;
+
+  /// No description provided for @tonsDeCinzaModoManualDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mantém o alcance selecionado em preto e branco o tempo todo.'**
+  String get tonsDeCinzaModoManualDesc;
+
+  /// No description provided for @tonsDeCinzaAlcance.
+  ///
+  /// In pt, this message translates to:
+  /// **'Alcance'**
+  String get tonsDeCinzaAlcance;
+
+  /// No description provided for @tonsDeCinzaAlcanceNavegador.
+  ///
+  /// In pt, this message translates to:
+  /// **'Navegador'**
+  String get tonsDeCinzaAlcanceNavegador;
+
+  /// No description provided for @tonsDeCinzaAlcancePcInteiro.
+  ///
+  /// In pt, this message translates to:
+  /// **'PC inteiro'**
+  String get tonsDeCinzaAlcancePcInteiro;
+
+  /// No description provided for @tonsDeCinzaAlcanceAmbos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ambos'**
+  String get tonsDeCinzaAlcanceAmbos;
+
+  /// No description provided for @tonsDeCinzaPcIndisponivel.
+  ///
+  /// In pt, this message translates to:
+  /// **'PC inteiro disponível apenas no Linux com Hyprland.'**
+  String get tonsDeCinzaPcIndisponivel;
+
+  /// No description provided for @tonsDeCinzaHoraDeDesacelerar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Hora de desacelerar'**
+  String get tonsDeCinzaHoraDeDesacelerar;
+
+  /// No description provided for @tonsDeCinzaHoraDeDesacelerarDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sobe gradualmente até 100% em {minutes} min antes do horário e mantém até 06:00.'**
+  String tonsDeCinzaHoraDeDesacelerarDesc(Object minutes);
+
+  /// No description provided for @tonsDeCinzaHorarioAlvo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Horário'**
+  String get tonsDeCinzaHorarioAlvo;
+
+  /// No description provided for @tonsDeCinzaIntensidadeAtual.
+  ///
+  /// In pt, this message translates to:
+  /// **'Intensidade atual: {pct}%'**
+  String tonsDeCinzaIntensidadeAtual(Object pct);
+
+  /// No description provided for @tonsDeCinzaDesligado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desligado'**
+  String get tonsDeCinzaDesligado;
+
+  /// No description provided for @tonsDeCinzaManualResumo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Manual'**
+  String get tonsDeCinzaManualResumo;
 }
 
 class _AppLocalizationsDelegate

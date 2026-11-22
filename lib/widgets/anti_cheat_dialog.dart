@@ -1,11 +1,21 @@
 import 'package:chronos_app/services/app_locale.dart';
+
 import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+
+import 'chronos_wheel_picker.dart';
+import '../theme/chronos_icons.dart';
+import '../theme/theme_context.dart';
+
 import 'package:flutter/services.dart';
+
 import '../src/rust/api/simple.dart';
 import '../services/browser_extension_installer.dart';
 import '../services/app_profile.dart';
+import '../services/chronos_guard_service.dart';
 import '../services/web_block_server.dart';
 
 /// Notifies active UI listeners (e.g. GeneralSettingsView inside IndexedStack)
@@ -20,7 +30,43 @@ void notifyAntiCheatStateChanged() {
 class AntiCheatDialog extends StatefulWidget {
   final VoidCallback onStateChanged;
 
-  const AntiCheatDialog({super.key, required this.onStateChanged});
+  @visibleForTesting
+  final Future<AntiCheatStateDto> Function()? getAntiCheatStateOverride;
+  @visibleForTesting
+  final Future<OnboardingStateDto> Function()? getOnboardingStateOverride;
+  @visibleForTesting
+  final Future<ActionFeedback> Function({required String mode, int? nukeSeconds})?
+      enableAntiCheatOverride;
+  @visibleForTesting
+  final Future<ActionFeedback> Function({required String verificationToken})?
+      disableAntiCheatOverride;
+  @visibleForTesting
+  final Future<void> Function({required bool isAntiCheatActive})?
+      installExtensionsOverride;
+  @visibleForTesting
+  final Future<ActionFeedback> Function({required String mode, int? untilUtc})?
+      applyAdminContractOverride;
+  @visibleForTesting
+  final Future<ActionFeedback> Function({required String authorization})?
+      releaseAdminContractOverride;
+  @visibleForTesting
+  final bool? contractGuardAvailableOverride;
+  @visibleForTesting
+  final Future<String?> Function(bool blocked)? applyGuestModeBlockOverride;
+
+  const AntiCheatDialog({
+    super.key,
+    required this.onStateChanged,
+    this.getAntiCheatStateOverride,
+    this.getOnboardingStateOverride,
+    this.enableAntiCheatOverride,
+    this.disableAntiCheatOverride,
+    this.installExtensionsOverride,
+    this.applyAdminContractOverride,
+    this.releaseAdminContractOverride,
+    this.contractGuardAvailableOverride,
+    this.applyGuestModeBlockOverride,
+  });
 
   /// Opens the Anti-Burla dialog and resolves `true` once Anti-Burla is inactive (`OFF`).
   static Future<bool> showUnlockChallenge(
@@ -65,7 +111,9 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
     super.initState();
     _loadState();
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_state != null && _state!.mode == 'NUKE' && _state!.nukeRemainingSeconds > 0) {
+      if (_state != null &&
+          _state!.mode == 'NUKE' &&
+          _state!.nukeRemainingSeconds > 0) {
         setState(() {
           final newSecs = _state!.nukeRemainingSeconds - 1;
           _state = AntiCheatStateDto(
@@ -82,8 +130,14 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
   @override
   void dispose() {
     // Every time the challenge is closed, the next one uses another text from the pool.
-    if (_state?.isActive == true && _state?.mode == 'CHALLENGE') {
-      redrawChallengeText().catchError((_) => const ActionFeedback(success: false, message: ''));
+    if (_state?.isActive == true &&
+        _state?.mode == 'CHALLENGE' &&
+        widget.disableAntiCheatOverride == null) {
+      try {
+        redrawChallengeText().catchError(
+          (_) => const ActionFeedback(success: false, message: ''),
+        );
+      } catch (_) {}
     }
     _countdownTimer?.cancel();
     _challengeController.dispose();
@@ -94,7 +148,7 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
   Future<void> _loadState() async {
     setState(() => _loading = true);
     try {
-      final s = await getAntiCheatState();
+      final s = await (widget.getAntiCheatStateOverride ?? getAntiCheatState)();
       setState(() {
         _state = s;
         _loading = false;
@@ -108,7 +162,9 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
     if (text.isEmpty) return false;
     final lastChar = text[text.length - 1];
     const deadKeys = {'´', '`', '^', '~', '¨', '\u02DC', '\u02C6'};
-    final isCombining = lastChar.codeUnits.any((c) => c >= 0x0300 && c <= 0x036F);
+    final isCombining = lastChar.codeUnits.any(
+      (c) => c >= 0x0300 && c <= 0x036F,
+    );
     if (deadKeys.contains(lastChar) || isCombining) {
       final prefix = text.substring(0, text.length - 1);
       if (expected.startsWith(prefix)) {
@@ -179,64 +235,222 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
           ? ((_nukeDays * 86400) + (_nukeHours * 3600) + (_nukeMinutes * 60))
           : null;
 
-      if (_selectedMode == 'NUKE' && (totalNukeSeconds == null || totalNukeSeconds <= 0)) {
+      if (_selectedMode == 'NUKE' &&
+          (totalNukeSeconds == null || totalNukeSeconds <= 0)) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(tr.selecioneUmaDuracaoValidaMaiorQue),
-              backgroundColor: Colors.redAccent,
+              backgroundColor: context.tokens.danger,
             ),
           );
         }
         return;
       }
 
-      // Risk warning: while active, Chronos cannot be closed or uninstalled.
+      String appMode = 'SELF_CONTROL';
+      try {
+        final ob = await (widget.getOnboardingStateOverride ?? getOnboardingState)();
+        appMode = ob.appMode;
+      } catch (_) {}
+      if (!mounted) return;
+
+      final isParental = appMode.toUpperCase() == 'PARENTAL';
+      final guardAvailable = widget.contractGuardAvailableOverride ??
+          (Platform.isLinux &&
+              !ChronosProfile.isDev &&
+              File(ChronosGuardService.guardBinary).existsSync());
+      var applyContract = guardAvailable;
+
+      // Clear explanation + confirmation BEFORE asking for the admin password (pkexec).
       final confirmed = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(tr.ativarOAntiBurla),
-          content: Text(
-            tr.enquantoOAntiBurlaEstiverAtivo(_selectedMode == 'NUKE' ? tr.noModoNukeIssoSoAcaba : tr.paraDesativarSeraPrecisoCompletarO),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr.cancelar)),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(tr.entendiAtivar),
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text(tr.ativarOAntiBurla),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tr.enquantoOAntiBurlaEstiverAtivo(
+                        _selectedMode == 'NUKE'
+                            ? tr.noModoNukeIssoSoAcaba
+                            : tr.paraDesativarSeraPrecisoCompletarO,
+                      ),
+                    ),
+                    if (Platform.isLinux || widget.contractGuardAvailableOverride == true) ...[
+                      const SizedBox(height: 14),
+                      Material(
+                        color: context.tokens.mutedBg,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(context.tokens.radiusSm),
+                          side: BorderSide(
+                            color: context.tokens.warning.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.admin_panel_settings_outlined,
+                                  size: 18,
+                                  color: context.tokens.warning,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    tr.contratoAdminTitulo,
+                                    style: context.text.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.bold,
+                                      color: context.tokens.text,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              isParental
+                                  ? tr.contratoAdminDescricaoParental
+                                  : tr.contratoAdminDescricaoSelfControl,
+                              style: context.text.bodySmall?.copyWith(
+                                color: context.tokens.mutedText,
+                                height: 1.35,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            if (guardAvailable) ...[
+                              CheckboxListTile(
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                value: applyContract,
+                                onChanged: (v) => setDialogState(() => applyContract = v ?? false),
+                                title: Text(
+                                  tr.contratoAdminCheckbox,
+                                  style: context.text.bodySmall?.copyWith(
+                                    color: context.tokens.text,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (applyContract)
+                                Text(
+                                  tr.contratoAdminAvisoSenha,
+                                  style: context.text.labelSmall?.copyWith(
+                                    color: context.tokens.warning,
+                                  ),
+                                ),
+                            ] else
+                              Text(
+                                tr.contratoAdminGuardAusente,
+                                style: context.text.labelSmall?.copyWith(
+                                  color: context.tokens.mutedText,
+                                ),
+                              ),
+                          ],
+                        ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(tr.cancelar),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: context.tokens.danger,
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(tr.entendiAtivar),
+              ),
+            ],
+          ),
         ),
       );
       if (confirmed != true || !mounted) return;
 
-      await enableAntiCheat(mode: _selectedMode, nukeSeconds: totalNukeSeconds);
+      await (widget.enableAntiCheatOverride ?? enableAntiCheat)(
+        mode: _selectedMode,
+        nukeSeconds: totalNukeSeconds,
+      );
 
       // Protege extensões nos navegadores detectados
-      await BrowserExtensionInstaller.installAll(isAntiCheatActive: true);
+      if (widget.installExtensionsOverride != null) {
+        await widget.installExtensionsOverride!(isAntiCheatActive: true);
+      } else {
+        await BrowserExtensionInstaller.installAll(isAntiCheatActive: true);
+      }
+
+      // Bloqueio de modo convidado é ligado automaticamente com o Anti-Burla
+      if (widget.applyGuestModeBlockOverride != null) {
+        await widget.applyGuestModeBlockOverride!(true);
+      } else {
+        try {
+          await ChronosGuardService.applyGuestModeBlock(true);
+        } catch (_) {}
+      }
+
+      String? contractNote;
+      if (applyContract && guardAvailable) {
+        final contractMode = isParental ? 'PARENTAL' : 'SELF_CONTROL';
+        final untilUtc = (!isParental && _selectedMode == 'NUKE' && totalNukeSeconds != null)
+            ? (DateTime.now().millisecondsSinceEpoch ~/ 1000) + totalNukeSeconds
+            : null;
+        final contractRes = widget.applyAdminContractOverride != null
+            ? await widget.applyAdminContractOverride!(
+                mode: contractMode,
+                untilUtc: untilUtc,
+              )
+            : await ChronosGuardService.applyAdminContract(
+                mode: contractMode,
+                untilUtc: untilUtc,
+              );
+        contractNote = contractRes.success
+            ? tr.contratoAdminAplicado
+            : (contractRes.message == tr.autorizacaoCancelada
+                  ? tr.contratoAdminCancelado
+                  : 'Não foi possível aplicar o contrato de administrador: ${contractRes.message}');
+      }
 
       notifyAntiCheatStateChanged();
       widget.onStateChanged();
 
       if (mounted) {
         final messenger = ScaffoldMessenger.of(context);
-        final durationLabel = '${_nukeDays.toString().padLeft(2, '0')}d ${_nukeHours.toString().padLeft(2, '0')}h ${_nukeMinutes.toString().padLeft(2, '0')}m';
+        final durationLabel =
+            '${_nukeDays.toString().padLeft(2, '0')}d ${_nukeHours.toString().padLeft(2, '0')}h ${_nukeMinutes.toString().padLeft(2, '0')}m';
         // Back to the main app (do not show the unlock challenge right after activating).
         Navigator.of(context).pop();
+        final baseMsg = _selectedMode == 'NUKE'
+            ? tr.modoNukeAtivadoPorP0Configuracoes(durationLabel)
+            : tr.modoAntiCheatAtivadoComDesafio;
         messenger.showSnackBar(
           SnackBar(
-            content: Text(_selectedMode == 'NUKE'
-                ? tr.modoNukeAtivadoPorP0Configuracoes(durationLabel)
-                : tr.modoAntiCheatAtivadoComDesafio),
-            backgroundColor: Colors.green[800],
+            content: Text(contractNote == null ? baseMsg : '$baseMsg\n$contractNote'),
+            backgroundColor: context.tokens.success,
           ),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(tr.erroAoAtivarP0(e)), backgroundColor: Colors.red[800]),
+          SnackBar(
+            content: Text(tr.erroAoAtivarP0(e)),
+            backgroundColor: context.tokens.danger,
+          ),
         );
       }
     }
@@ -245,7 +459,23 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
   Future<void> _disableWithChallenge() async {
     try {
       final text = _challengeController.text;
-      await disableAntiCheat(verificationToken: text);
+      await (widget.disableAntiCheatOverride ?? disableAntiCheat)(
+        verificationToken: text,
+      );
+      if (Platform.isLinux && !ChronosProfile.isDev) {
+        String appMode = 'SELF_CONTROL';
+        try {
+          final ob = await (widget.getOnboardingStateOverride ?? getOnboardingState)();
+          appMode = ob.appMode;
+        } catch (_) {}
+        if (appMode.toUpperCase() != 'PARENTAL') {
+          if (widget.releaseAdminContractOverride != null) {
+            await widget.releaseAdminContractOverride!(authorization: 'anti-cheat');
+          } else if (File(ChronosGuardService.guardBinary).existsSync()) {
+            await ChronosGuardService.releaseAdminContract(authorization: 'anti-cheat');
+          }
+        }
+      }
       notifyAntiCheatStateChanged();
       widget.onStateChanged();
       await _loadState();
@@ -253,7 +483,7 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(tr.antiCheatDesativadoComSucessoModificacoes),
-            backgroundColor: Colors.blueAccent,
+            backgroundColor: context.tokens.info,
           ),
         );
         Navigator.of(context).pop(true);
@@ -281,8 +511,10 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
     final theme = Theme.of(context);
 
     return Dialog(
-      backgroundColor: const Color(0xFF1E222D),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      backgroundColor: context.tokens.cardBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(context.tokens.radiusLg),
+      ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 580, maxHeight: 680),
         child: Padding(
@@ -305,35 +537,55 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
         children: [
           Row(
             children: [
-              Icon(
+              ChronosIcon(
                 isActive
-                    ? (_state?.mode == 'NUKE' ? Icons.warning_amber_rounded : Icons.security_rounded)
-                    : Icons.shield_outlined,
-                color: isActive ? (_state?.mode == 'NUKE' ? Colors.deepOrange : Colors.amber) : Colors.cyanAccent,
+                    ? (_state?.mode == 'NUKE'
+                          ? ChronosGlyph.warning
+                          : ChronosGlyph.shieldCheck)
+                    : ChronosGlyph.shield,
+                color: isActive
+                    ? (_state?.mode == 'NUKE'
+                          ? context.tokens.danger
+                          : context.tokens.warning)
+                    : context.tokens.info,
                 size: 28,
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  isActive ? tr.protecaoAntiCheatAtiva : tr.configurarModoAntiCheat,
-                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.white),
+                  isActive
+                      ? tr.protecaoAntiCheatAtiva
+                      : tr.configurarModoAntiCheat,
+                  style: context.text.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: context.tokens.text,
+                  ),
                 ),
               ),
               IconButton(
-                icon: const Icon(Icons.close, color: Colors.white70),
+                icon: ChronosIcon(ChronosGlyph.close, color: context.tokens.mutedText),
                 onPressed: () => Navigator.of(context).pop(),
               ),
             ],
           ),
-          const Divider(color: Colors.white24, height: 24),
+          Divider(color: context.tokens.border, height: 24),
 
           if (!isActive) ...[
             Text(
               tr.oAntiCheatImpedeVoceDe,
-              style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
+              style: context.text.bodyMedium?.copyWith(
+                color: context.tokens.mutedText,
+                height: 1.4,
+              ),
             ),
             const SizedBox(height: 16),
-            Text(tr.escolhaOMetodoDeTravamento, style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+            Text(
+              tr.escolhaOMetodoDeTravamento,
+              style: context.text.bodyLarge?.copyWith(
+                color: context.tokens.text,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
             const SizedBox(height: 12),
 
             // Opção 1: StayFocusd Challenge
@@ -342,7 +594,7 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
               title: tr.desafioDeDigitacaoEstritoEstiloStayfocusd,
               desc: tr.qualquerTentativaDeDesativarOuAumentar,
               icon: Icons.keyboard_rounded,
-              color: Colors.amber,
+              color: context.tokens.warning,
             ),
             const SizedBox(height: 10),
 
@@ -352,43 +604,68 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
               title: tr.modoNukeBloqueioTotalPorTempo,
               desc: tr.trava100OChronosPorUm,
               icon: Icons.timer_rounded,
-              color: Colors.deepOrangeAccent,
+              color: context.tokens.danger,
             ),
 
             if (_selectedMode == 'NUKE') ...[
               const SizedBox(height: 16),
               Text(
                 tr.duracaoDoTravamentoNukeScrollPara,
-                style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold),
+                style: context.text.bodyMedium?.copyWith(
+                  color: context.tokens.mutedText,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
               const SizedBox(height: 10),
               Container(
-                padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 12,
+                  horizontal: 16,
+                ),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF161922),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.deepOrangeAccent.withValues(alpha: 0.5)),
+                  color: context.tokens.mutedBg,
+                  borderRadius: BorderRadius.circular(context.tokens.radiusMd),
+                  border: Border.all(
+                    color: context.tokens.danger.withValues(alpha: 0.5),
+                  ),
                 ),
                 child: Column(
                   children: [
-                    const Row(
+                    Row(
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
                       children: [
-                        Text('DIAS', style: TextStyle(color: Colors.deepOrangeAccent, fontSize: 11, fontWeight: FontWeight.bold)),
-                        Text('HORAS', style: TextStyle(color: Colors.deepOrangeAccent, fontSize: 11, fontWeight: FontWeight.bold)),
-                        Text('MINUTOS', style: TextStyle(color: Colors.deepOrangeAccent, fontSize: 11, fontWeight: FontWeight.bold)),
+                        Text(
+                          'DIAS',
+                          style: context.text.labelSmall?.copyWith(
+                            color: context.tokens.danger,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          'HORAS',
+                          style: context.text.labelSmall?.copyWith(
+                            color: context.tokens.danger,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          'MINUTOS',
+                          style: context.text.labelSmall?.copyWith(
+                            color: context.tokens.danger,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 8),
                     SizedBox(
                       height: 120,
                       child: CupertinoTheme(
-                        data: const CupertinoThemeData(
-                          brightness: Brightness.dark,
+                        data: CupertinoThemeData(
+                          brightness: Theme.of(context).brightness,
                           textTheme: CupertinoTextThemeData(
-                            pickerTextStyle: TextStyle(
-                              color: Colors.white,
-                              fontSize: 20,
+                            pickerTextStyle: context.text.titleLarge?.copyWith(
+                              color: context.tokens.text,
                               fontWeight: FontWeight.bold,
                               fontFamily: 'monospace',
                             ),
@@ -399,51 +676,74 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                           children: [
                             // Tambor de Dias (0 a 30 dias, default 1)
                             Expanded(
-                              child: CupertinoPicker(
-                                scrollController: FixedExtentScrollController(initialItem: _nukeDays),
-                                itemExtent: 36,
-                                onSelectedItemChanged: (d) => setState(() => _nukeDays = d),
-                                children: List.generate(31, (i) => Center(child: Text('${i.toString().padLeft(2, '0')} d'))),
+                              child: ChronosWheelPicker(
+                                width: double.infinity,
+                                itemCount: 31,
+                                initialIndex: _nukeDays,
+                                label: (i) =>
+                                    '${i.toString().padLeft(2, '0')} d',
+                                onChanged: (d) => setState(() => _nukeDays = d),
                               ),
                             ),
-                            const Text(':', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.deepOrangeAccent)),
+                            Text(
+                              ':',
+                              style: context.text.titleLarge?.copyWith(
+                                fontWeight: FontWeight.bold,
+                                color: context.tokens.danger,
+                              ),
+                            ),
                             // Tambor de Horas (0 a 23 horas, default 0)
                             Expanded(
-                              child: CupertinoPicker(
-                                scrollController: FixedExtentScrollController(initialItem: _nukeHours),
-                                itemExtent: 36,
-                                onSelectedItemChanged: (h) => setState(() => _nukeHours = h),
-                                children: List.generate(24, (i) => Center(child: Text('${i.toString().padLeft(2, '0')} h'))),
+                              child: ChronosWheelPicker(
+                                width: double.infinity,
+                                itemCount: 24,
+                                initialIndex: _nukeHours,
+                                label: (i) =>
+                                    '${i.toString().padLeft(2, '0')} h',
+                                onChanged: (h) =>
+                                    setState(() => _nukeHours = h),
                               ),
                             ),
-                            const Text(':', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.deepOrangeAccent)),
+                            Text(
+                              ':',
+                              style: context.text.titleLarge?.copyWith(
+                                fontWeight: FontWeight.bold,
+                                color: context.tokens.danger,
+                              ),
+                            ),
                             // Tambor de Minutos (0 a 59 min, default 0)
                             Expanded(
-                              child: CupertinoPicker(
-                                scrollController: FixedExtentScrollController(initialItem: _nukeMinutes),
-                                itemExtent: 36,
-                                onSelectedItemChanged: (m) => setState(() => _nukeMinutes = m),
-                                children: List.generate(60, (i) => Center(child: Text('${i.toString().padLeft(2, '0')} m'))),
+                              child: ChronosWheelPicker(
+                                width: double.infinity,
+                                itemCount: 60,
+                                initialIndex: _nukeMinutes,
+                                label: (i) =>
+                                    '${i.toString().padLeft(2, '0')} m',
+                                onChanged: (m) =>
+                                    setState(() => _nukeMinutes = m),
                               ),
                             ),
                           ],
                         ),
                       ),
                     ),
-                    const Divider(color: Colors.white12, height: 16),
+                    Divider(color: context.tokens.border, height: 16),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(Icons.timer, color: Colors.deepOrangeAccent, size: 18),
+                        Icon(
+                          Icons.timer,
+                          color: context.tokens.danger,
+                          size: 18,
+                        ),
                         const SizedBox(width: 8),
                         Text(
                           '${_nukeDays.toString().padLeft(2, '0')}d : ${_nukeHours.toString().padLeft(2, '0')}h : ${_nukeMinutes.toString().padLeft(2, '0')}m',
-                          style: const TextStyle(
+                          style: context.text.titleMedium?.copyWith(
                             fontFamily: 'monospace',
-                            fontSize: 18,
                             fontWeight: FontWeight.w900,
                             letterSpacing: 2,
-                            color: Colors.deepOrangeAccent,
+                            color: context.tokens.danger,
                           ),
                         ),
                       ],
@@ -456,15 +756,25 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
             const SizedBox(height: 24),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: _selectedMode == 'NUKE' ? Colors.deepOrange : Colors.amber[700],
-                foregroundColor: Colors.white,
+                backgroundColor: _selectedMode == 'NUKE'
+                    ? context.tokens.danger
+                    : context.tokens.warning,
+                foregroundColor: context.onColor(
+                  _selectedMode == 'NUKE'
+                      ? context.tokens.danger
+                      : context.tokens.warning,
+                ),
                 padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(context.tokens.radiusSm),
+                ),
               ),
               icon: const Icon(Icons.lock_clock),
               label: Text(
                 _selectedMode == 'NUKE'
-                    ? tr.ativarModoNukeP0('${_nukeDays.toString().padLeft(2, '0')}d ${_nukeHours.toString().padLeft(2, '0')}h ${_nukeMinutes.toString().padLeft(2, '0')}m')
+                    ? tr.ativarModoNukeP0(
+                        '${_nukeDays.toString().padLeft(2, '0')}d ${_nukeHours.toString().padLeft(2, '0')}h ${_nukeMinutes.toString().padLeft(2, '0')}m',
+                      )
                     : tr.ativarAntiCheatRestrito,
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
@@ -476,26 +786,30 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: Colors.deepOrange.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.deepOrange.withValues(alpha: 0.5)),
+                  color: context.tokens.danger.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(context.tokens.radiusMd),
+                  border: Border.all(
+                    color: context.tokens.danger.withValues(alpha: 0.5),
+                  ),
                 ),
                 child: Column(
                   children: [
-                    const Icon(Icons.lock, color: Colors.deepOrangeAccent, size: 48),
+                    Icon(Icons.lock, color: context.tokens.danger, size: 48),
                     const SizedBox(height: 8),
                     Text(
                       tr.modoNukeEmAndamento,
-                      style: TextStyle(color: Colors.deepOrangeAccent, fontWeight: FontWeight.bold, fontSize: 16),
+                      style: context.text.titleMedium?.copyWith(
+                        color: context.tokens.danger,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     Text(
                       _formatDuration(_state!.nukeRemainingSeconds),
-                      style: const TextStyle(
+                      style: context.text.displaySmall?.copyWith(
                         fontFamily: 'monospace',
-                        fontSize: 36,
                         fontWeight: FontWeight.bold,
-                        color: Colors.white,
+                        color: context.tokens.text,
                         letterSpacing: 2,
                       ),
                     ),
@@ -503,7 +817,9 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                     Text(
                       tr.nenhumaAlteracaoDeTempoDeTela,
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                      style: context.text.bodySmall?.copyWith(
+                        color: context.tokens.mutedText,
+                      ),
                     ),
                   ],
                 ),
@@ -513,38 +829,55 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: Colors.amber.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.amber.withValues(alpha: 0.4)),
+                  color: context.tokens.warning.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(context.tokens.radiusMd),
+                  border: Border.all(
+                    color: context.tokens.warning.withValues(alpha: 0.4),
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.shield, color: Colors.amber, size: 20),
+                        Icon(
+                          Icons.shield,
+                          color: context.tokens.warning,
+                          size: 20,
+                        ),
                         SizedBox(width: 8),
                         Text(
                           tr.desafioDeDigitacaoStayfocusd,
-                          style: TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
+                          style: TextStyle(
+                            color: context.tokens.warning,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 8),
                     Text(
                       tr.paraDestravarOAplicativoELiberar,
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                      style: context.text.bodySmall?.copyWith(
+                        color: context.tokens.mutedText,
+                      ),
                     ),
                     const SizedBox(height: 10),
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF141721),
-                        borderRadius: BorderRadius.circular(8),
+                        color: context.tokens.mutedBg,
+                        borderRadius: BorderRadius.circular(
+                          context.tokens.radiusSm,
+                        ),
                       ),
                       child: Text(
                         _state!.challengeText,
-                        style: const TextStyle(color: Colors.white, fontSize: 12, height: 1.4, fontStyle: FontStyle.italic),
+                        style: context.text.bodySmall?.copyWith(
+                          color: context.tokens.text,
+                          height: 1.4,
+                          fontStyle: FontStyle.italic,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -552,22 +885,33 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                     // Barra de Progresso
                     LinearProgressIndicator(
                       value: _state!.challengeText.isNotEmpty
-                          ? (_challengeProgress / _state!.challengeText.length).clamp(0.0, 1.0)
+                          ? (_challengeProgress / _state!.challengeText.length)
+                                .clamp(0.0, 1.0)
                           : 0.0,
-                      backgroundColor: Colors.white12,
-                      valueColor: const AlwaysStoppedAnimation<Color>(Colors.greenAccent),
+                      backgroundColor: context.tokens.border,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        context.tokens.success,
+                      ),
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      tr.progressoP0P1Caracteres(_challengeProgress, _state!.challengeText.length),
-                      style: const TextStyle(color: Colors.white54, fontSize: 11),
+                      tr.progressoP0P1Caracteres(
+                        _challengeProgress,
+                        _state!.challengeText.length,
+                      ),
+                      style: context.text.labelSmall?.copyWith(
+                        color: context.tokens.mutedText,
+                      ),
                     ),
 
                     if (_challengeError.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       Text(
                         _challengeError,
-                        style: const TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.w600),
+                        style: context.text.bodySmall?.copyWith(
+                          color: context.tokens.danger,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ],
 
@@ -582,38 +926,52 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                         PasteTextIntent: DoNothingAction(consumesKey: true),
                       },
                       child: TextField(
-                      key: ValueKey('challenge_$_challengeResets'),
-                      // No right-click menu (it offered "Paste").
-                      contextMenuBuilder: null,
-                      focusNode: _challengeFocus,
-                      controller: _challengeController,
-                      onChanged: _onChallengeTextChanged,
-                      maxLines: 3,
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
-                      decoration: InputDecoration(
-                        hintText: tr.comeceADigitarOTextoAqui,
-                        hintStyle: const TextStyle(color: Colors.white30),
-                        filled: true,
-                        fillColor: const Color(0xFF141721),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: const BorderSide(color: Colors.cyanAccent),
+                        key: ValueKey('challenge_$_challengeResets'),
+                        // No right-click menu (it offered "Paste").
+                        contextMenuBuilder: null,
+                        focusNode: _challengeFocus,
+                        controller: _challengeController,
+                        onChanged: _onChallengeTextChanged,
+                        maxLines: 3,
+                        style: context.text.bodyMedium?.copyWith(
+                          color: context.tokens.text,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: tr.comeceADigitarOTextoAqui,
+                          hintStyle: TextStyle(color: context.tokens.mutedText),
+                          filled: true,
+                          fillColor: context.tokens.mutedBg,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(
+                              context.tokens.radiusSm,
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(
+                              context.tokens.radiusSm,
+                            ),
+                            borderSide: BorderSide(color: context.tokens.info),
+                          ),
                         ),
                       ),
-                    ),
                     ),
                     const SizedBox(height: 12),
 
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: _challengeProgress == _state!.challengeText.length
-                            ? Colors.green[700]
-                            : Colors.white24,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        backgroundColor:
+                            _challengeProgress == _state!.challengeText.length
+                            ? context.tokens.success
+                            : context.tokens.border,
+                        foregroundColor: context.tokens.text,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            context.tokens.radiusSm,
+                          ),
+                        ),
                       ),
-                      onPressed: _challengeProgress == _state!.challengeText.length
+                      onPressed:
+                          _challengeProgress == _state!.challengeText.length
                           ? _disableWithChallenge
                           : null,
                       child: Text(tr.destravarAntiCheat),
@@ -623,39 +981,46 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
               ),
             ],
             if (ChronosProfile.isDev) const SizedBox(height: 16),
-            if (ChronosProfile.isDev) ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.purple.shade800,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              icon: const Icon(Icons.bug_report, size: 20),
-              label: Text(tr.debugDesativarAntiCheatImediatamente),
-              onPressed: () async {
-                await debugDisableAntiCheat();
-                notifyAntiCheatStateChanged();
-                widget.onStateChanged();
-                await _loadState();
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(tr.debugAntiCheatENukeDesativados),
-                      backgroundColor: Colors.purple,
+            if (ChronosProfile.isDev)
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: context.tokens.accent,
+                  foregroundColor: context.onColor(context.tokens.accent),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(
+                      context.tokens.radiusSm,
                     ),
-                  );
-                  Navigator.of(context).pop(true);
-                }
-              },
-            ),
+                  ),
+                ),
+                icon: const Icon(Icons.bug_report, size: 20),
+                label: Text(tr.debugDesativarAntiCheatImediatamente),
+                onPressed: () async {
+                  await debugDisableAntiCheat();
+                  notifyAntiCheatStateChanged();
+                  widget.onStateChanged();
+                  await _loadState();
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(tr.debugAntiCheatENukeDesativados),
+                        backgroundColor: context.tokens.accent,
+                      ),
+                    );
+                    Navigator.of(context).pop(true);
+                  }
+                },
+              ),
           ],
 
           const SizedBox(height: 16),
           OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.cyanAccent,
-              side: const BorderSide(color: Colors.cyanAccent),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              foregroundColor: context.tokens.info,
+              side: BorderSide(color: context.tokens.info),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(context.tokens.radiusSm),
+              ),
             ),
             icon: const Icon(Icons.extension_rounded),
             label: Text(tr.instalarAtualizarExtensaoEmTodosNavegadores),
@@ -667,7 +1032,9 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text(res.message),
-                    backgroundColor: res.success ? Colors.green[800] : Colors.red[800],
+                    backgroundColor: res.success
+                        ? context.tokens.success
+                        : context.tokens.danger,
                   ),
                 );
               }
@@ -689,12 +1056,14 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
 
     return InkWell(
       onTap: () => setState(() => _selectedMode = modeKey),
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(context.tokens.radiusSm),
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: isSelected ? color.withValues(alpha: 0.15) : const Color(0xFF262B3A),
-          borderRadius: BorderRadius.circular(10),
+          color: isSelected
+              ? color.withValues(alpha: 0.15)
+              : context.tokens.mutedBg,
+          borderRadius: BorderRadius.circular(context.tokens.radiusSm),
           border: Border.all(
             color: isSelected ? color : Colors.transparent,
             width: 1.5,
@@ -703,7 +1072,11 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, color: isSelected ? color : Colors.white60, size: 24),
+            Icon(
+              icon,
+              color: isSelected ? color : context.tokens.mutedText,
+              size: 24,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -711,23 +1084,29 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                 children: [
                   Text(
                     title,
-                    style: TextStyle(
-                      color: isSelected ? Colors.white : Colors.white70,
+                    style: context.text.bodyLarge?.copyWith(
+                      color: isSelected
+                          ? context.tokens.text
+                          : context.tokens.mutedText,
                       fontWeight: FontWeight.bold,
-                      fontSize: 14,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     desc,
-                    style: const TextStyle(color: Colors.white54, fontSize: 12, height: 1.3),
+                    style: context.text.bodySmall?.copyWith(
+                      color: context.tokens.mutedText,
+                      height: 1.3,
+                    ),
                   ),
                 ],
               ),
             ),
             Icon(
-              isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-              color: isSelected ? color : Colors.white30,
+              isSelected
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_unchecked,
+              color: isSelected ? color : context.tokens.mutedText,
             ),
           ],
         ),

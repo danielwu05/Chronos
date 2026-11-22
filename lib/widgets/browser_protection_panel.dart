@@ -2,6 +2,7 @@ import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/chronos_guard_service.dart';
 import 'package:flutter/material.dart';
+import '../theme/theme_context.dart';
 
 /// Displays the 3-stage offline browser protection pipeline:
 /// 1. Bundled/generated package -> 2. Chronos Guard policy -> 3. Active in browsers.
@@ -27,30 +28,29 @@ class BrowserSetupFlowStepper extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.black26,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.white12),
+        borderRadius: BorderRadius.circular(context.tokens.radiusSm),
+        border: Border.all(color: context.tokens.border, width: context.tokens.borderWidth),
       ),
       child: Wrap(
         spacing: 10,
         runSpacing: 6,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          _buildStepChip(
+          _buildStepChip(context,
             step: '1',
             label: tr.pacoteEmbutido,
             done: hasPackages,
             warning: false,
           ),
-          const Icon(Icons.arrow_forward, size: 14, color: Colors.white38),
-          _buildStepChip(
+          Icon(Icons.arrow_forward, size: 14, color: context.tokens.mutedText),
+          _buildStepChip(context,
             step: '2',
             label: guardOutdated ? tr.atualizarGuard : tr.politicaGuard,
             done: guardActive,
             warning: guardOutdated || (guardStatus?.isInstalled == false),
           ),
-          const Icon(Icons.arrow_forward, size: 14, color: Colors.white38),
-          _buildStepChip(
+          Icon(Icons.arrow_forward, size: 14, color: context.tokens.mutedText),
+          _buildStepChip(context,
             step: '3',
             label: tr.ativoNosNavegadores,
             done: allBrowsersReady,
@@ -61,15 +61,15 @@ class BrowserSetupFlowStepper extends StatelessWidget {
     );
   }
 
-  Widget _buildStepChip({
+  Widget _buildStepChip(BuildContext context, {
     required String step,
     required String label,
     required bool done,
     required bool warning,
   }) {
     final color = done
-        ? Colors.tealAccent
-        : (warning ? Colors.orangeAccent : Colors.white60);
+        ? context.tokens.success
+        : (warning ? context.tokens.warning : context.tokens.mutedText);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -79,12 +79,11 @@ class BrowserSetupFlowStepper extends StatelessWidget {
           color: color,
         ),
         const SizedBox(width: 5),
-        Text(
-          '$step. $label',
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: done ? FontWeight.bold : FontWeight.w500,
-            color: color,
+        Flexible(
+          child: Text(
+            '$step. $label',
+            overflow: TextOverflow.ellipsis,
+            style: context.text.labelSmall?.copyWith(fontWeight: done ? FontWeight.bold : FontWeight.w500, color: color),
           ),
         ),
       ],
@@ -114,7 +113,7 @@ class BrowserStatusChipsWrap extends StatelessWidget {
     if (browsers.isEmpty) {
       return Text(
         tr.nenhumNavegadorSuportadoDetectado,
-        style: TextStyle(color: Colors.white54, fontSize: 12),
+        style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText),
       );
     }
 
@@ -137,18 +136,18 @@ class BrowserStatusChipsWrap extends StatelessWidget {
                         ? Icons.help_outline
                         : Icons.warning_amber_rounded)),
             size: 16,
-            color: st.installed ? Colors.tealAccent : Colors.orangeAccent,
+            color: st.installed ? context.tokens.success : context.tokens.warning,
           ),
           label: Text(
             '${b.name} (${st.statusLabel})',
-            style: TextStyle(
-              fontSize: 12,
-              color: st.installed ? Colors.white : Colors.orangeAccent,
-            ),
+            style: context.text.bodySmall?.copyWith(color: context.tokens.text),
           ),
-          backgroundColor: st.installed
-              ? Colors.teal.shade900.withValues(alpha: 0.3)
-              : Colors.orange.shade900.withValues(alpha: 0.2),
+          backgroundColor: (st.installed ? context.tokens.success : context.tokens.warning)
+              .withValues(alpha: 0.15),
+          side: BorderSide(
+            color: st.installed ? context.tokens.success : context.tokens.warning,
+            width: context.tokens.borderWidth,
+          ),
           onPressed: st.installed
               ? null
               : () async {
@@ -207,11 +206,11 @@ class ManualBrowserFallbackTile extends StatelessWidget {
         initiallyExpanded: false,
         tilePadding: EdgeInsets.zero,
         childrenPadding: const EdgeInsets.only(top: 6, bottom: 4),
-        iconColor: Colors.white54,
-        collapsedIconColor: Colors.white54,
+        iconColor: context.tokens.mutedText,
+        collapsedIconColor: context.tokens.mutedText,
         title: Text(
           tr.instalacaoManualFallbackAvancado,
-          style: TextStyle(fontSize: 12, color: Colors.white70, fontWeight: FontWeight.w600),
+          style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText, fontWeight: FontWeight.w600),
         ),
         children: [
           Align(
@@ -221,9 +220,9 @@ class ManualBrowserFallbackTile extends StatelessWidget {
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(foregroundColor: Colors.white70),
+                  style: OutlinedButton.styleFrom(foregroundColor: context.tokens.mutedText),
                   icon: const Icon(Icons.download, size: 15),
-                  label: Text(tr.baixarChromeZip, style: TextStyle(fontSize: 12)),
+                  label: Text(tr.baixarChromeZip, style: context.text.bodySmall),
                   onPressed: () async {
                     final zip = await BrowserExtensionInstaller.exportExtensionZipToDownloads();
                     onFeedback(
@@ -233,9 +232,9 @@ class ManualBrowserFallbackTile extends StatelessWidget {
                   },
                 ),
                 OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(foregroundColor: Colors.white70),
+                  style: OutlinedButton.styleFrom(foregroundColor: context.tokens.mutedText),
                   icon: const Icon(Icons.download, size: 15),
-                  label: Text(tr.baixarFirefoxXpi, style: TextStyle(fontSize: 12)),
+                  label: Text(tr.baixarFirefoxXpi, style: context.text.bodySmall),
                   onPressed: () async {
                     final xpi =
                         await BrowserExtensionInstaller.exportFirefoxExtensionZipToDownloads();
@@ -248,28 +247,28 @@ class ManualBrowserFallbackTile extends StatelessWidget {
                 if (hasChrome && onShowChromeGuide != null)
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.tealAccent,
-                      side: const BorderSide(color: Colors.tealAccent),
+                      foregroundColor: context.tokens.success,
+                      side: BorderSide(color: context.tokens.success),
                     ),
-                    icon: const Icon(Icons.open_in_browser, size: 15),
-                    label: Text(tr.ativarNoChromeManual, style: TextStyle(fontSize: 12)),
+                    icon: Icon(Icons.open_in_browser, size: 15),
+                    label: Text(tr.ativarNoChromeManual, style: context.text.bodySmall),
                     onPressed: onShowChromeGuide,
                   ),
                 if (hasFirefox && onShowFirefoxGuide != null)
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.orangeAccent,
-                      side: const BorderSide(color: Colors.orangeAccent),
+                      foregroundColor: context.tokens.warning,
+                      side: BorderSide(color: context.tokens.warning),
                     ),
-                    icon: const Icon(Icons.open_in_browser, size: 15),
-                    label: Text(tr.ativarNoFirefoxManual, style: TextStyle(fontSize: 12)),
+                    icon: Icon(Icons.open_in_browser, size: 15),
+                    label: Text(tr.ativarNoFirefoxManual, style: context.text.bodySmall),
                     onPressed: onShowFirefoxGuide,
                   ),
                 if (onShowGuardTerminal != null)
                   OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(foregroundColor: Colors.white70),
+                    style: OutlinedButton.styleFrom(foregroundColor: context.tokens.mutedText),
                     icon: const Icon(Icons.terminal, size: 15),
-                    label: Text(tr.comandoTerminalGuard, style: TextStyle(fontSize: 12)),
+                    label: Text(tr.comandoTerminalGuard, style: context.text.bodySmall),
                     onPressed: onShowGuardTerminal,
                   ),
               ],
@@ -295,16 +294,14 @@ Future<void> showConfirmRelaunchBrowsersDialog(
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      backgroundColor: const Color(0xFF161922),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       title: Row(
         children: [
-          Icon(Icons.restart_alt, color: Colors.orangeAccent),
+          Icon(Icons.restart_alt, color: context.tokens.warning),
           SizedBox(width: 8),
           Expanded(
             child: Text(
               tr.reiniciarNavegadoresParaAtivar,
-              style: TextStyle(fontSize: 16, color: Colors.white),
+              style: context.text.titleMedium?.copyWith(color: context.tokens.text),
             ),
           ),
         ],
@@ -313,7 +310,7 @@ Future<void> showConfirmRelaunchBrowsersDialog(
         constraints: const BoxConstraints(maxWidth: 460),
         child: Text(
           tr.osSeguintesNavegadoresJaEstaoAbertos(names),
-          style: const TextStyle(fontSize: 13, color: Colors.white70, height: 1.45),
+          style: context.text.bodyMedium?.copyWith(color: context.tokens.mutedText, height: 1.45),
         ),
       ),
       actions: [
@@ -322,7 +319,7 @@ Future<void> showConfirmRelaunchBrowsersDialog(
           child: Text(tr.agoraNao),
         ),
         FilledButton.icon(
-          style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
+          style: FilledButton.styleFrom(backgroundColor: context.tokens.success),
           icon: const Icon(Icons.restart_alt, size: 16),
           label: Text(tr.fecharEReabrirAgora),
           onPressed: () => Navigator.pop(ctx, true),

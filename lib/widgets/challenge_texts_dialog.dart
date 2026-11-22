@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/theme_context.dart';
 
 import '../services/app_locale.dart';
 import '../src/rust/api/simple.dart';
@@ -76,12 +77,12 @@ class _ChallengeTextsDialogState extends State<ChallengeTextsDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(tr.textosDesafioExplicacao, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+            Text(tr.textosDesafioExplicacao, style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText)),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               dense: true,
-              title: Text(tr.recusarTextosFaceis, style: const TextStyle(fontSize: 14)),
-              subtitle: Text(tr.recusarTextosFaceisDescricao, style: const TextStyle(fontSize: 12)),
+              title: Text(tr.recusarTextosFaceis, style: context.text.bodyLarge),
+              subtitle: Text(tr.recusarTextosFaceisDescricao, style: context.text.bodySmall),
               value: _check,
               onChanged: _toggleCheck,
             ),
@@ -89,7 +90,7 @@ class _ChallengeTextsDialogState extends State<ChallengeTextsDialog> {
             if (_texts.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(tr.semTextosUsaOsPadrao, style: const TextStyle(fontSize: 13, color: Colors.white60)),
+                child: Text(tr.semTextosUsaOsPadrao, style: context.text.bodyMedium?.copyWith(color: context.tokens.mutedText)),
               )
             else
               ConstrainedBox(
@@ -106,11 +107,11 @@ class _ChallengeTextsDialogState extends State<ChallengeTextsDialog> {
                     return ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(bad ? Icons.warning_amber_rounded : Icons.check_circle_outline,
-                          color: bad ? Colors.orangeAccent : Colors.tealAccent),
-                      title: Text(t, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                          color: bad ? context.tokens.warning : context.tokens.success),
+                      title: Text(t, maxLines: 2, overflow: TextOverflow.ellipsis, style: context.text.bodyMedium),
                       subtitle: Text(
                         [tr.p0Caracteres(t.length), if (issues.isNotEmpty) issues.first].join(' • '),
-                        style: TextStyle(fontSize: 11, color: bad ? Colors.orangeAccent : Colors.white54),
+                        style: context.text.labelSmall?.copyWith(color: bad ? context.tokens.warning : context.tokens.mutedText),
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -131,14 +132,14 @@ class _ChallengeTextsDialogState extends State<ChallengeTextsDialog> {
               ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
-              icon: const Icon(Icons.add, size: 16),
+              icon: Icon(Icons.add, size: 16),
               label: Text(tr.adicionarTexto),
               onPressed: () => _edit(),
             ),
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text(_error!, style: const TextStyle(fontSize: 12, color: Colors.redAccent)),
+                child: Text(_error!, style: context.text.bodySmall?.copyWith(color: context.tokens.danger)),
               ),
           ],
         ),
@@ -210,12 +211,12 @@ class _ChallengeTextEditorState extends State<_ChallengeTextEditor> {
             const SizedBox(height: 6),
             Text(
               tr.p0Caracteres(t.length),
-              style: TextStyle(fontSize: 12, color: short ? Colors.orangeAccent : Colors.white60),
+              style: context.text.bodySmall?.copyWith(color: short ? context.tokens.warning : context.tokens.mutedText),
             ),
             for (final issue in (widget.check ? _issues : const <String>[]))
-              Text('• $issue', style: const TextStyle(fontSize: 12, color: Colors.orangeAccent)),
+              Text('• $issue', style: context.text.bodySmall?.copyWith(color: context.tokens.warning)),
             if (t.isNotEmpty && blocking.isEmpty && !short)
-              Text(tr.textoAprovado, style: const TextStyle(fontSize: 12, color: Colors.tealAccent)),
+              Text(tr.textoAprovado, style: context.text.bodySmall?.copyWith(color: context.tokens.success)),
           ],
         ),
       ),

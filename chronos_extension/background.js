@@ -6,6 +6,7 @@ const core = globalThis.ChronosFocusCore;
 
 const DEFAULT_FOCUS_FILTERS = {
   ytBlockShorts: true,
+  ytBlockPlayables: true,
   ytEducationalMode: false,
   ytBlockSidebar: false,
   ytBlockComments: false,

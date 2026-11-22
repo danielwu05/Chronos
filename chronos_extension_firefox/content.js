@@ -41,8 +41,11 @@
     }
   }
 
+  // The on-page pill was replaced by the desktop pill drawn by the Chronos daemon
+  // (rust/src/desktop_pill.rs), which also shows the current tab's site.
+  const PAGE_HUD_ENABLED = false;
   const hudPanel =
-    hudFactory && isEligiblePage()
+    PAGE_HUD_ENABLED && hudFactory && isEligiblePage()
       ? hudFactory.create({
           source: "extension",
           getHost: () => (window.location.hostname || "").toLowerCase(),

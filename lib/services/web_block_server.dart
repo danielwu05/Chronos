@@ -233,6 +233,7 @@ class WebBlockServer {
     blockComments: false,
     blockNotifications: false,
     ytBlockShorts: true,
+    ytBlockPlayables: true,
     ytEducationalMode: false,
     ytBlockSidebar: false,
     ytBlockComments: false,
@@ -335,6 +336,7 @@ class WebBlockServer {
     'blockComments': false,
     'blockNotifications': f.globalBlockNotifications,
     'ytBlockShorts': f.ytBlockShorts,
+    'ytBlockPlayables': f.ytBlockPlayables,
     'ytEducationalMode': f.ytEducationalMode,
     'ytBlockSidebar': f.ytBlockSidebar,
     'ytBlockComments': f.ytBlockComments,
@@ -617,6 +619,7 @@ class WebBlockServer {
             blockNotifications: nextNotifications,
 
             ytBlockShorts: decoded['ytBlockShorts'] is bool ? decoded['ytBlockShorts'] : current.ytBlockShorts,
+            ytBlockPlayables: decoded['ytBlockPlayables'] is bool ? decoded['ytBlockPlayables'] : current.ytBlockPlayables,
             ytEducationalMode: decoded['ytEducationalMode'] is bool ? decoded['ytEducationalMode'] : current.ytEducationalMode,
             ytBlockSidebar: decoded['ytBlockSidebar'] is bool ? decoded['ytBlockSidebar'] : current.ytBlockSidebar,
             ytBlockComments: decoded['ytBlockComments'] is bool ? decoded['ytBlockComments'] : current.ytBlockComments,

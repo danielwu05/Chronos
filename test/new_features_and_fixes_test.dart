@@ -238,6 +238,7 @@ void main() {
         blockComments: true,
         blockNotifications: true,
         ytBlockShorts: true,
+        ytBlockPlayables: true,
         ytEducationalMode: true,
         ytBlockSidebar: true,
         ytBlockComments: true,
@@ -271,6 +272,7 @@ void main() {
       expect(filters.blockComments, isTrue);
       expect(filters.blockNotifications, isTrue);
       expect(filters.ytBlockShorts, isTrue);
+      expect(filters.ytBlockPlayables, isTrue);
       expect(filters.ytEducationalMode, isTrue);
       expect(filters.ytBlockSidebar, isTrue);
       expect(filters.ytBlockComments, isTrue);
@@ -300,6 +302,7 @@ void main() {
         blockComments: false,
         blockNotifications: false,
         ytBlockShorts: false,
+        ytBlockPlayables: false,
         ytEducationalMode: false,
         ytBlockSidebar: false,
         ytBlockComments: false,
@@ -469,10 +472,11 @@ void main() {
       expect(analyticsView.contains('Expanded(\n                              child: Text(\n                                tr.top5AppsSitesMaisConsumidos'), isTrue);
     });
 
-    test('Item 1: Botão de adicionar apps/sites no grupo usa ícone library_add_outlined em vez de group_add_outlined', () {
+    test('Item 1: Botão único de editar grupo usa ícone edit_outlined em vez de ações parciais', () {
       final rulesView = File('lib/widgets/rules_view.dart').readAsStringSync();
-      expect(rulesView.contains('Icons.library_add_outlined'), isTrue);
+      expect(rulesView.contains('Icons.edit_outlined'), isTrue);
       expect(rulesView.contains('Icons.group_add_outlined'), isFalse);
+      expect(rulesView.contains('Icons.library_add_outlined'), isFalse);
     });
 
     testWidgets('Items 2 & 3: AddBlockDialog appsOnly preserva apps/sites/keywords/mode e bloqueia duplicados já no grupo', (tester) async {

@@ -44,7 +44,7 @@ dependencies:
   window_manager: ^0.6.0
   qr_flutter: ^4.1.0
   tray_manager: ^0.8.3
-
+  phosphoricons_flutter: ^1.1.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -72,6 +72,108 @@ flutter:
 
   assets:
     - assets/tray_icon.png
+
+  # Typefaces of the UI styles (lib/theme/chronos_styles.dart). Latin subsets from
+  # Fontsource (SIL Open Font License); CJK text falls back to the system fonts.
+  fonts:
+    - family: AtkinsonHyperlegible
+      fonts:
+        - asset: assets/fonts/AtkinsonHyperlegible/AtkinsonHyperlegible-400.ttf
+          weight: 400
+        - asset: assets/fonts/AtkinsonHyperlegible/AtkinsonHyperlegible-700.ttf
+          weight: 700
+    - family: Caveat
+      fonts:
+        - asset: assets/fonts/Caveat/Caveat-600.ttf
+          weight: 600
+        - asset: assets/fonts/Caveat/Caveat-700.ttf
+          weight: 700
+    - family: Fredoka
+      fonts:
+        - asset: assets/fonts/Fredoka/Fredoka-400.ttf
+          weight: 400
+        - asset: assets/fonts/Fredoka/Fredoka-500.ttf
+          weight: 500
+        - asset: assets/fonts/Fredoka/Fredoka-600.ttf
+          weight: 600
+        - asset: assets/fonts/Fredoka/Fredoka-700.ttf
+          weight: 700
+    - family: Geist
+      fonts:
+        - asset: assets/fonts/Geist/Geist-400.ttf
+          weight: 400
+        - asset: assets/fonts/Geist/Geist-500.ttf
+          weight: 500
+        - asset: assets/fonts/Geist/Geist-600.ttf
+          weight: 600
+        - asset: assets/fonts/Geist/Geist-700.ttf
+          weight: 700
+    - family: GeistMono
+      fonts:
+        - asset: assets/fonts/GeistMono/GeistMono-400.ttf
+          weight: 400
+        - asset: assets/fonts/GeistMono/GeistMono-600.ttf
+          weight: 600
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter/Inter-400.ttf
+          weight: 400
+        - asset: assets/fonts/Inter/Inter-500.ttf
+          weight: 500
+        - asset: assets/fonts/Inter/Inter-600.ttf
+          weight: 600
+        - asset: assets/fonts/Inter/Inter-700.ttf
+          weight: 700
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono/JetBrainsMono-400.ttf
+          weight: 400
+        - asset: assets/fonts/JetBrainsMono/JetBrainsMono-600.ttf
+          weight: 600
+        - asset: assets/fonts/JetBrainsMono/JetBrainsMono-700.ttf
+          weight: 700
+    - family: Manrope
+      fonts:
+        - asset: assets/fonts/Manrope/Manrope-400.ttf
+          weight: 400
+        - asset: assets/fonts/Manrope/Manrope-500.ttf
+          weight: 500
+        - asset: assets/fonts/Manrope/Manrope-600.ttf
+          weight: 600
+        - asset: assets/fonts/Manrope/Manrope-700.ttf
+          weight: 700
+        - asset: assets/fonts/Manrope/Manrope-800.ttf
+          weight: 800
+    - family: Nunito
+      fonts:
+        - asset: assets/fonts/Nunito/Nunito-400.ttf
+          weight: 400
+        - asset: assets/fonts/Nunito/Nunito-600.ttf
+          weight: 600
+        - asset: assets/fonts/Nunito/Nunito-700.ttf
+          weight: 700
+        - asset: assets/fonts/Nunito/Nunito-800.ttf
+          weight: 800
+    - family: Sora
+      fonts:
+        - asset: assets/fonts/Sora/Sora-400.ttf
+          weight: 400
+        - asset: assets/fonts/Sora/Sora-500.ttf
+          weight: 500
+        - asset: assets/fonts/Sora/Sora-600.ttf
+          weight: 600
+        - asset: assets/fonts/Sora/Sora-700.ttf
+          weight: 700
+    - family: SpaceGrotesk
+      fonts:
+        - asset: assets/fonts/SpaceGrotesk/SpaceGrotesk-400.ttf
+          weight: 400
+        - asset: assets/fonts/SpaceGrotesk/SpaceGrotesk-500.ttf
+          weight: 500
+        - asset: assets/fonts/SpaceGrotesk/SpaceGrotesk-600.ttf
+          weight: 600
+        - asset: assets/fonts/SpaceGrotesk/SpaceGrotesk-700.ttf
+          weight: 700
 
   # To add assets to your application, add an assets section, like this:
   # assets:

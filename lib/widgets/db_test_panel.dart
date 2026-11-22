@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/theme_context.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 
 class DbTestPanel extends StatefulWidget {
@@ -47,7 +48,7 @@ class _DbTestPanelState extends State<DbTestPanel> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(fb.message),
-        backgroundColor: fb.success ? Colors.teal.shade700 : Colors.red.shade800,
+        backgroundColor: fb.success ? context.tokens.success : context.tokens.danger,
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -57,10 +58,10 @@ class _DbTestPanelState extends State<DbTestPanel> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Row(
+        title: Row(
           children: [
-            Icon(Icons.warning_amber_rounded, color: Colors.redAccent),
-            SizedBox(width: 8),
+            Icon(Icons.warning_amber_rounded, color: context.tokens.danger),
+            const SizedBox(width: 8),
             Text('Reiniciar Banco de Dados?'),
           ],
         ),
@@ -76,7 +77,7 @@ class _DbTestPanelState extends State<DbTestPanel> {
             child: const Text('Cancelar'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade800),
+            style: FilledButton.styleFrom(backgroundColor: context.tokens.danger),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Sim, Resetar Tudo'),
           ),
@@ -121,10 +122,10 @@ class _DbTestPanelState extends State<DbTestPanel> {
       elevation: 2,
       margin: const EdgeInsets.symmetric(vertical: 8),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: Colors.amber.shade700.withValues(alpha: 0.4), width: 1),
+        borderRadius: BorderRadius.circular(context.tokens.radiusLg),
+        side: BorderSide(color: context.tokens.warning.withValues(alpha: 0.4), width: 1),
       ),
-      color: Colors.amber.shade900.withValues(alpha: 0.12),
+      color: context.tokens.warning.withValues(alpha: 0.12),
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
@@ -132,7 +133,7 @@ class _DbTestPanelState extends State<DbTestPanel> {
           children: [
             Row(
               children: [
-                Icon(Icons.build_circle_outlined, color: Colors.amber.shade300, size: 28),
+                Icon(Icons.build_circle_outlined, color: context.tokens.warning, size: 28),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -142,12 +143,12 @@ class _DbTestPanelState extends State<DbTestPanel> {
                         'Painel de Testes & Manutenção do SQLite',
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.bold,
-                          color: Colors.amber.shade200,
+                          color: context.tokens.warning,
                         ),
                       ),
                       Text(
                         'Ferramentas de depuração de tempo de tela, catraca e persistência WAL',
-                        style: theme.textTheme.bodySmall?.copyWith(color: Colors.white70),
+                        style: theme.textTheme.bodySmall?.copyWith(color: context.tokens.mutedText),
                       ),
                     ],
                   ),
@@ -160,7 +161,7 @@ class _DbTestPanelState extends State<DbTestPanel> {
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.refresh),
+                      : Icon(Icons.refresh),
                   onPressed: _refreshStats,
                 ),
               ],
@@ -170,9 +171,9 @@ class _DbTestPanelState extends State<DbTestPanel> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.black38,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.white12),
+                  color: context.tokens.mutedBg,
+                  borderRadius: BorderRadius.circular(context.tokens.radiusSm),
+                  border: Border.all(color: context.tokens.border),
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -207,45 +208,45 @@ class _DbTestPanelState extends State<DbTestPanel> {
               children: [
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: Colors.red.shade900,
-                    foregroundColor: Colors.white,
+                    backgroundColor: context.tokens.danger,
+                    foregroundColor: context.onColor(context.tokens.danger),
                   ),
-                  icon: const Icon(Icons.restore, size: 18),
+                  icon: Icon(Icons.restore, size: 18),
                   label: const Text('Reiniciar Banco Completo'),
                   onPressed: _handleResetFull,
                 ),
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.blueGrey.shade800,
-                    foregroundColor: Colors.white,
+                    backgroundColor: context.tokens.mutedBg,
+                    foregroundColor: context.onColor(context.tokens.mutedBg),
                   ),
-                  icon: const Icon(Icons.history_toggle_off, size: 18),
+                  icon: Icon(Icons.history_toggle_off, size: 18),
                   label: const Text('Zerar Consumo Diário'),
                   onPressed: _handleResetDaily,
                 ),
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.amber.shade900,
-                    foregroundColor: Colors.white,
+                    backgroundColor: context.tokens.warning,
+                    foregroundColor: context.onColor(context.tokens.warning),
                   ),
-                  icon: const Icon(Icons.lock_open, size: 18),
+                  icon: Icon(Icons.lock_open, size: 18),
                   label: Text('Destravar Catraca (${widget.activeEntityId})'),
                   onPressed: _handleUnlockRatchet,
                 ),
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.purple.shade200,
-                    side: BorderSide(color: Colors.purple.shade400),
+                    foregroundColor: context.tokens.accent,
+                    side: BorderSide(color: context.tokens.accent),
                   ),
-                  icon: const Icon(Icons.token, size: 18),
+                  icon: Icon(Icons.token, size: 18),
                   label: const Text('Recarregar Tokens (+2)'),
                   onPressed: _handleRefillTokens,
                 ),
                 if (widget.onResetOnboarding != null)
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.tealAccent,
-                      side: const BorderSide(color: Colors.tealAccent),
+                      foregroundColor: context.tokens.success,
+                      side: BorderSide(color: context.tokens.success),
                     ),
                     icon: const Icon(Icons.restart_alt, size: 18),
                     label: const Text('Refazer Cadastro / Trocar Modo'),
@@ -279,19 +280,15 @@ class _StatBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        Icon(icon, size: 18, color: Colors.amber.shade300),
+        Icon(icon, size: 18, color: context.tokens.warning),
         const SizedBox(height: 4),
         Text(
           value,
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 16,
-            fontFamily: 'monospace',
-          ),
+          style: context.text.titleMedium?.copyWith(fontWeight: FontWeight.bold, fontFamily: 'monospace'),
         ),
         Text(
           label,
-          style: const TextStyle(fontSize: 11, color: Colors.white60),
+          style: context.text.labelSmall?.copyWith(color: context.tokens.mutedText),
         ),
       ],
     );

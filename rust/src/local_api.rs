@@ -39,10 +39,11 @@ pub fn subscribe_watchdog_notify() -> Arc<Notify> {
     watchdog_notify().clone()
 }
 
-/// Dispara invalidação de caches de launcher e acorda imediatamente SSE + watchdog.
+/// Dispara invalidação de caches de launcher e acorda imediatamente SSE + watchdog + pílula.
 pub fn notify_state_changed() -> i64 {
     FILTER_REVISION.fetch_add(1, Ordering::Relaxed);
     launchers::invalidate_launcher_caches();
+    crate::desktop_pill::mark_dirty();
     let rev = db::get_state_revision();
     let _ = state_event_sender().send(rev);
     watchdog_notify().notify_waiters();
@@ -278,6 +279,7 @@ fn update_string_list_field(
 
 pub(crate) fn merge_focus_filters(mut current: db::FocusFilters, obj: &serde_json::Map<String, serde_json::Value>) -> db::FocusFilters {
     update_bool_field(&mut current.yt_block_shorts, obj, &["ytBlockShorts", "yt_block_shorts"]);
+    update_bool_field(&mut current.yt_block_playables, obj, &["ytBlockPlayables", "yt_block_playables"]);
     update_bool_field(&mut current.yt_educational_mode, obj, &["ytEducationalMode", "yt_educational_mode"]);
     update_bool_field(&mut current.yt_block_sidebar, obj, &["ytBlockSidebar", "yt_block_sidebar"]);
     update_bool_field(&mut current.yt_block_comments, obj, &["ytBlockComments", "yt_block_comments"]);
@@ -640,7 +642,7 @@ pub(crate) async fn handle_launchers_resolve_payload(req_body: &[u8]) -> Result<
     }))
 }
 
-fn resolve_lang_prefs(requested_lang: Option<&str>) -> (String, &'static str, &'static str) {
+pub(crate) fn resolve_lang_prefs(requested_lang: Option<&str>) -> (String, &'static str, &'static str) {
     let raw: String = requested_lang
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -653,7 +655,7 @@ fn resolve_lang_prefs(requested_lang: Option<&str>) -> (String, &'static str, &'
     }
 }
 
-fn parse_group_pattern_details(pattern: &str) -> (Vec<String>, Vec<serde_json::Value>, Vec<String>) {
+pub(crate) fn parse_group_pattern_details(pattern: &str) -> (Vec<String>, Vec<serde_json::Value>, Vec<String>) {
     let trimmed = pattern.trim();
     if trimmed.is_empty() {
         return (Vec::new(), Vec::new(), Vec::new());
@@ -796,6 +798,8 @@ pub(crate) fn build_focus_filters_envelope(filters: &db::FocusFilters) -> serde_
         "antiCheatMode": anti_cheat.mode,
         "primaryLanguage": primary_lang,
         "steamLanguage": steam_lang,
+        "themeMode": db::get_theme_mode(),
+        "uiStyle": db::get_ui_style(),
         "tagDisplayMap": tag_display_map,
         "focusFilters": proxy::focus_filters_json_value(filters),
     })
@@ -907,11 +911,15 @@ fn filters_revision(f: &db::FocusFilters) -> String {
     let anti_cheat = engine::get_anti_cheat_state();
     let ac_flag: u8 = if anti_cheat.is_active { 1 } else { 0 };
     let lang = db::get_primary_language();
+    let theme_mode = db::get_theme_mode();
+    let ui_style = db::get_ui_style();
     let json = proxy::focus_filters_json_value(f).to_string();
     let mut hash: u32 = 2166136261;
     for b in json
         .bytes()
         .chain(lang.bytes())
+        .chain(theme_mode.bytes())
+        .chain(ui_style.bytes())
         .chain(anti_cheat.mode.bytes())
         .chain(std::iter::once(ac_flag))
     {
@@ -1363,7 +1371,7 @@ fn read_zip_entry(zip: &[u8], wanted: &str) -> Option<Vec<u8>> {
         }
         i = data_start + comp_size;
     }
-    None
+    read_zip_entry_central(zip, wanted)
 }
 
 /// Zip reader through the central directory (handles data descriptors).
@@ -1736,6 +1744,44 @@ async fn handle_api_connection(mut stream: TcpStream) -> Result<(), String> {
             let _ = stream.shutdown().await;
             return Ok(());
         }
+        "/api/pill/toggle" => {
+            // Global shortcut (Alt+Shift+C) → `chronos_proxy --toggle-pill`.
+            let body = match crate::desktop_pill::toggle_visibility() {
+                Ok(shown) => {
+                    notify_state_changed();
+                    serde_json::json!({ "success": true, "shown": shown })
+                }
+                Err(e) => serde_json::json!({ "success": false, "message": e }),
+            }
+            .to_string();
+            proxy::send_simple_response(&mut stream, "200 OK", "application/json; charset=utf-8", &CORS_HEADERS, body.as_bytes())
+                .await?;
+        }
+        "/api/pill/settings" => {
+            let is_post = req.method_or_status.eq_ignore_ascii_case("POST");
+            match handle_pill_settings_payload(is_post, &req_body) {
+                Ok(payload) => {
+                    proxy::send_simple_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        &CORS_HEADERS,
+                        payload.to_string().as_bytes(),
+                    )
+                    .await?;
+                }
+                Err(()) => {
+                    proxy::send_simple_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        &CORS_HEADERS,
+                        br#"{"success":false,"error":"Invalid JSON"}"#,
+                    )
+                    .await?;
+                }
+            }
+        }
         "/api/nudge" => {
             let rev = notify_state_changed();
             let body = serde_json::json!({
@@ -1995,6 +2041,32 @@ async fn handle_api_connection(mut stream: TcpStream) -> Result<(), String> {
     }
     let _ = stream.shutdown().await;
     Ok(())
+}
+
+fn handle_pill_settings_payload(is_post: bool, body: &[u8]) -> Result<serde_json::Value, ()> {
+    if is_post {
+        let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice::<serde_json::Value>(body) else {
+            return Err(());
+        };
+        if let Some(val) = obj
+            .get("autoHideFullscreen")
+            .or_else(|| obj.get("auto_hide_fullscreen"))
+            .and_then(|v| v.as_bool())
+        {
+            if let Err(e) = crate::desktop_pill::set_auto_hide_fullscreen(val) {
+                return Ok(serde_json::json!({
+                    "success": false,
+                    "message": e,
+                    "autoHideFullscreen": crate::desktop_pill::auto_hide_fullscreen(),
+                }));
+            }
+            notify_state_changed();
+        }
+    }
+    Ok(serde_json::json!({
+        "success": true,
+        "autoHideFullscreen": crate::desktop_pill::auto_hide_fullscreen(),
+    }))
 }
 
 #[cfg(test)]
@@ -2362,6 +2434,32 @@ mod tests {
             assert_eq!(card_res["blocked"], true);
             assert!(card_res["reason"].as_str().unwrap().contains("(Página)"));
         });
+
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn pill_settings_endpoint_reads_and_persists_auto_hide_fullscreen() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_local_api_pill_settings_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).unwrap();
+
+        let initial = handle_pill_settings_payload(false, b"").unwrap();
+        assert_eq!(initial["success"], true);
+        assert_eq!(initial["autoHideFullscreen"], true);
+
+        let off = handle_pill_settings_payload(true, br#"{"autoHideFullscreen":false}"#).unwrap();
+        assert_eq!(off["success"], true);
+        assert_eq!(off["autoHideFullscreen"], false);
+        assert!(!crate::desktop_pill::auto_hide_fullscreen());
+
+        let on = handle_pill_settings_payload(true, br#"{"auto_hide_fullscreen":true}"#).unwrap();
+        assert_eq!(on["success"], true);
+        assert_eq!(on["autoHideFullscreen"], true);
+        assert!(crate::desktop_pill::auto_hide_fullscreen());
+
+        assert!(handle_pill_settings_payload(true, b"not-json").is_err());
 
         let _ = std::fs::remove_file(db_file);
     }

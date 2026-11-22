@@ -542,6 +542,12 @@ pub async fn run_proxy_server(config: ProxyConfig) -> Result<(), String> {
 /// Ensures the background Chronos filtering proxy daemon is bound and running.
 /// Safe to call multiple times from `setup_database` or initialization hooks.
 pub fn ensure_proxy_running() {
+    // With the background daemon installed as a service, the app must never bind the
+    // proxy port itself: while the daemon restarts it could grab 4546 first and keep the
+    // daemon (and the extension update server on 4545) from starting at all.
+    if daemon_service_installed() {
+        return;
+    }
     if PROXY_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -567,6 +573,17 @@ pub fn ensure_proxy_running() {
             });
         })
         .ok();
+}
+
+/// Whether the `chronos_proxy` systemd user service of this profile is installed.
+fn daemon_service_installed() -> bool {
+    let unit = if crate::profile::is_dev() { "chronos-proxy-dev.service" } else { "chronos-proxy.service" };
+    let config = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().map(|h| std::path::PathBuf::from(h).join(".config")));
+    config.is_some_and(|c| c.join("systemd/user").join(unit).is_file())
 }
 
 pub fn is_proxy_running() -> bool {
@@ -792,6 +809,9 @@ pub fn check_focus_redirect(host: &str, path_and_query: &str, f: &db::FocusFilte
         if f.yt_block_shorts && (path == "/shorts" || path.starts_with("/shorts/")) {
             return Some(format!("https://{host}/"));
         }
+        if f.yt_block_playables && (path == "/playables" || path.starts_with("/playables/")) {
+            return Some(format!("https://{host}/"));
+        }
         if f.yt_educational_mode && (path == "/feed/trending" || path == "/feed/explore") {
             return Some(format!("https://{host}/"));
         }
@@ -816,6 +836,7 @@ pub(crate) fn focus_filters_json_value(f: &db::FocusFilters) -> serde_json::Valu
         "blockComments": false,
         "blockNotifications": f.global_block_notifications,
         "ytBlockShorts": f.yt_block_shorts,
+        "ytBlockPlayables": f.yt_block_playables,
         "ytEducationalMode": f.yt_educational_mode,
         "ytBlockSidebar": f.yt_block_sidebar,
         "ytBlockComments": f.yt_block_comments,
@@ -866,6 +887,11 @@ pub fn build_initial_css(host: &str, f: &db::FocusFilters) -> String {
         if f.yt_block_shorts {
             css.push_str(
                 "ytd-rich-section-renderer:has(a[href*=\"/shorts/\"]), ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer, grid-shelf-view-model:has(a[href*=\"/shorts/\"]), ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-guide-entry-renderer:has(a[href^=\"/shorts\"]), ytd-mini-guide-entry-renderer:has(a[href^=\"/shorts\"]), ytd-video-renderer:has(a[href*=\"/shorts/\"]), ytd-grid-video-renderer:has(a[href*=\"/shorts/\"]), yt-tab-shape[tab-title=\"Shorts\"], a[href^=\"/shorts\"] { display: none !important; }\n",
+            );
+        }
+        if f.yt_block_playables {
+            css.push_str(
+                "ytd-rich-section-renderer:has(a[href*=\"/playables\"]), ytd-rich-shelf-renderer:has(a[href*=\"/playables\"]), grid-shelf-view-model:has(a[href*=\"/playables\"]), ytd-shelf-renderer:has(a[href*=\"/playables\"]), ytd-mini-game-card-view-model, yt-mini-game-card-view-model, ytd-rich-item-renderer:has(a[href*=\"/playables\"]), ytd-video-renderer:has(a[href*=\"/playables\"]), ytd-guide-entry-renderer:has(a[href^=\"/playables\"]), ytd-mini-guide-entry-renderer:has(a[href^=\"/playables\"]), a[href^=\"/playables\"] { display: none !important; }\n",
             );
         }
         if f.yt_educational_mode {
@@ -1084,7 +1110,8 @@ pub fn inject_html(html: &str, host: &str, filters: &db::FocusFilters, nonce: &s
     {safe_i18n_js}
     {safe_panel_js}
     var core = window.ChronosFocusCore;
-    var hudFactory = window.ChronosHudPanel;
+    // The page pill was replaced by the desktop pill (desktop_pill.rs).
+    var hudFactory = null;
     if (!core) return;
     var host = (window.location.hostname || '').toLowerCase();
     var currentFilters = {filters_json};
@@ -3068,6 +3095,26 @@ mod tests {
         assert!(!loaded.global_block_notifications);
         assert!(!loaded.block_notifications);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_youtube_playables_redirect_and_css() {
+        let mut f = db::FocusFilters::default();
+        assert!(f.yt_block_playables);
+        assert_eq!(
+            check_focus_redirect("www.youtube.com", "/playables", &f).as_deref(),
+            Some("https://www.youtube.com/")
+        );
+        assert_eq!(
+            check_focus_redirect("www.youtube.com", "/playables/abc?foo=1", &f).as_deref(),
+            Some("https://www.youtube.com/")
+        );
+        assert!(build_initial_css("www.youtube.com", &f).contains("/playables"));
+        assert_eq!(focus_filters_json_value(&f)["ytBlockPlayables"], serde_json::json!(true));
+
+        f.yt_block_playables = false;
+        assert_eq!(check_focus_redirect("www.youtube.com", "/playables", &f), None);
+        assert!(!build_initial_css("www.youtube.com", &f).contains("/playables"));
     }
 
     #[test]

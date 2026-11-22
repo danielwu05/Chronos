@@ -108,20 +108,11 @@ pub fn scope_tokens(scope: &str) -> Vec<String> {
 }
 
 fn read_scope(pid: u32) -> Option<String> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
-    let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
-    path.rsplit('/').find(|seg| seg.starts_with("app-") && seg.ends_with(".scope")).map(str::to_string)
+    crate::platform::current().process_info().scope(pid).ok().flatten()
 }
 
 fn read_cmdline(pid: u32) -> Vec<String> {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .map(|b| {
-            b.split(|&c| c == 0)
-                .filter(|a| !a.is_empty())
-                .map(|a| String::from_utf8_lossy(a).to_string())
-                .collect()
-        })
-        .unwrap_or_default()
+    crate::platform::current().process_info().cmdline(pid).unwrap_or_default()
 }
 
 /// Tokens from an interpreter's command line: script/jar/exe names, the app folder of
@@ -187,7 +178,10 @@ pub fn process_tokens(pid: u32, start_time: u64, proc_name: &str, exe: &str) -> 
     // The scope is inherited by anything an app starts (a browser opened from a link
     // lands in the app's scope), so it only identifies interpreters (the usual wrapper)
     // and processes inside a Flatpak sandbox.
-    let sandboxed = Path::new(&format!("/proc/{pid}/root/.flatpak-info")).exists();
+    let sandboxed = crate::platform::current()
+        .process_info()
+        .is_sandboxed(pid)
+        .unwrap_or(false);
     if interpreter || sandboxed {
         if let Some(scope) = read_scope(pid) {
             tokens.extend(scope_tokens(&scope));

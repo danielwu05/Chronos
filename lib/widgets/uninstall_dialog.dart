@@ -1,5 +1,6 @@
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
+import '../theme/theme_context.dart';
 
 import '../main.dart' show chronosDbPath;
 import '../services/app_lifecycle_service.dart';
@@ -60,7 +61,7 @@ Future<void> showUninstallDialog(BuildContext context) async {
               ],
               if (error != null) ...[
                 const SizedBox(height: 8),
-                Text(error!, style: const TextStyle(color: Colors.redAccent)),
+                Text(error!, style: TextStyle(color: context.tokens.danger)),
               ],
             ],
           ),
@@ -68,7 +69,7 @@ Future<void> showUninstallDialog(BuildContext context) async {
         actions: [
           TextButton(onPressed: running ? null : () => Navigator.pop(ctx), child: Text(tr.cancelar)),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            style: FilledButton.styleFrom(backgroundColor: context.tokens.danger),
             onPressed: running
                 ? null
                 : () async {

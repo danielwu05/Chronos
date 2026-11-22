@@ -50,7 +50,10 @@ pub fn get_tamper_reaction() -> String {
 
 pub fn set_tamper_reaction(reaction: String) -> ActionFeedback {
     match crate::engine::set_tamper_reaction(&reaction) {
-        Ok(()) => ActionFeedback { success: true, message: "Reação a burlas salva.".to_string() },
-        Err(message) => ActionFeedback { success: false, message },
+        Ok(()) => {
+            crate::api::simple::trigger_daemon_nudge();
+            ActionFeedback { success: true, message: crate::i18n::tr_msg("Reação a burlas salva.") }
+        }
+        Err(message) => ActionFeedback { success: false, message: crate::i18n::tr_msg(&message) },
     }
 }

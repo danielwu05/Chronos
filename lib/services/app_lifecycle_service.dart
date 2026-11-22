@@ -1,4 +1,5 @@
 // ignore_for_file: deprecated_member_use
+import 'package:chronos_app/platform/platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -31,7 +32,8 @@ class AppLifecycleService with WindowListener, TrayListener {
   static String get chronosDataDir => ChronosProfile.dataDir;
   static String get appStateFile => '$chronosDataDir/app.json';
   static String get uninstallingMarker => '$chronosDataDir/.uninstalling';
-  static String get autostartFile => '$_home/.config/autostart/chronos.desktop';
+  static String get autostartFile =>
+      PlatformServices.current.autostartFilePath() ?? '$_home/.config/autostart/chronos.desktop';
 
   static bool isBackgroundLaunch(List<String> args) => args.contains('--background');
 
@@ -49,6 +51,55 @@ class AppLifecycleService with WindowListener, TrayListener {
     await _writeDesktopEntry();
     unawaited(_initTray());
     _watchTrayHost();
+    _trayTime?.cancel();
+    _trayTime = Timer.periodic(const Duration(seconds: 5), (_) => _updateTrayTime());
+    ChronosDaemonEvents.instance.revision.removeListener(_onDaemonStateChanged);
+    ChronosDaemonEvents.instance.revision.addListener(_onDaemonStateChanged);
+  }
+
+  Future<void> _onDaemonStateChanged() async {
+    try {
+      if (getDesktopPillEnabled() != _trayMenuPillOn) {
+        await _setTrayMenu();
+      }
+    } catch (_) {}
+  }
+
+  Timer? _trayTime;
+  String? _trayIconKey;
+
+  /// The tray icon shows the minutes left of what is being counted (colored by
+  /// urgency) and the tooltip the exact time; back to the normal icon otherwise.
+  Future<void> _updateTrayTime() async {
+    // The pill can also be hidden from its own panel: keep the menu label in sync.
+    try {
+      if (getDesktopPillEnabled() != _trayMenuPillOn) await _setTrayMenu();
+    } catch (_) {}
+    TimeLeftDto? t;
+    try {
+      t = getTimeLeftNow();
+    } catch (_) {}
+    final key = t == null ? 'default' : '${t.label}:${t.urgency}';
+    try {
+      if (key != _trayIconKey) {
+        final png = t == null ? null : renderTrayIcon(label: t.label, urgency: t.urgency);
+        if (png == null) {
+          await trayManager.setIcon('assets/tray_icon.png');
+        } else {
+          await trayManager.setIcon('data:image/png;base64,${base64Encode(png)}');
+        }
+        _trayIconKey = key;
+      }
+      await trayManager.setToolTip(
+        t == null ? tr.chronos : tr.trayTempoRestante(t.name, _hms(t.remainingSeconds.toInt())),
+      );
+    } catch (_) {}
+  }
+
+  static String _hms(int s) {
+    final v = s < 0 ? 0 : s;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return v >= 3600 ? '${v ~/ 3600}:${two(v % 3600 ~/ 60)}:${two(v % 60)}' : '${two(v ~/ 60)}:${two(v % 60)}';
   }
 
   static String get desktopEntryFile => '$_home/.local/share/applications/chronos.desktop';
@@ -134,24 +185,8 @@ Categories=Utility;
     } catch (_) {}
   }
 
-  Future<void> _writeAutostart() async {
-    try {
-      final f = File(autostartFile);
-      final content = '''[Desktop Entry]
-Type=Application
-Name=Chronos
-Comment=Chronos em segundo plano
-Exec="${Platform.resolvedExecutable}" --background
-Icon=preferences-system-time
-Terminal=false
-X-GNOME-Autostart-enabled=true
-NoDisplay=true
-''';
-      if (f.existsSync() && f.readAsStringSync() == content) return;
-      await f.parent.create(recursive: true);
-      await f.writeAsString(content, flush: true);
-    } catch (_) {}
-  }
+  Future<void> _writeAutostart() =>
+      PlatformServices.current.enableAutostart(executablePath: Platform.resolvedExecutable);
 
   Future<void> _initTray() async {
     _trayHadHost = await _statusNotifierWatcherOwner() != null;
@@ -162,14 +197,28 @@ NoDisplay=true
       }
       await trayManager.setIcon('assets/tray_icon.png');
       await trayManager.setToolTip(tr.chronos);
-      await trayManager.setContextMenu(Menu(items: [
-        MenuItem(key: 'open', label: tr.abrirChronos),
-        MenuItem.separator(),
-        MenuItem(key: 'uninstall', label: tr.desinstalarChronos),
-      ]));
+      _trayIconKey = null; // a recreated tray gets the time icon back on the next update
+      await _setTrayMenu();
     } catch (e) {
       debugPrint('Chronos tray indisponível: $e');
     }
+  }
+
+  bool? _trayMenuPillOn;
+
+  /// Tray menu; the pill item reflects whether the desktop pill is shown.
+  Future<void> _setTrayMenu() async {
+    var pillOn = true;
+    try {
+      pillOn = getDesktopPillEnabled();
+    } catch (_) {}
+    _trayMenuPillOn = pillOn;
+    await trayManager.setContextMenu(Menu(items: [
+      MenuItem(key: 'open', label: tr.abrirChronos),
+      MenuItem(key: 'pill', label: pillOn ? tr.esconderPilula : tr.mostrarPilula),
+      MenuItem.separator(),
+      MenuItem(key: 'uninstall', label: tr.desinstalarChronos),
+    ]));
   }
 
   Future<void> showWindow() async {
@@ -194,6 +243,15 @@ NoDisplay=true
     switch (menuItem.key) {
       case 'open':
         showWindow();
+      case 'pill':
+        () async {
+          var on = true;
+          try {
+            on = getDesktopPillEnabled();
+          } catch (_) {}
+          await setDesktopPillEnabled(enabled: !on);
+          await _setTrayMenu();
+        }();
       case 'uninstall':
         showWindow();
         uninstallRequests.value++;
@@ -227,12 +285,12 @@ NoDisplay=true
     }
     await BrowserExtensionInstaller.removeExtensionFromUserBrowsers();
 
-    // Daemon service.
+    // Daemon service & autostart.
+    await PlatformServices.current.disableAutostart();
     final unit = ChronosDaemonService.serviceName;
     await Process.run('systemctl', ['--user', 'disable', '--now', unit]);
     for (final p in [
       '$_home/.config/systemd/user/$unit',
-      autostartFile,
       appStateFile,
       '$_home/.local/share/applications/chronos.desktop',
     ]) {
@@ -264,6 +322,7 @@ NoDisplay=true
       } catch (_) {}
     }
 
+    _trayTime?.cancel();
     try {
       await trayManager.destroy();
     } catch (_) {}

@@ -23,7 +23,7 @@ fn now() -> i64 {
 
 /// True when `pid` is alive and still runs `exe` (guards against pid reuse).
 pub fn app_is_alive(pid: u32, exe: &Path) -> bool {
-    let Ok(target) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+    let Ok(Some(target)) = crate::platform::current().process_info().exe_path(pid) else {
         return false;
     };
     let canon_exe = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());

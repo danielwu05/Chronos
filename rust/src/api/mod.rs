@@ -4,3 +4,7 @@ pub mod youtube;
 pub mod holidays;
 pub mod adult;
 pub mod tamper;
+pub mod backup;
+pub mod pomodoro;
+pub mod history;
+pub mod grayscale;

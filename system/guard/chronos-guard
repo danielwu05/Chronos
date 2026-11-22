@@ -8,11 +8,18 @@
 #   status                         Exibe estado atual do serviço e navegadores protegidos
 #   protect-account <usuário> <0|1>  Modo parental: tira/devolve a conta dos grupos de
 #                                  administrador e libera via polkit só ações do dia a dia
+#   contract-apply <usuário> <SELF_CONTROL|PARENTAL> [until_utc]
+#                                  Aplica o contrato de admin restrito durante Anti-Burla
+#   contract-release <usuário> <autorização>
+#                                  Restaura grupos originais e remove sudoers restrito
+#   contract-status [usuário]      Mostra estado do contrato de administrador
+#   contract-tick                  Verifica prazos expirados e restaura contratos vencidos
 #   uninstall                      Remove políticas, certificado CA, polkit e serviço systemd
 
 set -euo pipefail
 
-STORE="/usr/local/share/chronos"
+GUARD_ROOT="${CHRONOS_GUARD_ROOT:-}"
+STORE="${GUARD_ROOT}/usr/local/share/chronos"
 CRX="$STORE/chronos.crx"
 XPI="$STORE/chronos.xpi"
 UPDATE_XML="$STORE/update.xml"
@@ -21,14 +28,15 @@ PAC_FILE="$STORE/proxy.pac"
 CONF="$STORE/guard.conf"
 DNS_CONF="$STORE/dns.conf"
 PRIVATE_CONF="$STORE/private.conf"
-VAULT_BIN="/usr/local/lib/chronos/chronos_vault"
-VAULT_DIR="/var/lib/chronos/vault"
+GUEST_CONF="$STORE/guest.conf"
+VAULT_BIN="${CHRONOS_VAULT_BIN:-/usr/local/lib/chronos/chronos_vault}"
+VAULT_DIR="${GUARD_ROOT}/var/lib/chronos/vault"
 POLICY_NAME="chronos-focus.json"
-RESOLVED_DROPIN="/etc/systemd/resolved.conf.d/90-chronos-family-dns.conf"
-NM_DROPIN="/etc/NetworkManager/conf.d/90-chronos-family-dns.conf"
+RESOLVED_DROPIN="${GUARD_ROOT}/etc/systemd/resolved.conf.d/90-chronos-family-dns.conf"
+NM_DROPIN="${GUARD_ROOT}/etc/NetworkManager/conf.d/90-chronos-family-dns.conf"
 
-ARCH_CA_ANCHOR="/etc/ca-certificates/trust-source/anchors/chronos-proxy-ca.crt"
-DEBIAN_CA_ANCHOR="/usr/local/share/ca-certificates/chronos-proxy-ca.crt"
+ARCH_CA_ANCHOR="${GUARD_ROOT}/etc/ca-certificates/trust-source/anchors/chronos-proxy-ca.crt"
+DEBIAN_CA_ANCHOR="${GUARD_ROOT}/usr/local/share/ca-certificates/chronos-proxy-ca.crt"
 
 # Navegadores baseados em Chromium ("<diretório_managed>|<caminhos_de_detecção>")
 BROWSERS=(
@@ -67,11 +75,16 @@ load_conf() {
   DB_PATH=""
   # shellcheck disable=SC1090
   [ -f "$CONF" ] && . "$CONF"
-  # User/parent choice (set-incognito) overrides the installed defaults.
+  # User/parent choice (set-incognito / set-guest) overrides the installed defaults.
   if [ -f "$PRIVATE_CONF" ]; then
     local _bp
     _bp="$(sed -n 's/^BLOCK_PRIVATE=\([01]\)$/\1/p' "$PRIVATE_CONF" | tail -1)"
-    if [ -n "$_bp" ]; then BLOCK_INCOGNITO="$_bp"; BLOCK_GUEST="$_bp"; fi
+    if [ -n "$_bp" ]; then BLOCK_INCOGNITO="$_bp"; fi
+  fi
+  if [ -f "$GUEST_CONF" ]; then
+    local _bg
+    _bg="$(sed -n 's/^BLOCK_GUEST=\([01]\)$/\1/p' "$GUEST_CONF" | tail -1)"
+    if [ -n "$_bg" ]; then BLOCK_GUEST="$_bg"; fi
   fi
   [[ "$EXTENSION_ID" =~ ^[a-p]{32}$ ]] || die "extension id inválido em $CONF"
   [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || die "versão inválida em $CONF"
@@ -134,7 +147,7 @@ apply_dns() {
       [ -f "$f" ] && rm -f "$f" && changed=1
     done
   fi
-  if [ "$changed" -eq 1 ]; then
+  if [ "$changed" -eq 1 ] && [ -z "$GUARD_ROOT" ]; then
     systemctl reload NetworkManager 2>/dev/null || systemctl restart NetworkManager 2>/dev/null || true
     systemctl restart systemd-resolved 2>/dev/null || true
     resolvectl flush-caches 2>/dev/null || true
@@ -147,7 +160,7 @@ browser_present() {
   local parent_dir
   parent_dir="$(dirname "$policy_dir")"
   for p in $paths; do
-    if [ -e "$p" ]; then
+    if [ -e "${GUARD_ROOT}${p}" ]; then
       return 0
     fi
   done
@@ -167,7 +180,7 @@ write_if_changed() {
   tmp="$(mktemp "$dir/.chronos-guard.XXXXXX")"
   printf '%s\n' "$desired" > "$tmp"
   chmod "$mode" "$tmp"
-  chown root:root "$tmp"
+  [ -n "$GUARD_ROOT" ] || chown root:root "$tmp"
   mv -f "$tmp" "$path"
   return 0
 }
@@ -208,7 +221,7 @@ render_chromium_policy() {
   local update_url="${EXTENSION_UPDATE_URL:-http://127.0.0.1:4545/extension/update.xml}"
   local lines=(
     "  \"ExtensionInstallForcelist\": [\"$EXTENSION_ID;$update_url\"]"
-    "  \"ExtensionSettings\": {\"$EXTENSION_ID\": {\"installation_mode\": \"force_installed\", \"update_url\": \"$update_url\"}}"
+    "  \"ExtensionSettings\": {\"$EXTENSION_ID\": {\"installation_mode\": \"force_installed\", \"update_url\": \"$update_url\", \"override_update_url\": true}}"
   )
   if [ "${BLOCK_INCOGNITO:-1}" -eq 1 ]; then
     lines+=("  \"IncognitoModeAvailability\": 1")
@@ -218,7 +231,9 @@ render_chromium_policy() {
     # PAC over loopback HTTP (Chrome ignores file:// PAC); it falls back to DIRECT.
     lines+=("  \"ProxySettings\": {\"ProxyMode\": \"pac_script\", \"ProxyPacUrl\": \"http://127.0.0.1:4545/proxy.pac\"}")
   fi
-  [ "${BLOCK_GUEST:-1}" -eq 1 ] && lines+=("  \"BrowserGuestModeEnabled\": false")
+  if [ "${BLOCK_GUEST:-1}" -eq 1 ]; then
+    lines+=("  \"BrowserGuestModeEnabled\": false" "  \"BrowserAddPersonEnabled\": false")
+  fi
   lines+=("  \"QuicAllowed\": false")
   if [ "${DNS_PROVIDER:-off}" != "off" ]; then
     # Browser "secure DNS" would bypass the system resolver: pin it to the family DoH.
@@ -254,6 +269,7 @@ xpi_has_mozilla_signature() {
 }
 
 cleanup_legacy_user_firefox_policies() {
+  [ -z "$GUARD_ROOT" ] || return 0
   local p
   for p in /home/*/.mozilla/firefox/policies/policies.json /home/*/.config/mozilla/firefox/policies/policies.json /root/.mozilla/firefox/policies/policies.json; do
     [ -f "$p" ] || continue
@@ -319,6 +335,14 @@ EOF
       "network.http.http3.enabled": {
         "Value": false,
         "Status": "locked"
+      },
+      "extensions.update.requireBuiltInCerts": {
+        "Value": false,
+        "Status": "locked"
+      },
+      "extensions.install.requireBuiltInCerts": {
+        "Value": false,
+        "Status": "locked"
       }
     }
 EOF
@@ -341,6 +365,7 @@ EOF
 
 sync_system_ca_trust() {
   [ -f "$CA_CERT" ] || return 0
+  [ -z "$GUARD_ROOT" ] || return 0
   local updated=0
   if [ -d "/etc/ca-certificates/trust-source/anchors" ]; then
     if ! [ -f "$ARCH_CA_ANCHOR" ] || ! cmp -s "$CA_CERT" "$ARCH_CA_ANCHOR"; then
@@ -370,7 +395,11 @@ prepare_versioned_xpi() {
   h="$(sha256sum "$XPI" | cut -c1-12)"
   target="$STORE/chronos-$h.xpi"
   if [ ! -f "$target" ]; then
-    install -m 0644 -o root -g root "$XPI" "$target"
+    if [ -n "$GUARD_ROOT" ]; then
+      install -m 0644 "$XPI" "$target"
+    else
+      install -m 0644 -o root -g root "$XPI" "$target"
+    fi
   fi
   for f in "$STORE"/chronos-*.xpi; do
     [ -f "$f" ] && [ "$f" != "$target" ] && rm -f "$f"
@@ -380,20 +409,22 @@ prepare_versioned_xpi() {
 
 # Ubuntu's Firefox is a snap: it only reads /etc/firefox/policies, never /usr/local, so the
 # CA, PAC and XPI are staged there and the release policy points at those copies.
-SNAP_FF_DIR="/etc/firefox/policies"
+SNAP_FF_DIR="${GUARD_ROOT}/etc/firefox/policies"
 snap_firefox_present() {
-  [ -x /snap/bin/firefox ] || [ -d /snap/firefox ]
+  [ -x "${GUARD_ROOT}/snap/bin/firefox" ] || [ -d "${GUARD_ROOT}/snap/firefox" ]
 }
 
 stage_snap_firefox_files() {
   snap_firefox_present || return 1
   mkdir -p "$SNAP_FF_DIR"
-  [ -f "$CA_CERT" ] && install -m 0644 -o root -g root "$CA_CERT" "$SNAP_FF_DIR/chronos-proxy-ca.crt"
-  [ -f "$PAC_FILE" ] && install -m 0644 -o root -g root "$PAC_FILE" "$SNAP_FF_DIR/chronos-proxy.pac"
+  local _own=()
+  [ -z "$GUARD_ROOT" ] && _own=(-o root -g root)
+  [ -f "$CA_CERT" ] && install -m 0644 "${_own[@]}" "$CA_CERT" "$SNAP_FF_DIR/chronos-proxy-ca.crt"
+  [ -f "$PAC_FILE" ] && install -m 0644 "${_own[@]}" "$PAC_FILE" "$SNAP_FF_DIR/chronos-proxy.pac"
   if [ -n "${XPI_VERSIONED:-}" ] && [ -f "$XPI_VERSIONED" ]; then
     local name f
     name="$(basename "$XPI_VERSIONED")"
-    install -m 0644 -o root -g root "$XPI_VERSIONED" "$SNAP_FF_DIR/$name"
+    install -m 0644 "${_own[@]}" "$XPI_VERSIONED" "$SNAP_FF_DIR/$name"
     for f in "$SNAP_FF_DIR"/chronos-*.xpi; do
       [ -f "$f" ] && [ "$f" != "$SNAP_FF_DIR/$name" ] && rm -f "$f"
     done
@@ -431,7 +462,7 @@ cmd_apply() {
   cleanup_legacy_user_firefox_policies
 
   for entry in "${BROWSERS[@]}"; do
-    local dir="${entry%%|*}"
+    local dir="${GUARD_ROOT}${entry%%|*}"
     local bins="${entry#*|}"
     if browser_present "$bins" "$dir"; then
       write_if_changed "$dir/$POLICY_NAME" "$chromium_json" && changed=1 || true
@@ -439,10 +470,10 @@ cmd_apply() {
   done
 
   for entry in "${FIREFOX_BROWSERS[@]}"; do
-    local dir="${entry%%|*}"
+    local dir="${GUARD_ROOT}${entry%%|*}"
     local bins="${entry#*|}"
     if browser_present "$bins" "$dir"; then
-      if [ "$dir" = "/etc/firefox/policies" ]; then
+      if [ "$dir" = "${GUARD_ROOT}/etc/firefox/policies" ]; then
         write_if_changed "$dir/policies.json" "$firefox_release_json" && changed=1 || true
       else
         write_if_changed "$dir/policies.json" "$firefox_fork_json" && changed=1 || true
@@ -505,6 +536,7 @@ cmd_watch() {
     cmd_apply --quiet 2>/dev/null || true
     load_conf 2>/dev/null || true
     vault_sync
+    cmd_contract_tick 2>/dev/null || true
     sleep 5
   done
 }
@@ -521,16 +553,18 @@ cmd_status() {
     grep -E '^(EXTENSION_ID|FIREFOX_ADDON_ID|VERSION|BLOCK_INCOGNITO|BLOCK_GUEST)=' "$CONF" | tr -d '"' || true
   fi
   for entry in "${BROWSERS[@]}"; do
-    local dir="${entry%%|*}"
-    if [ -f "$dir/$POLICY_NAME" ]; then echo "policy=$dir:ok"; fi
+    local raw_dir="${entry%%|*}"
+    local dir="${GUARD_ROOT}${raw_dir}"
+    if [ -f "$dir/$POLICY_NAME" ]; then echo "policy=$raw_dir:ok"; fi
   done
   for entry in "${FIREFOX_BROWSERS[@]}"; do
-    local dir="${entry%%|*}"
+    local raw_dir="${entry%%|*}"
+    local dir="${GUARD_ROOT}${raw_dir}"
     if [ -f "$dir/policies.json" ]; then
       if grep -q "chronos-proxy-ca.crt" "$dir/policies.json" 2>/dev/null; then
-        echo "policy=$dir:ok_proxy"
+        echo "policy=$raw_dir:ok_proxy"
       else
-        echo "policy=$dir:ok_legacy"
+        echo "policy=$raw_dir:ok_legacy"
       fi
     fi
   done
@@ -547,25 +581,28 @@ assert_anti_cheat_inactive_for_uninstall() {
   fi
   if command -v python3 >/dev/null 2>&1; then
     local py_err=""
-    py_err="$(python3 - <<'PY' 2>/dev/null
+    py_err="$(GUARD_ROOT="$GUARD_ROOT" python3 - <<'PY' 2>/dev/null
 import glob, json, os, sqlite3, time, urllib.request
 
-# 1. Verifica API local viva do Chronos, se estiver respondendo
-try:
-    with urllib.request.urlopen("http://127.0.0.1:4545/api/status", timeout=1.5) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        if data.get("antiCheatActive") is True:
-            mode = data.get("antiCheatMode") or "ATIVO"
-            print(f"Anti-Cheat ativo na sessão ({mode}). Desative no Chronos antes de remover.")
-            raise SystemExit(10)
-except SystemExit:
-    raise
-except Exception:
-    pass
+guard_root = os.environ.get("GUARD_ROOT", "")
+
+# 1. Verifica API local viva do Chronos, se estiver respondendo (fora de raiz falsa de teste)
+if not guard_root:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:4545/api/status", timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            if data.get("antiCheatActive") is True:
+                mode = data.get("antiCheatMode") or "ATIVO"
+                print(f"Anti-Cheat ativo na sessão ({mode}). Desative no Chronos antes de remover.")
+                raise SystemExit(10)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
 
 # 2. Defesa em profundidade: consulta direto o SQLite caso o app esteja fechado
 now = int(time.time())
-for db_path in glob.glob("/home/*/Documents/chronos.db") + ["/root/Documents/chronos.db"]:
+for db_path in glob.glob(f"{guard_root}/home/*/Documents/chronos.db") + [f"{guard_root}/root/Documents/chronos.db"]:
     if not os.path.isfile(db_path):
         continue
     try:
@@ -590,7 +627,7 @@ PY
         die "$py_err"
       fi
     }
-  elif command -v curl >/dev/null 2>&1; then
+  elif [ -z "$GUARD_ROOT" ] && command -v curl >/dev/null 2>&1; then
     if curl -fsS --max-time 1.5 http://127.0.0.1:4545/api/status 2>/dev/null | grep -q '"antiCheatActive":true'; then
       die "Anti-Cheat ativo na sessão. Desative no Chronos antes de remover."
     fi
@@ -612,7 +649,7 @@ cmd_set_dns() {
   cmd_apply
 }
 
-# Private/incognito + guest browsing block (user or parents choose). Turning it on is
+# Private/incognito browsing block (user or parents choose). Turning it on is
 # passwordless; turning it off is refused while anti-cheat is active.
 cmd_set_incognito() {
   local want="${1:-}"
@@ -626,20 +663,146 @@ cmd_set_incognito() {
   cmd_apply
 }
 
+# Guest mode + new profile block (Chromium; user or parents choose). Turning it on is
+# passwordless; turning it off is refused while anti-cheat is active.
+cmd_set_guest() {
+  local want="${1:-}"
+  case "$want" in 0|1) ;; *) die "uso: chronos-guard set-guest <0|1>" ;; esac
+  load_conf
+  if [ "${BLOCK_GUEST:-1}" = "1" ] && [ "$want" = "0" ]; then
+    assert_anti_cheat_inactive_for_uninstall
+  fi
+  install -d -m 0755 "$STORE"
+  write_if_changed "$GUEST_CONF" "BLOCK_GUEST=$want" || true
+  cmd_apply
+}
+
 # ---------------------------------------------------------------- parental account
 # A child account in wheel/sudo can remove the guard as root. Protecting it removes the
 # admin groups (saved for undo) and allows, through polkit, only everyday actions: Wi-Fi,
 # USB drives, printers, Bluetooth, power, time zone and installing signed packages from
 # the official repositories. Needs another admin account (the guardian's), so root access
 # is never lost; the default polkit action asks for that admin's password.
-PARENTAL_DIR="/var/lib/chronos/parental"
-PARENTAL_RULES="/etc/polkit-1/rules.d/48-chronos-parental.rules"
-ADMIN_GROUPS="wheel sudo admin"
+PARENTAL_DIR="${GUARD_ROOT}/var/lib/chronos/parental"
+PARENTAL_RULES="${GUARD_ROOT}/etc/polkit-1/rules.d/48-chronos-parental.rules"
+CONTRACT_DIR="${GUARD_ROOT}/var/lib/chronos/contract"
+# sudo reads /etc/sudoers.d in lexical order and the LAST matching rule wins: the contract
+# file must sort after any file that grants sudo to wheel, hence the zz- prefix.
+SUDOERS_CONTRACT="${GUARD_ROOT}/etc/sudoers.d/zz-chronos-contract"
+# Name used before the zz- prefix; migrated (removed) on every sudoers write.
+SUDOERS_CONTRACT_LEGACY="${GUARD_ROOT}/etc/sudoers.d/chronos-contract"
+SUDOERS_MARKER="$CONTRACT_DIR/.sudoers-present"
+# SELF_CONTROL is system-wide: other human accounts' admin groups (<account>.groups) and
+# root's original shadow password field (root.shadow, 0600) are saved here before any change.
+CONTRACT_SYSTEM_DIR="$CONTRACT_DIR/system"
+ROOT_SHADOW_SAVED="$CONTRACT_SYSTEM_DIR/root.shadow"
+CONTRACT_RULES="${GUARD_ROOT}/etc/polkit-1/rules.d/47-chronos-contract.rules"
+# Groups that grant root directly (wheel/sudo/admin) or trivially (docker/lxd/incus/libvirt/disk).
+ADMIN_GROUPS="wheel sudo admin docker lxd incus libvirt disk"
+
+guard_user_exists() {
+  local u="$1"
+  if [ -n "$GUARD_ROOT" ] && [ -f "$GUARD_ROOT/etc/passwd" ]; then
+    grep -q "^${u}:" "$GUARD_ROOT/etc/passwd"
+  else
+    id "$u" >/dev/null 2>&1
+  fi
+}
+
+guard_user_uid() {
+  local u="$1"
+  if [ -n "$GUARD_ROOT" ] && [ -f "$GUARD_ROOT/etc/passwd" ]; then
+    awk -F: -v user="$u" '$1 == user { print $3; exit }' "$GUARD_ROOT/etc/passwd"
+  else
+    id -u "$u" 2>/dev/null || true
+  fi
+}
+
+guard_user_groups() {
+  local u="$1"
+  if [ -n "$GUARD_ROOT" ] && [ -f "$GUARD_ROOT/etc/group" ]; then
+    awk -F: -v user="$u" '{
+      n = split($4, m, ",")
+      for (i = 1; i <= n; i++) if (m[i] == user) print $1
+    }' "$GUARD_ROOT/etc/group"
+  else
+    id -nG "$u" | tr ' ' '\n'
+  fi
+}
+
+guard_group_exists() {
+  local g="$1"
+  if [ -n "$GUARD_ROOT" ] && [ -f "$GUARD_ROOT/etc/group" ]; then
+    grep -q "^${g}:" "$GUARD_ROOT/etc/group"
+  else
+    getent group "$g" >/dev/null
+  fi
+}
+
+guard_group_members() {
+  local g="$1"
+  if [ -n "$GUARD_ROOT" ] && [ -f "$GUARD_ROOT/etc/group" ]; then
+    awk -F: -v grp="$g" '$1 == grp { gsub(",", " ", $4); print $4 }' "$GUARD_ROOT/etc/group"
+  else
+    getent group "$g" | cut -d: -f4 | tr ',' ' '
+  fi
+}
+
+guard_group_remove_user() {
+  local u="$1" g="$2"
+  if [ -n "$GUARD_ROOT" ] && [ -f "$GUARD_ROOT/etc/group" ]; then
+    local tmp
+    tmp="$(mktemp "$GUARD_ROOT/etc/.group.XXXXXX")"
+    awk -F: -v OFS=: -v grp="$g" -v user="$u" '{
+      if ($1 == grp) {
+        n = split($4, m, ",")
+        out = ""
+        for (i = 1; i <= n; i++) {
+          if (m[i] != "" && m[i] != user) {
+            out = (out == "" ? m[i] : out "," m[i])
+          }
+        }
+        $4 = out
+      }
+      print
+    }' "$GUARD_ROOT/etc/group" > "$tmp"
+    mv -f "$tmp" "$GUARD_ROOT/etc/group"
+  else
+    gpasswd -d "$u" "$g" >/dev/null
+  fi
+}
+
+guard_group_add_user() {
+  local u="$1" g="$2"
+  if [ -n "$GUARD_ROOT" ] && [ -f "$GUARD_ROOT/etc/group" ]; then
+    local tmp
+    tmp="$(mktemp "$GUARD_ROOT/etc/.group.XXXXXX")"
+    awk -F: -v OFS=: -v grp="$g" -v user="$u" '{
+      if ($1 == grp) {
+        n = split($4, m, ",")
+        found = 0
+        out = ""
+        for (i = 1; i <= n; i++) {
+          if (m[i] != "") {
+            if (m[i] == user) found = 1
+            out = (out == "" ? m[i] : out "," m[i])
+          }
+        }
+        if (!found) out = (out == "" ? user : out "," user)
+        $4 = out
+      }
+      print
+    }' "$GUARD_ROOT/etc/group" > "$tmp"
+    mv -f "$tmp" "$GUARD_ROOT/etc/group"
+  else
+    gpasswd -a "$u" "$g" >/dev/null
+  fi
+}
 
 admin_members_except() {
   local skip="$1" g u
   for g in $ADMIN_GROUPS; do
-    for u in $(getent group "$g" | cut -d: -f4 | tr ',' ' '); do
+    for u in $(guard_group_members "$g"); do
       [ "$u" != "$skip" ] && echo "$u"
     done
   done | sort -u
@@ -720,8 +883,822 @@ cmd_protect_account() {
       rm -f "$saved"
     fi
     write_parental_rules
-    echo "chronos-guard: proteção da conta $user removida."
+  echo "chronos-guard: proteção da conta $user removida."
   fi
+}
+
+# ---------------------------------------------------------------- admin contract
+# During Anti-Burla, the user's full admin groups (wheel/sudo/admin) are saved and
+# removed; /etc/sudoers.d/zz-chronos-contract allows only safe maintenance commands
+# (absolute paths, fixed arguments, no shells/editors). In SELF_CONTROL mode the contract
+# is system-wide: every other human account (UID >= 1000, login shell) also loses its admin
+# groups and root's password login is locked (su to root fails). PARENTAL mode only
+# restricts the child account. At contract end (Anti-Burla disabled, Nuke deadline reached
+# via trusted_time, or guardian authorization in parental mode), the saved state is
+# restored exactly (groups of each account, root's shadow field) and the sudoers file is
+# removed. Everything is saved under /var/lib/chronos/contract BEFORE any change, and
+# contract-tick (every 5s, also after reboot) re-enforces or finishes the restore.
+
+contract_trusted_now() {
+  local user="${1:-}"
+  if [ -n "$GUARD_ROOT" ] && [ -n "${CHRONOS_TEST_NOW:-}" ]; then
+    echo "$CHRONOS_TEST_NOW"
+    return 0
+  fi
+  local wall offset=0
+  if [ -n "$GUARD_ROOT" ] && [ -n "${CHRONOS_TEST_WALL:-}" ]; then
+    wall="$CHRONOS_TEST_WALL"
+  else
+    wall="$(date +%s)"
+  fi
+  if [ -n "$user" ] && [ -f "$VAULT_DIR/$user/state.json" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+      offset="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d.get("clock",{}).get("offset",0)))' "$VAULT_DIR/$user/state.json" 2>/dev/null || echo 0)"
+    fi
+  fi
+  echo $((wall + offset))
+}
+
+# Returns 0 if Anti-Burla is active according to the trusted vault (or DB in test root),
+# 1 if confirmed inactive, 2 if unknown (no vault/DB available).
+contract_anti_cheat_state() {
+  local user="$1" now="$2"
+  if [ -z "${CHRONOS_TEST_NOW:-}" ] && [ -z "${CHRONOS_TEST_WALL:-}" ] && [ -x "$VAULT_BIN" ] && [ -f "$VAULT_DIR/$user/state.json" ]; then
+    if CHRONOS_VAULT_DIR="$VAULT_DIR" "$VAULT_BIN" status --user "$user" 2>/dev/null | grep -q '^anti_cheat_active=1'; then
+      return 0
+    fi
+    return 1
+  fi
+  if [ -f "$VAULT_DIR/$user/state.json" ] && command -v python3 >/dev/null 2>&1; then
+    local rc=0
+    python3 - "$VAULT_DIR/$user/state.json" "$now" <<'PY' || rc=$?
+import json, sys
+d = json.load(open(sys.argv[1]))
+now = int(sys.argv[2])
+cfg = d.get("snapshot", {}).get("config", {})
+mode = (cfg.get("anti_cheat_mode") or "OFF").upper()
+until = int(cfg.get("anti_cheat_nuke_until_utc") or 0)
+active = (mode == "CHALLENGE") or (mode == "NUKE" and until > now)
+sys.exit(0 if active else 1)
+PY
+    return "$rc"
+  fi
+  local db_candidate="${GUARD_ROOT}/home/$user/Documents/chronos.db"
+  if [ -f "$db_candidate" ] && command -v python3 >/dev/null 2>&1; then
+    local rc=0
+    python3 - "$db_candidate" "$now" <<'PY' || rc=$?
+import sqlite3, sys
+conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+rows = dict(conn.execute("SELECT key, value FROM app_config WHERE key IN ('anti_cheat_mode','anti_cheat_nuke_until_utc')").fetchall())
+conn.close()
+now = int(sys.argv[2])
+mode = (rows.get("anti_cheat_mode") or "OFF").upper()
+until = int(rows.get("anti_cheat_nuke_until_utc") or 0)
+active = (mode == "CHALLENGE") or (mode == "NUKE" and until > now)
+sys.exit(0 if active else 1)
+PY
+    return "$rc"
+  fi
+  if [ -z "$GUARD_ROOT" ] && command -v curl >/dev/null 2>&1; then
+    if curl -fsS --max-time 1.5 http://127.0.0.1:4545/api/status 2>/dev/null | grep -q '"antiCheatActive":true'; then
+      return 0
+    fi
+  fi
+  return 2
+}
+
+find_visudo_bin() {
+  local c
+  for c in visudo /usr/bin/visudo /usr/sbin/visudo; do
+    if command -v "$c" >/dev/null 2>&1; then
+      command -v "$c"
+      return 0
+    elif [ -x "$c" ]; then
+      echo "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+render_contract_sudoers_for_user() {
+  local u="$1"
+  cat <<EOF
+Defaults:$u !setenv, env_reset
+$u ALL=(ALL:ALL) !ALL
+$u ALL=(root) /usr/bin/pacman -Syu, /usr/bin/apt-get update, /usr/bin/apt-get upgrade, /usr/bin/dnf upgrade, /usr/bin/zypper refresh, /usr/bin/zypper update, /usr/bin/fwupdmgr refresh, /usr/bin/fwupdmgr update, /usr/bin/mount -a, /usr/bin/fstrim -av, /usr/bin/systemctl restart NetworkManager, /usr/bin/systemctl restart systemd-resolved, /usr/bin/systemctl restart systemd-timesyncd, /usr/bin/systemctl restart bluetooth, /usr/bin/systemctl restart cups, /usr/bin/systemctl restart avahi-daemon, /usr/bin/systemctl restart wpa_supplicant, /usr/bin/resolvectl flush-caches, /usr/bin/nmcli networking on, /usr/bin/nmcli networking off, /usr/bin/nmcli radio wifi on, /usr/bin/nmcli radio wifi off, /usr/bin/nmcli device wifi rescan, /usr/bin/rfkill unblock all
+EOF
+}
+
+write_contract_sudoers() {
+  local blocks=() u
+  for u in $(contract_restricted_accounts); do
+    blocks+=("$(render_contract_sudoers_for_user "$u")")
+  done
+  if [ "${#blocks[@]}" -eq 0 ]; then
+    rm -f "$SUDOERS_CONTRACT" "$SUDOERS_CONTRACT_LEGACY" "$SUDOERS_MARKER"
+    return 0
+  fi
+  local dir tmp visudo_bin
+  dir="$(dirname "$SUDOERS_CONTRACT")"
+  install -d -m 0750 "$dir"
+  # Dotted temp names are ignored by sudo's includedir.
+  tmp="$(mktemp "$dir/.zz-chronos-contract.XXXXXX")"
+  {
+    echo "# Chronos Admin Contract — allowlist de manutenção (gerado automaticamente)"
+    for b in "${blocks[@]}"; do
+      printf '%s\n' "$b"
+    done
+  } > "$tmp"
+  chmod 0440 "$tmp"
+  [ -n "$GUARD_ROOT" ] || chown root:root "$tmp"
+  if visudo_bin="$(find_visudo_bin)"; then
+    if ! "$visudo_bin" -c -f "$tmp" >/dev/null 2>&1; then
+      rm -f "$tmp"
+      die "sudoers gerado inválido no visudo -c"
+    fi
+  fi
+  mv -f "$tmp" "$SUDOERS_CONTRACT"
+  # Migration: the old name sorted before files like 10-wheel, so a later rule could
+  # re-grant sudo. Remove it only after the zz- file is in place (no unprotected gap).
+  rm -f "$SUDOERS_CONTRACT_LEGACY"
+  install -d -m 0755 "$CONTRACT_DIR"
+  printf '1\n' > "$SUDOERS_MARKER"
+  chmod 0644 "$SUDOERS_MARKER"
+}
+
+# Accounts restricted by the contract: users with their own contract (*.state) plus other
+# human accounts saved by the system-wide SELF_CONTROL contract (system/*.groups).
+contract_restricted_accounts() {
+  local f u
+  {
+    for f in "$CONTRACT_DIR"/*.state "$CONTRACT_SYSTEM_DIR"/*.groups; do
+      if [ -f "$f" ]; then
+        u="$(basename "$f")"
+        u="${u%.state}"
+        u="${u%.groups}"
+        if [[ "$u" =~ ^[a-z_][a-z0-9_-]*$ ]] && [ "$u" != "root" ]; then
+          echo "$u"
+        fi
+      fi
+    done
+    true
+  } | sort -u
+}
+
+contract_self_control_active() {
+  local f
+  for f in "$CONTRACT_DIR"/*.state; do
+    [ -f "$f" ] || continue
+    if [ "$(sed -n 's/^MODE=//p' "$f" | tail -1)" = "SELF_CONTROL" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Local human accounts: UID >= 1000 (except nobody), with a login shell.
+contract_human_accounts() {
+  local passwd_file="${GUARD_ROOT}/etc/passwd"
+  [ -f "$passwd_file" ] || return 0
+  awk -F: '$1 != "root" && $3 ~ /^[0-9]+$/ && $3 + 0 >= 1000 && $3 + 0 != 65534 {
+    n = split($7, p, "/"); sh = p[n]
+    if ($7 != "" && sh != "nologin" && sh != "false" && sh != "sync" && sh != "halt" && sh != "shutdown") print $1
+  }' "$passwd_file"
+}
+
+# Prints root's shadow password field (exit 1 if unavailable).
+root_shadow_field() {
+  if [ -n "$GUARD_ROOT" ]; then
+    [ -f "$GUARD_ROOT/etc/shadow" ] || return 1
+    awk -F: '$1 == "root" { print $2; found = 1; exit } END { exit !found }' "$GUARD_ROOT/etc/shadow"
+  else
+    getent shadow root | cut -d: -f2
+  fi
+}
+
+# Fake root only: replace root's shadow field (value via ENVIRON so awk does not unescape it).
+root_shadow_set_fake() {
+  local shadow="$GUARD_ROOT/etc/shadow" tmp
+  tmp="$(mktemp "$GUARD_ROOT/etc/.shadow.XXXXXX")"
+  CHRONOS_ROOT_PW="$1" awk -F: -v OFS=: 'BEGIN { val = ENVIRON["CHRONOS_ROOT_PW"] } $1 == "root" { $2 = val } { print }' "$shadow" > "$tmp"
+  chmod 0600 "$tmp"
+  mv -f "$tmp" "$shadow"
+}
+
+contract_lock_root() {
+  local current tmp
+  current="$(root_shadow_field)" || return 0
+  install -d -m 0755 "$CONTRACT_SYSTEM_DIR"
+  if [ ! -f "$ROOT_SHADOW_SAVED" ]; then
+    tmp="$(mktemp "$CONTRACT_SYSTEM_DIR/.root.XXXXXX")"
+    chmod 0600 "$tmp"
+    printf '%s\n' "$current" > "$tmp"
+    [ -n "$GUARD_ROOT" ] || chown root:root "$tmp"
+    mv -f "$tmp" "$ROOT_SHADOW_SAVED"
+  fi
+  case "$current" in '!'*) return 0 ;; esac
+  if [ -n "$GUARD_ROOT" ]; then
+    root_shadow_set_fake "!$current"
+  else
+    usermod -L root >/dev/null 2>&1 || passwd -l root >/dev/null 2>&1 || true
+  fi
+}
+
+# Restores root's exact saved shadow field (hash or lock), then forgets it. Idempotent.
+contract_unlock_root() {
+  [ -f "$ROOT_SHADOW_SAVED" ] || return 0
+  local saved=""
+  IFS= read -r saved < "$ROOT_SHADOW_SAVED" || true
+  if [ -n "$GUARD_ROOT" ]; then
+    if [ -f "$GUARD_ROOT/etc/shadow" ]; then
+      root_shadow_set_fake "$saved"
+    fi
+  else
+    # Hash via stdin (never on the command line, which any user can read in /proc).
+    printf 'root:%s\n' "$saved" | chpasswd -e || return 1
+  fi
+  rm -f "$ROOT_SHADOW_SAVED"
+}
+
+# SELF_CONTROL: remove admin groups from every other human account (saving them first,
+# only the first time) and lock root's password login.
+contract_system_enforce() {
+  install -d -m 0755 "$CONTRACT_SYSTEM_DIR"
+  local acc g grps removed saved tmp
+  if [ -z "$GUARD_ROOT" ] || [ -f "$GUARD_ROOT/etc/group" ]; then
+    for acc in $(contract_human_accounts); do
+      [[ "$acc" =~ ^[a-z_][a-z0-9_-]*$ ]] || continue
+      # Accounts with their own contract keep their groups in <account>.state.
+      [ ! -f "$CONTRACT_DIR/$acc.state" ] || continue
+      grps="$(guard_user_groups "$acc" || true)"
+      removed=""
+      for g in $ADMIN_GROUPS; do
+        if printf '%s\n' "$grps" | grep -qx "$g"; then
+          removed="$removed $g"
+        fi
+      done
+      saved="$CONTRACT_SYSTEM_DIR/$acc.groups"
+      if [ ! -f "$saved" ]; then
+        tmp="$(mktemp "$CONTRACT_SYSTEM_DIR/.groups.XXXXXX")"
+        printf '%s\n' "${removed# }" > "$tmp"
+        chmod 0644 "$tmp"
+        [ -n "$GUARD_ROOT" ] || chown root:root "$tmp"
+        mv -f "$tmp" "$saved"
+      fi
+      for g in $removed; do
+        guard_group_remove_user "$acc" "$g" || true
+      done
+      if [ -n "$removed" ]; then
+        kill_user_root_sessions "$acc" || true
+      fi
+    done
+  fi
+  contract_lock_root
+}
+
+# Restores every account saved by contract_system_enforce and root's shadow field.
+# Idempotent: re-adding a member is a no-op; files are removed only after restoring.
+contract_system_restore() {
+  [ -d "$CONTRACT_SYSTEM_DIR" ] || return 0
+  local f acc g
+  for f in "$CONTRACT_SYSTEM_DIR"/*.groups; do
+    [ -f "$f" ] || continue
+    acc="$(basename "$f" .groups)"
+    if [[ "$acc" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+      for g in $(cat "$f"); do
+        if guard_group_exists "$g"; then
+          guard_group_add_user "$acc" "$g" || true
+        fi
+      done
+    fi
+    rm -f "$f"
+  done
+  contract_unlock_root || return 1
+  rmdir "$CONTRACT_SYSTEM_DIR" 2>/dev/null || true
+}
+
+# System-wide part follows the contracts: enforced while any SELF_CONTROL contract exists.
+contract_system_sync() {
+  if contract_self_control_active; then
+    contract_system_enforce
+  else
+    contract_system_restore
+  fi
+}
+
+write_contract_polkit_rules() {
+  local all_users=() sc_users=() f u mode
+  for u in $(contract_restricted_accounts); do
+    all_users+=("\"$u\"")
+    f="$CONTRACT_DIR/$u.state"
+    [ -f "$f" ] || continue
+    mode="$(sed -n 's/^MODE=//p' "$f" | tail -1)"
+    if [ "$mode" = "SELF_CONTROL" ]; then
+      sc_users+=("\"$u\"")
+    fi
+  done
+  if [ "${#all_users[@]}" -eq 0 ]; then
+    rm -f "$CONTRACT_RULES"
+    return 0
+  fi
+  local all_list="" sc_list="" dir
+  if [ "${#all_users[@]}" -gt 0 ]; then
+    all_list="$(IFS=,; echo "${all_users[*]}")"
+  fi
+  if [ "${#sc_users[@]}" -gt 0 ]; then
+    sc_list="$(IFS=,; echo "${sc_users[*]}")"
+  fi
+  dir="$(dirname "$CONTRACT_RULES")"
+  install -d -m 0755 "$dir"
+  cat > "$CONTRACT_RULES" <<EOF
+// Chronos admin contract: deny privileged polkit actions immediately (including current session)
+// while allowing everyday actions, safe guard updates, and authorized contract release.
+polkit.addRule(function(action, subject) {
+  if ([$all_list].indexOf(subject.user) < 0) {
+    return polkit.Result.NOT_HANDLED;
+  }
+  var id = action.id;
+  if (subject.local && subject.active) {
+    if (id === "org.chronos.guard.run") {
+      var cmd = action.lookup("command_line") || "";
+      if ([$sc_list].indexOf(subject.user) >= 0 &&
+          (cmd === "/usr/local/lib/chronos/chronos-guard contract-release " + subject.user + " anti-cheat" ||
+           cmd === "/usr/local/lib/chronos/chronos-guard contract-release " + subject.user + " expired")) {
+        return polkit.Result.YES;
+      }
+      if ([$sc_list].indexOf(subject.user) < 0 &&
+          cmd.indexOf("/usr/local/lib/chronos/chronos-guard contract-release " + subject.user + " guardian:") === 0) {
+        return polkit.Result.AUTH_ADMIN;
+      }
+      if (cmd === "/usr/local/lib/chronos/chronos-guard apply" ||
+          cmd === "/usr/local/lib/chronos/chronos-guard apply --quiet" ||
+          /^\/usr\/local\/lib\/chronos\/chronos-guard update-crx \/[^ ]+\/\.local\/share\/chronos\/guard\/build\/chronos\.crx [0-9.]+$/.test(cmd) ||
+          /^\/usr\/local\/lib\/chronos\/chronos-guard update-ca \/[^ ]+\/\.local\/share\/chronos\/ca\/chronos-proxy-ca\.crt \/[^ ]+\/\.local\/share\/chronos\/proxy\.pac$/.test(cmd) ||
+          /^\/usr\/local\/lib\/chronos\/chronos-guard set-dns (adguard|cloudflare|opendns) 1$/.test(cmd) ||
+          cmd === "/usr/local/lib/chronos/chronos-guard set-incognito 1" ||
+          cmd === "/usr/local/lib/chronos/chronos-guard set-guest 1") {
+        return polkit.Result.NOT_HANDLED;
+      }
+      return polkit.Result.NO;
+    }
+    if (id === "org.chronos.vault.run") {
+      var vcmd = action.lookup("command_line") || "";
+      if (vcmd.indexOf("/usr/local/lib/chronos/chronos_vault unlock --user " + subject.user + " --db ") === 0) {
+        return polkit.Result.NOT_HANDLED;
+      }
+      return polkit.Result.NO;
+    }
+    var allowed = [
+      "org.freedesktop.NetworkManager.network-control",
+      "org.freedesktop.NetworkManager.enable-disable-wifi",
+      "org.freedesktop.NetworkManager.enable-disable-network",
+      "org.freedesktop.NetworkManager.wifi.scan",
+      "org.freedesktop.NetworkManager.settings.modify.own",
+      "org.freedesktop.udisks2.filesystem-mount",
+      "org.freedesktop.udisks2.filesystem-mount-other-seat",
+      "org.freedesktop.udisks2.eject-media",
+      "org.freedesktop.udisks2.power-off-drive",
+      "org.freedesktop.login1.power-off",
+      "org.freedesktop.login1.reboot",
+      "org.freedesktop.login1.suspend",
+      "org.freedesktop.login1.hibernate",
+      "org.freedesktop.timedate1.set-timezone",
+      "org.freedesktop.packagekit.package-install",
+      "org.freedesktop.packagekit.system-update",
+      "org.freedesktop.packagekit.system-sources-refresh"
+    ];
+    if (allowed.indexOf(id) >= 0 || id.indexOf("org.opensuse.cupspkhelper.mechanism.") === 0 || id.indexOf("org.bluez.") === 0) {
+      return polkit.Result.YES;
+    }
+  }
+  return polkit.Result.NO;
+});
+EOF
+  chmod 0644 "$CONTRACT_RULES"
+}
+
+kill_user_root_sessions() {
+  local user="$1"
+  local target_uid proc_root self_pid log_file=""
+  target_uid="$(guard_user_uid "$user")"
+  [ -n "$target_uid" ] || return 0
+  proc_root="${GUARD_ROOT}/proc"
+  [ -d "$proc_root" ] || return 0
+  if [ -n "$GUARD_ROOT" ]; then
+    install -d -m 0755 "$CONTRACT_DIR"
+    log_file="$CONTRACT_DIR/killed-sessions.log"
+    touch "$log_file"
+  fi
+  self_pid="${CHRONOS_TEST_SELF_PID:-$$}"
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$proc_root" "$user" "$target_uid" "$self_pid" "$log_file" <<'PY' || true
+import os, signal, sys, time
+
+proc_root, target_user, target_uid_s, self_pid_s, log_file = sys.argv[1:6]
+target_uid = int(target_uid_s)
+self_pid = int(self_pid_s)
+ELEVATION_TOOLS = {"sudo", "su", "pkexec", "doas"}
+
+def read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return f.read()
+    except OSError:
+        return None
+
+def read_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+procs = {}
+for name in os.listdir(proc_root):
+    if not name.isdigit():
+        continue
+    pid = int(name)
+    pdir = os.path.join(proc_root, name)
+    stat = read_text(os.path.join(pdir, "stat"))
+    status = read_text(os.path.join(pdir, "status"))
+    if not stat or not status:
+        continue
+    lp = stat.find("(")
+    rp = stat.rfind(")")
+    if lp < 0 or rp <= lp:
+        continue
+    comm = stat[lp + 1:rp]
+    rest = stat[rp + 2:].split()
+    if len(rest) < 2:
+        continue
+    try:
+        ppid = int(rest[1])
+    except ValueError:
+        continue
+    uid = euid = None
+    for line in status.splitlines():
+        if line.startswith("Uid:"):
+            parts = line.split()[1:]
+            if len(parts) >= 2:
+                uid, euid = int(parts[0]), int(parts[1])
+            break
+    if uid is None:
+        continue
+    loginuid_raw = read_text(os.path.join(pdir, "loginuid"))
+    loginuid = None
+    if loginuid_raw is not None:
+        try:
+            v = int(loginuid_raw.strip())
+            if v != 4294967295:
+                loginuid = v
+        except ValueError:
+            pass
+    env = {}
+    env_raw = read_bytes(os.path.join(pdir, "environ"))
+    if env_raw:
+        for item in env_raw.split(b"\x00"):
+            if b"=" in item:
+                k, v = item.split(b"=", 1)
+                ks = k.decode("utf-8", "ignore")
+                if ks in ("SUDO_USER", "SUDO_UID", "PKEXEC_UID"):
+                    env[ks] = v.decode("utf-8", "ignore")
+    cmd0 = ""
+    cmd_raw = read_bytes(os.path.join(pdir, "cmdline"))
+    if cmd_raw:
+        first = cmd_raw.split(b"\x00", 1)[0].decode("utf-8", "ignore")
+        cmd0 = os.path.basename(first)
+    procs[pid] = {
+        "pid": pid,
+        "ppid": ppid,
+        "comm": comm,
+        "cmd0": cmd0,
+        "uid": uid,
+        "euid": euid,
+        "loginuid": loginuid,
+        "env": env,
+    }
+
+excluded = set()
+for start in (self_pid, os.getpid(), os.getppid()):
+    cur = start
+    while cur > 0 and cur not in excluded:
+        excluded.add(cur)
+        info = procs.get(cur)
+        if not info or info["ppid"] <= 0:
+            break
+        cur = info["ppid"]
+
+children = {}
+for pid, info in procs.items():
+    children.setdefault(info["ppid"], []).append(pid)
+
+def is_root(info):
+    return info["uid"] == 0 or info["euid"] == 0
+
+roots = set()
+for pid, info in procs.items():
+    if pid <= 1 or pid in excluded or not is_root(info):
+        continue
+    env = info["env"]
+    from_env = (
+        env.get("SUDO_UID") == str(target_uid)
+        or env.get("SUDO_USER") == target_user
+        or env.get("PKEXEC_UID") == str(target_uid)
+    )
+    is_elev_bin = info["comm"] in ELEVATION_TOOLS or info["cmd0"] in ELEVATION_TOOLS
+    pinfo = procs.get(info["ppid"])
+    parent_is_user = pinfo is not None and pinfo["uid"] == target_uid
+    if from_env or (is_elev_bin and (info["loginuid"] == target_uid or parent_is_user)):
+        roots.add(pid)
+
+targets = set()
+queue = sorted(roots)
+while queue:
+    cur = queue.pop(0)
+    if cur in targets or cur in excluded or cur <= 1:
+        continue
+    info = procs.get(cur)
+    if not info or not is_root(info):
+        continue
+    targets.add(cur)
+    for ch in children.get(cur, []):
+        if ch not in targets and ch not in excluded:
+            queue.append(ch)
+
+ordered = sorted(targets, reverse=True)
+if log_file:
+    with open(log_file, "a", encoding="utf-8") as lf:
+        for pid in ordered:
+            lf.write(f"TERM {pid} {procs[pid]['comm']}\n")
+else:
+    for pid in ordered:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if ordered:
+        time.sleep(0.2)
+        for pid in ordered:
+            st = read_text(os.path.join(proc_root, str(pid), "status"))
+            if not st:
+                continue
+            still_root = False
+            for line in st.splitlines():
+                if line.startswith("Uid:"):
+                    parts = line.split()[1:]
+                    if len(parts) >= 2 and (int(parts[0]) == 0 or int(parts[1]) == 0):
+                        still_root = True
+                    break
+            if still_root:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+PY
+}
+
+normalize_contract_mode() {
+  case "${1:-}" in
+    SELF_CONTROL|self_control|self-control) echo "SELF_CONTROL" ;;
+    PARENTAL|parental) echo "PARENTAL" ;;
+    *) return 1 ;;
+  esac
+}
+
+cmd_contract_apply() {
+  local user="${1:-}" raw_mode="${2:-}" until_utc="${3:-0}"
+  [[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] || die "uso: chronos-guard contract-apply <usuário> <SELF_CONTROL|PARENTAL> [until_utc]"
+  local mode
+  mode="$(normalize_contract_mode "$raw_mode")" || die "modo inválido: $raw_mode (use SELF_CONTROL ou PARENTAL)"
+  [[ "$until_utc" =~ ^[0-9]+$ ]] || die "until_utc inválido: $until_utc"
+  guard_user_exists "$user" || die "usuário inexistente: $user"
+  [ "$user" != "root" ] || die "a conta root não pode receber contrato"
+
+  local now
+  now="$(contract_trusted_now "$user")"
+  if [ "$until_utc" -gt 0 ] && [ "$until_utc" -le "$now" ]; then
+    die "prazo do contrato já expirou"
+  fi
+  if [ "$mode" = "PARENTAL" ]; then
+    [ -n "$(admin_members_except "$user")" ] || die "nenhuma outra conta de administrador para modo parental."
+  fi
+
+  install -d -m 0755 "$CONTRACT_DIR"
+  local state_file="$CONTRACT_DIR/$user.state"
+  local orig_groups=""
+  if [ -f "$state_file" ]; then
+    orig_groups="$(sed -n 's/^GROUPS=//p' "$state_file" | tail -1 | tr -d '"')"
+  fi
+
+  local to_remove="" g user_grps
+  user_grps="$(guard_user_groups "$user")"
+  for g in $ADMIN_GROUPS; do
+    if printf '%s\n' "$user_grps" | grep -qx "$g"; then
+      to_remove="$to_remove $g"
+    fi
+  done
+  if [ ! -f "$state_file" ]; then
+    orig_groups="${to_remove# }"
+  fi
+  # Groups already saved for this account by a system-wide contract move into its own state.
+  local sys_saved="$CONTRACT_SYSTEM_DIR/$user.groups"
+  if [ -f "$sys_saved" ]; then
+    for g in $(cat "$sys_saved"); do
+      case " $orig_groups " in
+        *" $g "*) ;;
+        *) orig_groups="${orig_groups:+$orig_groups }$g" ;;
+      esac
+    done
+  fi
+
+  # Save state BEFORE any change.
+  local tmp_state
+  tmp_state="$(mktemp "$CONTRACT_DIR/.state.XXXXXX")"
+  cat > "$tmp_state" <<EOF
+USER=$user
+MODE=$mode
+UNTIL_UTC=$until_utc
+APPLIED_AT_UTC=$now
+GROUPS="$orig_groups"
+EOF
+  chmod 0644 "$tmp_state"
+  [ -n "$GUARD_ROOT" ] || chown root:root "$tmp_state"
+  mv -f "$tmp_state" "$state_file"
+  rm -f "$sys_saved"
+
+  for g in $to_remove; do
+    guard_group_remove_user "$user" "$g"
+  done
+  contract_system_sync
+
+  write_contract_sudoers
+  write_contract_polkit_rules
+  kill_user_root_sessions "$user"
+  echo "chronos-guard: contrato aplicado para $user (modo=$mode, até=$until_utc, grupos=${orig_groups:-nenhum})."
+}
+
+perform_contract_restore() {
+  local user="$1" state_file="$2" groups="$3" g
+  for g in $groups; do
+    if guard_group_exists "$g"; then
+      guard_group_add_user "$user" "$g" || true
+    fi
+  done
+  rm -f "$state_file"
+  # Last SELF_CONTROL contract gone: restore other accounts and root exactly.
+  contract_system_sync || true
+  write_contract_sudoers
+  write_contract_polkit_rules
+}
+
+cmd_contract_release() {
+  local user="${1:-}" auth="${2:-}"
+  [[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] || die "uso: chronos-guard contract-release <usuário> <autorização>"
+  local state_file="$CONTRACT_DIR/$user.state"
+  [ -f "$state_file" ] || die "nenhum contrato ativo para $user"
+
+  local mode until_utc groups now
+  mode="$(sed -n 's/^MODE=//p' "$state_file" | tail -1)"
+  until_utc="$(sed -n 's/^UNTIL_UTC=//p' "$state_file" | tail -1)"
+  groups="$(sed -n 's/^GROUPS=//p' "$state_file" | tail -1 | tr -d '"')"
+  until_utc="${until_utc:-0}"
+  now="$(contract_trusted_now "$user")"
+
+  case "$auth" in
+    ""|none)
+      die "liberação recusada: autorização ausente."
+      ;;
+  esac
+
+  if [ "$mode" = "PARENTAL" ]; then
+    case "$auth" in
+      guardian|guardian:*)
+        [ "$auth" != "guardian:" ] || die "liberação recusada: token do responsável vazio."
+        ;;
+      *)
+        die "liberação recusada: no modo parental exige autorização do responsável."
+        ;;
+    esac
+  else
+    local expired=0
+    if [ "$until_utc" -gt 0 ] && [ "$now" -ge "$until_utc" ]; then
+      expired=1
+    fi
+    case "$auth" in
+      expired)
+        [ "$expired" -eq 1 ] || die "liberação recusada: prazo do contrato ainda não expirou (trusted_now=$now < until=$until_utc)."
+        ;;
+      anti-cheat|challenge)
+        if [ "$until_utc" -gt 0 ] && [ "$expired" -eq 0 ]; then
+          die "liberação recusada: Modo Nuke ativo até $until_utc (trusted_now=$now)."
+        fi
+        local ac_rc=0
+        contract_anti_cheat_state "$user" "$now" || ac_rc=$?
+        if [ "$ac_rc" -eq 0 ]; then
+          die "liberação recusada: Anti-Burla ainda está ativo."
+        fi
+        ;;
+      *)
+        die "liberação recusada: autorização '$auth' inválida para autocontrole."
+        ;;
+    esac
+  fi
+
+  perform_contract_restore "$user" "$state_file" "$groups"
+  echo "chronos-guard: contrato encerrado para $user (grupos restaurados:${groups:- nenhum})."
+}
+
+cmd_contract_status() {
+  load_conf 2>/dev/null || true
+  local user="${1:-${TARGET_USER:-${USER:-}}}"
+  local state_file="$CONTRACT_DIR/$user.state"
+  local sudoers_present=0 sudoers_dir
+  sudoers_dir="$(dirname "$SUDOERS_CONTRACT")"
+  if [ -n "$GUARD_ROOT" ] || [ "$(id -u)" -eq 0 ] || [ -x "$sudoers_dir" ]; then
+    [ -f "$SUDOERS_CONTRACT" ] && sudoers_present=1
+  elif [ -f "$SUDOERS_MARKER" ]; then
+    sudoers_present=1
+  fi
+
+  if [ -z "$user" ] || [ ! -f "$state_file" ]; then
+    echo "active=0"
+    echo "expired=0"
+    echo "user=${user}"
+    echo "sudoers_present=$sudoers_present"
+    return 0
+  fi
+
+  local mode until_utc groups now expired=0 remaining=0 active=1
+  mode="$(sed -n 's/^MODE=//p' "$state_file" | tail -1)"
+  until_utc="$(sed -n 's/^UNTIL_UTC=//p' "$state_file" | tail -1)"
+  groups="$(sed -n 's/^GROUPS=//p' "$state_file" | tail -1 | tr -d '"')"
+  until_utc="${until_utc:-0}"
+  now="$(contract_trusted_now "$user")"
+
+  if [ "$mode" = "SELF_CONTROL" ] && [ "$until_utc" -gt 0 ]; then
+    if [ "$now" -ge "$until_utc" ]; then
+      expired=1
+      active=0
+      remaining=0
+    else
+      remaining=$((until_utc - now))
+    fi
+  fi
+
+  echo "active=$active"
+  echo "expired=$expired"
+  echo "user=$user"
+  echo "mode=$mode"
+  echo "until_utc=$until_utc"
+  echo "remaining_seconds=$remaining"
+  echo "groups=$groups"
+  echo "sudoers_present=$sudoers_present"
+}
+
+cmd_contract_tick() {
+  [ -d "$CONTRACT_DIR" ] || return 0
+  local f user mode until_utc applied_at groups now
+  for f in "$CONTRACT_DIR"/*.state; do
+    [ -f "$f" ] || continue
+    user="$(basename "$f" .state)"
+    mode="$(sed -n 's/^MODE=//p' "$f" | tail -1)"
+    until_utc="$(sed -n 's/^UNTIL_UTC=//p' "$f" | tail -1)"
+    applied_at="$(sed -n 's/^APPLIED_AT_UTC=//p' "$f" | tail -1)"
+    groups="$(sed -n 's/^GROUPS=//p' "$f" | tail -1 | tr -d '"')"
+    until_utc="${until_utc:-0}"
+    applied_at="${applied_at:-0}"
+    now="$(contract_trusted_now "$user")"
+
+    if [ "$mode" = "SELF_CONTROL" ]; then
+      if [ "$until_utc" -gt 0 ] && [ "$now" -ge "$until_utc" ]; then
+        perform_contract_restore "$user" "$f" "$groups"
+        continue
+      fi
+      if [ "$until_utc" -eq 0 ] && [ $((now - applied_at)) -ge 15 ]; then
+        local ac_rc=0
+        contract_anti_cheat_state "$user" "$now" || ac_rc=$?
+        if [ "$ac_rc" -eq 1 ]; then
+          perform_contract_restore "$user" "$f" "$groups"
+          continue
+        fi
+      fi
+    fi
+
+    # Re-enforce admin group removal and sudoers/polkit while contract is active.
+    local g user_grps
+    user_grps="$(guard_user_groups "$user")"
+    for g in $ADMIN_GROUPS; do
+      if printf '%s\n' "$user_grps" | grep -qx "$g"; then
+        guard_group_remove_user "$user" "$g" || true
+      fi
+    done
+  done
+  # Re-enforce (or finish restoring, e.g. after a reboot mid-restore) the system-wide part,
+  # and keep sudoers/polkit in sync (this also migrates the legacy sudoers file name).
+  contract_system_sync 2>/dev/null || true
+  write_contract_sudoers 2>/dev/null || true
+  write_contract_polkit_rules 2>/dev/null || true
 }
 
 cmd_uninstall() {
@@ -729,20 +1706,31 @@ cmd_uninstall() {
   if [ -x "$VAULT_BIN" ] && [ -n "${TARGET_USER:-}" ]; then
     "$VAULT_BIN" uninstall --user "$TARGET_USER" || die "Anti-Cheat ativo (cofre do Chronos)."
   fi
-  rm -rf /var/lib/chronos
+  # Restore any active contracts & protected accounts before removing /var/lib/chronos.
+  local cf
+  for cf in "$CONTRACT_DIR"/*.state; do
+    if [ -f "$cf" ]; then
+      local cu cg
+      cu="$(basename "$cf" .state)"
+      cg="$(sed -n 's/^GROUPS=//p' "$cf" | tail -1 | tr -d '"')"
+      perform_contract_restore "$cu" "$cf" "$cg" || true
+    fi
+  done
+  contract_system_restore || true
+  rm -f "$SUDOERS_CONTRACT" "$SUDOERS_CONTRACT_LEGACY" "$SUDOERS_MARKER" "$CONTRACT_RULES"
+  local pf
+  for pf in "$PARENTAL_DIR"/*.groups; do
+    [ -f "$pf" ] && cmd_protect_account "$(basename "$pf" .groups)" 0 || true
+  done
+  rm -rf "${GUARD_ROOT}/var/lib/chronos"
   rm -f /usr/share/polkit-1/actions/org.chronos.vault.policy
-  rm -f "$RESOLVED_DROPIN" "$NM_DROPIN" "$DNS_CONF" "$PRIVATE_CONF"
+  rm -f "$RESOLVED_DROPIN" "$NM_DROPIN" "$DNS_CONF" "$PRIVATE_CONF" "$GUEST_CONF"
   systemctl reload NetworkManager 2>/dev/null || true
   systemctl restart systemd-resolved 2>/dev/null || true
   systemctl disable --now chronos-guard.service 2>/dev/null || true
   rm -f /etc/systemd/system/chronos-guard.service
   for entry in "${BROWSERS[@]}"; do rm -f "${entry%%|*}/$POLICY_NAME"; done
   for entry in "${FIREFOX_BROWSERS[@]}"; do rm -f "${entry%%|*}/policies.json"; done
-  # Give protected accounts their admin groups back (the polkit rules go away too).
-  local pf
-  for pf in "$PARENTAL_DIR"/*.groups; do
-    [ -f "$pf" ] && cmd_protect_account "$(basename "$pf" .groups)" 0 || true
-  done
   rm -f "$PARENTAL_RULES"
   rm -f "$SNAP_FF_DIR"/chronos-proxy-ca.crt "$SNAP_FF_DIR"/chronos-proxy.pac "$SNAP_FF_DIR"/chronos-*.xpi
   cleanup_legacy_user_firefox_policies
@@ -763,9 +1751,14 @@ case "${1:-}" in
   update-ca)  cmd_update_ca "${2:-}" "${3:-}" ;;
   set-dns)    cmd_set_dns "${2:-}" "${3:-1}" ;;
   set-incognito) cmd_set_incognito "${2:-}" ;;
+  set-guest)     cmd_set_guest "${2:-}" ;;
   watch)      cmd_watch ;;
   status)     cmd_status ;;
   protect-account) cmd_protect_account "${2:-}" "${3:-}" ;;
+  contract-apply)   cmd_contract_apply "${2:-}" "${3:-}" "${4:-0}" ;;
+  contract-release) cmd_contract_release "${2:-}" "${3:-}" ;;
+  contract-status)  cmd_contract_status "${2:-}" ;;
+  contract-tick)    cmd_contract_tick ;;
   uninstall)  cmd_uninstall ;;
-  *) echo "uso: chronos-guard {apply|update-crx <crx> <versão>|update-ca <ca.crt> <proxy.pac>|watch|status|uninstall}" >&2; exit 2 ;;
+  *) echo "uso: chronos-guard {apply|update-crx <crx> <versão>|update-ca <ca.crt> <proxy.pac>|watch|status|contract-apply|contract-release|contract-status|uninstall}" >&2; exit 2 ;;
 esac

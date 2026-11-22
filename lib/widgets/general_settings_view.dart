@@ -3,20 +3,26 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart' show CupertinoTheme, CupertinoThemeData, CupertinoTextThemeData;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../main.dart' show themeModeNotifier;
+import 'appearance_section.dart';
+import '../theme/chronos_icons.dart';
 import '../services/browser_extension_installer.dart';
 import '../services/chronos_guard_service.dart';
 import 'challenge_texts_dialog.dart';
 import '../services/app_profile.dart';
+import '../services/chronos_daemon_service.dart';
 import '../services/notification_service.dart';
 import '../services/web_block_server.dart';
+import '../src/rust/api/grayscale.dart';
 import '../src/rust/api/simple.dart';
 import '../src/rust/api/youtube.dart';
 import '../src/rust/api/updater.dart';
 import 'youtube_custom_types_dialog.dart';
+import 'backup_card.dart';
 import 'holidays_card.dart';
 import 'adult_filter_card.dart';
 import 'tamper_log_card.dart';
@@ -25,6 +31,9 @@ import 'anti_cheat_dialog.dart';
 import 'browser_protection_panel.dart';
 import 'update_dialog.dart';
 import '../services/app_version.dart';
+import '../theme/chronos_styles.dart';
+import 'collapsible_section.dart';
+import 'chronos_wheel_picker.dart';
 
 class _LauncherSuggestionOption {
   final String value;
@@ -45,7 +54,70 @@ class GeneralSettingsView extends StatefulWidget {
   State<GeneralSettingsView> createState() => _GeneralSettingsViewState();
 }
 
+const _searchAccents = {
+  'á': 'a', 'à': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a', 'é': 'e', 'ê': 'e', 'è': 'e', 'ë': 'e',
+  'í': 'i', 'î': 'i', 'ì': 'i', 'ï': 'i', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ò': 'o', 'ö': 'o',
+  'ú': 'u', 'û': 'u', 'ù': 'u', 'ü': 'u', 'ç': 'c', 'ñ': 'n',
+};
+
+/// Lowercase without accents, so "notificacao" finds "Notificações".
+String normalizeForSearch(String s) => s.toLowerCase().split('').map((c) => _searchAccents[c] ?? c).join();
+
+/// Whether a settings section with these keywords matches [query] (every word must match).
+bool settingsSectionMatches(String query, List<String> keywords) {
+  final words = normalizeForSearch(query).split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
+  if (words.isEmpty) return true;
+  final haystack = normalizeForSearch(keywords.join(' '));
+  final hayWords = haystack.split(RegExp(r'[^a-z0-9+\u4e00-\u9fff]+')).where((w) => w.isNotEmpty).toList();
+  // A word matches as a substring, or by a long shared prefix (singular/plural: notificacao ~ notificacoes).
+  bool wordMatches(String w) {
+    if (haystack.contains(w)) return true;
+    final need = w.length - 2 < 4 ? 4 : w.length - 2;
+    return hayWords.any((h) {
+      var i = 0;
+      while (i < h.length && i < w.length && h[i] == w[i]) {
+        i++;
+      }
+      return i >= need;
+    });
+  }
+
+  return words.every(wordMatches);
+}
+
 class _GeneralSettingsViewState extends State<GeneralSettingsView> {
+  // ---- Busca nas Configurações ----
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = '';
+  int _visibleSections = 0;
+
+  Widget _section(List<String> keywords, Widget child) {
+    if (!settingsSectionMatches(_query, keywords)) return const SizedBox.shrink();
+    _visibleSections++;
+    return Padding(padding: EdgeInsets.only(bottom: context.space(4)), child: child);
+  }
+
+  Widget _buildSearchField() {
+    return TextField(
+      controller: _searchCtrl,
+      onChanged: (v) => setState(() => _query = v),
+      decoration: InputDecoration(
+        hintText: tr.configBuscarHint,
+        prefixIcon: const ChronosIcon(ChronosGlyph.search, size: 18),
+        suffixIcon: _query.isEmpty
+            ? null
+            : IconButton(
+                tooltip: tr.configBuscarLimpar,
+                icon: const ChronosIcon(ChronosGlyph.close, size: 18),
+                onPressed: () => setState(() {
+                  _searchCtrl.clear();
+                  _query = '';
+                }),
+              ),
+      ),
+    );
+  }
+
   final NotificationService _notifications = NotificationService();
   List<DetectedBrowser> _browsers = [];
   Future<bool>? _dndFuture;
@@ -53,8 +125,14 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   OnboardingStateDto? _onboardingState;
   ChronosGuardStatus? _guardStatus;
   FocusFiltersDto? _focusFilters;
-  String _currentTheme = 'dark';
+  GrayscaleConfigDto? _grayscaleConfig;
+  // Desktop pill sliders while being dragged (saved on release).
+  double? _pillAlphaDrag;
+  double? _pillScaleDrag;
+  bool _pillAutoHideFullscreen = true;
   bool _loading = true;
+  // After the first load, reloads keep the content (and its scroll position) on screen.
+  bool _loadedOnce = false;
   bool _installingExtensions = false;
   bool _removingExtensions = false;
   bool _extensionsRemovedByUser = false;
@@ -71,6 +149,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   Timer? _tagDebounce;
   Timer? _gameDebounce;
   Timer? _nukeExpiryTimer;
+  bool _disposed = false;
   List<LauncherGameDto> _installedGames = const [];
   bool _loadingGames = false;
   bool _gamesExpanded = false;
@@ -80,12 +159,16 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   void initState() {
     super.initState();
     antiCheatStateRevision.addListener(_onExternalAntiCheatChanged);
+    ChronosDaemonEvents.instance.revision.addListener(_onExternalDaemonChanged);
     _loadAll();
     getAntiCheatState().then(_scheduleNukeRefresh).catchError((_) {});
   }
 
   @override
   void dispose() {
+    _searchCtrl.dispose();
+    _disposed = true;
+    ChronosDaemonEvents.instance.revision.removeListener(_onExternalDaemonChanged);
     antiCheatStateRevision.removeListener(_onExternalAntiCheatChanged);
     _nukeExpiryTimer?.cancel();
     _tagDebounce?.cancel();
@@ -93,6 +176,11 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     _launcherTagCtrl.dispose();
     _launcherNameCtrl.dispose();
     super.dispose();
+  }
+
+  void _onExternalDaemonChanged() {
+    if (!mounted || _disposed) return;
+    _refreshAntiCheatAndFilters();
   }
 
   void _scheduleNukeRefresh(AntiCheatStateDto? ac) {
@@ -112,17 +200,63 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
 
   Future<void> _refreshAntiCheatAndFilters() async {
     try {
-      final results = await Future.wait<dynamic>([getAntiCheatState(), getFocusFilters()]);
+      final results = await Future.wait<dynamic>([
+        getAntiCheatState(),
+        getFocusFilters(),
+        getPrimaryLanguage().catchError((_) => _primaryLanguage),
+        getGrayscaleConfig().catchError((_) => _grayscaleConfig ?? _defaultGrayscaleConfig),
+      ]);
       final ac = results[0] as AntiCheatStateDto;
       final ff = results[1] as FocusFiltersDto;
+      final lang = results[2] as String;
+      final gs = results[3] as GrayscaleConfigDto;
       if (!mounted) return;
       setState(() {
         _antiCheatState = ac;
         _focusFilters = ff;
+        _primaryLanguage = lang;
+        _grayscaleConfig = gs;
       });
       _scheduleNukeRefresh(ac);
       await _refreshTagDisplayMap(ff.launcherBlockedTags);
+      unawaited(_loadPillAutoHideFullscreen());
     } catch (_) {}
+  }
+
+  Future<void> _loadPillAutoHideFullscreen() async {
+    if (_disposed || Platform.environment.containsKey('FLUTTER_TEST')) return;
+    final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 500);
+    try {
+      final req = await client
+          .getUrl(Uri.parse('${ChronosProfile.apiBase}/api/pill/settings'))
+          .timeout(const Duration(milliseconds: 800));
+      final res = await req.close().timeout(const Duration(milliseconds: 800));
+      final body = await res.transform(utf8.decoder).join().timeout(const Duration(milliseconds: 800));
+      final decoded = jsonDecode(body);
+      if (decoded is Map && decoded['autoHideFullscreen'] is bool && mounted && !_disposed) {
+        setState(() => _pillAutoHideFullscreen = decoded['autoHideFullscreen'] as bool);
+      }
+    } catch (_) {
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _setPillAutoHideFullscreen(bool value) async {
+    if (_disposed || Platform.environment.containsKey('FLUTTER_TEST')) return;
+    final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 500);
+    try {
+      final req = await client
+          .postUrl(Uri.parse('${ChronosProfile.apiBase}/api/pill/settings'))
+          .timeout(const Duration(milliseconds: 800));
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({'autoHideFullscreen': value}));
+      final res = await req.close().timeout(const Duration(milliseconds: 800));
+      await res.drain<void>().timeout(const Duration(milliseconds: 800));
+    } catch (_) {
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<void> _refreshTagDisplayMap(List<String> tags) async {
@@ -228,9 +362,12 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       try {
         focusFilters = await getFocusFilters();
       } catch (_) {}
-      String themeMode = 'dark';
+      GrayscaleConfigDto? grayscaleConfig;
       try {
-        themeMode = await getThemeMode();
+        grayscaleConfig = await getGrayscaleConfig();
+        if (grayscaleConfig.scope == 'both') {
+          grayscaleConfig = _grayscaleWith(grayscaleConfig, scope: 'system');
+        }
       } catch (_) {}
 
       if (mounted) {
@@ -241,11 +378,13 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
           _guardStatus = guardStatus;
           _primaryLanguage = primaryLanguage;
           _focusFilters = focusFilters;
-          _currentTheme = themeMode;
+          _grayscaleConfig = grayscaleConfig;
           _extensionsRemovedByUser = BrowserExtensionInstaller.hasUserRemovedExtensionFlag();
           _loading = false;
+          _loadedOnce = true;
         });
         _loadLauncherSuggestions();
+        _loadPillAutoHideFullscreen();
         if (focusFilters != null && focusFilters.launcherBlockedTags.isNotEmpty) {
           _refreshTagDisplayMap(focusFilters.launcherBlockedTags);
         }
@@ -256,7 +395,6 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   }
 
   Future<void> _changeTheme(String mode) async {
-    setState(() => _currentTheme = mode);
     final res = await setThemeMode(mode: mode);
     _showSnack(res.message, res.success);
     if (mode == 'light') {
@@ -266,6 +404,29 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     } else {
       themeModeNotifier.value = ThemeMode.system;
     }
+    widget.onSettingsChanged();
+  }
+
+  Future<void> _onBackupImported() async {
+    try {
+      final mode = await getThemeMode();
+      if (mode == 'light') {
+        themeModeNotifier.value = ThemeMode.light;
+      } else if (mode == 'dark') {
+        themeModeNotifier.value = ThemeMode.dark;
+      } else {
+        themeModeNotifier.value = ThemeMode.system;
+      }
+    } catch (_) {}
+    try {
+      activeStyle.value = parseStyleId(await getUiStyle());
+    } catch (_) {}
+    try {
+      final lang = await getPrimaryLanguage();
+      setAppLanguageCode(lang);
+    } catch (_) {}
+    WebBlockServer.nudgeObservers();
+    await _loadAll();
     widget.onSettingsChanged();
   }
 
@@ -300,19 +461,22 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     }
     if (!mounted) return;
 
+    final tokens = context.tokens;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161922),
-        title: Text(tr.removerExtensaoPoliticas, style: TextStyle(color: Colors.white)),
+        title: Text(tr.removerExtensaoPoliticas),
         content: Text(
           tr.verificacaoAntiCheatConcluidaIssoRemovera,
-          style: TextStyle(color: Colors.white70, fontSize: 13),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr.cancelar)),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent.shade700),
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.danger,
+              foregroundColor: tokens.onDanger,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(tr.removerDeTodosOsNavegadores),
           ),
@@ -329,10 +493,21 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     _showSnack(res.message, res.success);
   }
 
+  static Color _contrastTextOn(Color bg, ChronosStyleTokens tokens) {
+    return contrastRatio(tokens.text, bg) >= contrastRatio(tokens.background, bg)
+        ? tokens.text
+        : tokens.background;
+  }
+
   void _showSnack(String msg, bool success) {
     if (!mounted) return;
+    final tokens = context.tokens;
+    final bg = success ? tokens.success : tokens.danger;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: success ? Colors.teal.shade700 : Colors.redAccent.shade700),
+      SnackBar(
+        content: Text(msg, style: TextStyle(color: _contrastTextOn(bg, tokens))),
+        backgroundColor: bg,
+      ),
     );
   }
 
@@ -344,6 +519,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     blockComments: false,
     blockNotifications: false,
     ytBlockShorts: true,
+    ytBlockPlayables: true,
     ytEducationalMode: false,
     ytBlockSidebar: false,
     ytBlockComments: false,
@@ -372,6 +548,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
 
   FocusFiltersDto _buildUpdatedFilters({
     bool? ytBlockShorts,
+    bool? ytBlockPlayables,
     bool? ytEducationalMode,
     bool? ytBlockSidebar,
     bool? ytBlockComments,
@@ -415,6 +592,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       blockNotifications: nextGlobalNotifications,
 
       ytBlockShorts: ytBlockShorts ?? current.ytBlockShorts,
+      ytBlockPlayables: ytBlockPlayables ?? current.ytBlockPlayables,
       ytEducationalMode: ytEducationalMode ?? current.ytEducationalMode,
       ytBlockSidebar: ytBlockSidebar ?? current.ytBlockSidebar,
       ytBlockComments: ytBlockComments ?? current.ytBlockComments,
@@ -451,6 +629,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
 
   Future<void> _toggleFocusFilter({
     bool? ytBlockShorts,
+    bool? ytBlockPlayables,
     bool? ytEducationalMode,
     bool? ytBlockSidebar,
     bool? ytBlockComments,
@@ -475,10 +654,12 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     bool? launcherFilterEnabled,
     List<String>? launcherBlockedTags,
     List<String>? launcherBlockedNames,
+    bool silentSuccess = false,
   }) async {
     final current = _focusFilters ?? _defaultFocusFilters;
     final updated = _buildUpdatedFilters(
       ytBlockShorts: ytBlockShorts,
+      ytBlockPlayables: ytBlockPlayables,
       ytEducationalMode: ytEducationalMode,
       ytBlockSidebar: ytBlockSidebar,
       ytBlockComments: ytBlockComments,
@@ -517,16 +698,185 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       WebBlockServer.nudgeObservers();
       try {
         final persisted = await getFocusFilters();
+        final persistedGray = await getGrayscaleConfig();
         if (mounted) {
-          setState(() => _focusFilters = persisted);
+          setState(() {
+            _focusFilters = persisted;
+            _grayscaleConfig = persistedGray;
+          });
           _refreshTagDisplayMap(persisted.launcherBlockedTags);
         }
       } catch (_) {}
-      _showSnack(tr.filtrosAntiDistracaoSalvosComSucesso, true);
+      if (!silentSuccess) {
+        _showSnack(tr.filtrosAntiDistracaoSalvosComSucesso, true);
+      }
     }
   }
 
+  static const GrayscaleConfigDto _defaultGrayscaleConfig = GrayscaleConfigDto(
+    mode: 'off',
+    scope: 'browser',
+    scheduleHour: 22,
+    scheduleMinute: 0,
+    transitionMinutes: 60,
+    endHour: 6,
+    endMinute: 0,
+    systemSupported: false,
+    currentIntensity: 0.0,
+  );
+
+  GrayscaleConfigDto _grayscaleWith(
+    GrayscaleConfigDto base, {
+    String? mode,
+    String? scope,
+    int? scheduleHour,
+    int? scheduleMinute,
+  }) {
+    final effectiveScope = (scope ?? base.scope) == 'both' ? 'system' : (scope ?? base.scope);
+    return GrayscaleConfigDto(
+      mode: mode ?? base.mode,
+      scope: effectiveScope,
+      scheduleHour: scheduleHour ?? base.scheduleHour,
+      scheduleMinute: scheduleMinute ?? base.scheduleMinute,
+      transitionMinutes: base.transitionMinutes,
+      endHour: base.endHour,
+      endMinute: base.endMinute,
+      systemSupported: base.systemSupported,
+      currentIntensity: base.currentIntensity,
+    );
+  }
+
+  Future<bool> _saveGrayscaleConfig(GrayscaleConfigDto next, {bool showSuccessSnack = true}) async {
+    final prev = _grayscaleConfig ?? _defaultGrayscaleConfig;
+    setState(() => _grayscaleConfig = next);
+    final res = await setGrayscaleConfig(config: next);
+    if (!res.success) {
+      if (mounted) setState(() => _grayscaleConfig = prev);
+      _showSnack(res.message, false);
+      return false;
+    }
+    WebBlockServer.nudgeObservers();
+    try {
+      final persisted = await getGrayscaleConfig();
+      final filters = await getFocusFilters();
+      if (mounted) {
+        setState(() {
+          _grayscaleConfig = persisted;
+          _focusFilters = filters;
+        });
+      }
+    } catch (_) {}
+    if (showSuccessSnack) {
+      _showSnack(res.message, true);
+    }
+    return true;
+  }
+
+  Future<void> _toggleGlobalDetoxAll(bool enable) async {
+    final cfg = _grayscaleConfig ?? _defaultGrayscaleConfig;
+    bool grayOk = true;
+    if (enable) {
+      if (cfg.mode == 'off') {
+        grayOk = await _saveGrayscaleConfig(
+          _grayscaleWith(cfg, mode: 'manual'),
+          showSuccessSnack: false,
+        );
+      }
+      await _toggleFocusFilter(
+        globalBlockNotifications: true,
+        globalGrayscale: cfg.scope == 'system' ? null : true,
+        silentSuccess: !grayOk,
+      );
+    } else {
+      if (cfg.mode != 'off') {
+        grayOk = await _saveGrayscaleConfig(
+          _grayscaleWith(cfg, mode: 'off'),
+          showSuccessSnack: false,
+        );
+      }
+      await _toggleFocusFilter(
+        globalBlockNotifications: false,
+        globalGrayscale: grayOk ? false : null,
+        silentSuccess: !grayOk,
+      );
+    }
+  }
+
+  String _formatHhMm(int hour, int minute) {
+    final h = hour.toString().padLeft(2, '0');
+    final m = minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
   bool get _isAntiCheatActive => _antiCheatState?.isActive == true;
+
+  /// Wheel dialog (hours 00-23 + minutes in steps of 5), same picker as groups/Nuke.
+  Future<TimeOfDay?> _pickWindDownTime(int hour, int minute) {
+    var h = hour.clamp(0, 23);
+    var m = (minute.clamp(0, 59) ~/ 5) * 5;
+    return showDialog<TimeOfDay>(
+      context: context,
+      builder: (ctx) {
+        final tokens = ctx.tokens;
+        return AlertDialog(
+          key: const Key('grayscale_time_dialog'),
+          title: Text(tr.tonsDeCinzaHoraDeDesacelerar),
+          content: SizedBox(
+            height: 150,
+            child: CupertinoTheme(
+              data: CupertinoThemeData(
+                brightness: Theme.of(ctx).brightness,
+                textTheme: CupertinoTextThemeData(
+                  pickerTextStyle: (ctx.text.titleLarge ?? const TextStyle()).copyWith(
+                    color: tokens.text,
+                    fontFamily: tokens.fontMono,
+                  ),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  ChronosWheelPicker(
+                    key: const Key('grayscale_hour_wheel'),
+                    width: 80,
+                    itemCount: 24,
+                    initialIndex: h,
+                    label: (i) => i.toString().padLeft(2, '0'),
+                    onChanged: (i) => h = i,
+                  ),
+                  Text(
+                    ':',
+                    style: ctx.text.titleLarge?.copyWith(fontWeight: FontWeight.bold, color: tokens.accent),
+                  ),
+                  ChronosWheelPicker(
+                    key: const Key('grayscale_minute_wheel'),
+                    width: 80,
+                    itemCount: 12,
+                    initialIndex: m ~/ 5,
+                    label: (i) => (i * 5).toString().padLeft(2, '0'),
+                    onChanged: (i) => m = i * 5,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              key: const Key('grayscale_time_cancel'),
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(tr.cancelar),
+            ),
+            FilledButton(
+              key: const Key('grayscale_time_ok'),
+              onPressed: () => Navigator.of(ctx).pop(TimeOfDay(hour: h, minute: m)),
+              child: Text(tr.ok),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
   void _addLauncherTerm({required bool isTag, required String rawTerm}) {
     final clean = rawTerm.trim();
@@ -605,117 +955,397 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     }
   }
 
+  List<String> _appearanceKeywords() => [
+    tr.aparencia,
+    tr.modoEscuro,
+    tr.modoClaro,
+    tr.sistema,
+    tr.personalizeOTemaVisualDoChronos,
+    'Minimal Slate',
+    'Brutalist',
+    'Soft Neo',
+    'Neumorphic',
+    'Warm Editorial',
+    'Lavender',
+    'Nordic Frost',
+    'Cyberpunk',
+    'tema', 'theme', 'estilo', 'style', 'cores', 'colors', 'fonte', 'font',
+    'escuro', 'dark', 'claro', 'light', 'sistema', 'system', 'visual', 'aparencia',
+  ];
+
+  List<String> _languageKeywords() => [
+    tr.idiomaPrincipalTagsAutocompleteSteamApi,
+    tr.asTagsSaoEnviadasEmIngles,
+    'idioma', 'language', 'lingua', 'tags', 'steam', 'api', 'autocomplete', 'traducao', 'translation', 'pt', 'en', 'zh',
+  ];
+
+  List<String> _versionKeywords() => [
+    tr.versaoEAtualizacoes,
+    tr.procurarAtualizacoes,
+    tr.desinstalarChronos2,
+    'versao', 'version', 'update', 'atualizacao', 'desinstalar', 'uninstall', 'procurar', 'check', 'release',
+  ];
+
+  List<String> _backupKeywords() => [
+    tr.backupDasConfiguracoes,
+    tr.backupDescricao,
+    tr.exportarConfiguracoes,
+    tr.atualizarLista,
+    tr.backupsEncontrados,
+    tr.importarConfiguracoes,
+    tr.caminhoManualDoBackup,
+    tr.importarDoCaminho,
+    'backup', 'exportar', 'importar', 'export', 'import', 'restaurar', 'restore', 'salvar', 'save', 'json', 'arquivo',
+  ];
+
+  List<String> _holidaysKeywords() => [
+    tr.feriados,
+    tr.aCotaDeFeriadoEDefinida,
+    tr.proximosFeriados,
+    tr.feriadosPersonalizados,
+    tr.adicionarData,
+    tr.nomeDoFeriado,
+    'feriado', 'holiday', 'feriados', 'holidays', 'data', 'date', 'personalizado', 'custom', 'cota', 'calendario',
+  ];
+
+  List<String> _adultFilterKeywords() => [
+    tr.filtroDeConteudoAdulto,
+    tr.ativarFiltro,
+    tr.bloqueiaSitesAdultosComATela,
+    tr.permitirAExtensaoNoAnonimoAbrir,
+    tr.listaDeSitesAdultos,
+    tr.iaDeImagensLocal,
+    tr.desfocaImagensAteUmModeloDe,
+    tr.iaDeImagensNaTelaInteira,
+    tr.cobrirATela,
+    tr.censurarSoAImagem,
+    tr.safesearchForcado,
+    tr.googleBingEDuckduckgoEmModo,
+    tr.protecaoPorDnsComputadorInteiro,
+    tr.usaUmDnsFamiliaEmTodo,
+    tr.servicoDeDnsFamilia,
+    tr.registrarTentativas,
+    tr.ultimasTentativas,
+    tr.verHistoricoCompleto,
+    tr.excecoesSitesNuncaBloqueadosPorEste,
+    tr.limiaresAvancado,
+    'adulto', 'adult', 'nsfw', '+18', 'porn', 'pornografia', 'censura', 'censor', 'safesearch', 'dns', 'familia', 'incognito', 'anonimo', 'guia anonima', 'ia', 'imagens',
+  ];
+
+  List<String> _tamperLogKeywords() => [
+    tr.registroDeBurlas,
+    tr.aoDetectarUmaBurla,
+    tr.restaurarERegistrar,
+    tr.restaurarRegistrarEBloquearTudoAte,
+    tr.verHistoricoCompleto,
+    tr.historicoDeBurlas,
+    'burla', 'tamper', 'log', 'registro', 'tentativas', 'violacao', 'penalidade', 'cofre', 'relogio',
+  ];
+
+  List<String> _accountProtectionKeywords() => [
+    tr.contaDaCriancaProtegida,
+    tr.protegerEstaConta,
+    tr.devolverAdministrador,
+    'conta', 'account', 'parental', 'crianca', 'protecao', 'protection', 'sudo', 'root', 'admin',
+  ];
+
+  List<String> _notificationsKeywords() => [
+    tr.notificacoesDeDesktop,
+    tr.pilulaNaAreaDeTrabalho,
+    tr.pilulaNaAreaDeTrabalhoDescricao,
+    tr.pilulaEsconderSemContagem,
+    tr.pilulaEsconderTelaCheiaCompartilhamento,
+    tr.pilulaEsconderTelaCheiaCompartilhamentoDescricao,
+    tr.pilulaOlhoAoEsconder,
+    tr.pilulaOlhoAoEsconderDescricao,
+    tr.pilulaTransparencia,
+    tr.pilulaTamanho,
+    tr.oModoNaoPerturbeDoSistema,
+    tr.notificarInicioDeAppMonitorado,
+    tr.exibeUmaNotificacaoNoDesktopAvisando,
+    tr.alertasDeTempoDeTelaRestante,
+    tr.avisosAutomaticosQuandoRestarem15m5m,
+    tr.avisosPeriodicosDeUsoAtivo,
+    tr.lembretesEmIntervalosRegularesExA,
+    'notificacao', 'notification', 'aviso', 'alerta', 'sound', 'som', 'tempo restante', 'nao perturbe', 'dnd', 'desktop', 'lembrete', 'pilula', 'pill', 'transparencia', 'opacidade',
+  ];
+
+  List<String> _extensionsKeywords() => [
+    tr.extensoesDosNavegadores,
+    tr.protegeTodosOsNavegadoresDoDispositivo,
+    tr.pacoteEmbutido,
+    tr.politicaGuard,
+    tr.atualizarGuard,
+    tr.ativoNosNavegadores,
+    tr.navegadoresDetectadosNoSistema,
+    tr.instalarAtualizarEmTodosOsNavegadores,
+    tr.instalacaoManualFallbackAvancado,
+    tr.baixarChromeZip,
+    tr.baixarFirefoxXpi,
+    tr.ativarNoChromeManual,
+    tr.ativarNoFirefoxManual,
+    tr.comandoTerminalGuard,
+    tr.atualizacoesDaExtensao,
+    tr.atualizarExtensoesAutomaticamente,
+    tr.quandoOChronosForAtualizadoOs,
+    tr.atualizarExtensoesAgora,
+    'extensao', 'extension', 'navegador', 'browser', 'chrome', 'firefox', 'brave', 'edge', 'opera', 'vivaldi', 'chromium', 'guard', 'manual', 'fallback', 'zip', 'xpi', 'update', 'atualizacao',
+  ];
+
+  List<String> _focusFiltersKeywords() => [
+    tr.filtrosDeConteudoAntiDistracaoPor,
+    tr.configureFiltrosDeCssEHtml,
+    tr.detoxGlobalTodosOsSites,
+    tr.tonsDeCinzaTitulo,
+    tr.tonsDeCinzaDescricao,
+    tr.modoPretoEBrancoGrayscaleDetox,
+    tr.tonsDeCinzaModoManualDesc,
+    tr.tonsDeCinzaAlcance,
+    tr.tonsDeCinzaAlcanceNavegador,
+    tr.tonsDeCinzaAlcancePcInteiro,
+    tr.tonsDeCinzaHoraDeDesacelerar,
+    tr.bloquearNotificacoesEBadges,
+    tr.removeSinosVermelhosEAlertasNumericos,
+    tr.youtubeFocus,
+    tr.bloquearYoutubeShorts,
+    tr.ocultaCarrosseisDeShortsNaHome,
+    tr.bloquearYoutubePlayables,
+    tr.ocultaPlayablesDoYoutube,
+    tr.ocultarFeedDaHome,
+    tr.ocultaTodasAsRecomendacoesAlgoritmicasDa,
+    tr.ocultarVideosRelacionadosBarraLateral,
+    tr.removeSugestoesDeVideosAoLado,
+    tr.ocultarComentariosDoYoutube,
+    tr.ocultaTodaASecaoDeComentarios,
+    tr.mostrarApenasVideosDestesTipos,
+    tr.instagramFocus,
+    tr.bloquearInstagramReels,
+    tr.removeAAbaEOCarrossel,
+    tr.ocultarFeedPrincipalExplore,
+    tr.ocultaOFeedInfinitoDePostagens,
+    tr.ocultarComentariosDoInstagram,
+    tr.ocultaComentariosSobPostagensEVideos,
+    tr.tiktokFocus,
+    tr.bloquearFeedDeVideosRecomendados,
+    tr.bloqueiaOFluxoInfinitoDeVideos,
+    tr.redditFocus,
+    tr.bloquearFeedPrincipalPopular,
+    tr.ocultaATimelineDePostsInfinitos,
+    tr.ocultarSecoesDeComentarios,
+    tr.ocultaAsArvoresDeDiscussaoE,
+    tr.bloquearConteudo18Nsfw,
+    tr.escondePostsNsfwNosFeedsE,
+    tr.xTwitterFocus,
+    tr.bloquearTimelineFeedPrincipal,
+    tr.ocultaATimelineParaVoceE,
+    tr.ocultarAssuntosDoMomentoTrending,
+    tr.removeABarraLateralDeTendencias,
+    tr.bloquearConteudo18Sensivel,
+    tr.escondePostsComMidiaSensivelE,
+    tr.linkedinFocus,
+    tr.bloquearFeedDeNoticiasDoLinkedin,
+    tr.ocultaATimelineDePostagensPara,
+    tr.hudFlutuanteNosNavegadoresPilula,
+    tr.opacidadeDaPilulaAlfa,
+    tr.controlaATransparenciaDaPilulaRecolhida,
+    tr.tamanhoDaPilula,
+    tr.ajustaAEscalaDaPilulaE,
+    tr.aoEsconderPilulaMostrarIconeDe,
+    tr.quandoAtivoMinimizarTransformaAPilula,
+    ..._grayscaleSearchKeywords,
+    'filtro', 'filter', 'foco', 'focus', 'detox', 'grayscale', 'tons de cinza', 'preto e branco', 'youtube', 'shorts', 'reels', 'playables', 'sidebar', 'comentarios', 'comments', 'explore', 'feed', 'timeline', 'trending', 'twitter', 'x', 'reddit', 'tiktok', 'instagram', 'linkedin', 'steam', 'launcher', 'hud', 'pilula', 'pill', 'opacidade', 'escala', 'transicao', 'horario',
+  ];
+
+  List<String> _guardKeywords() => [
+    tr.protecaoPermanenteDoSistemaAntiBurla,
+    tr.protecaoDoSistemaAtivaTrancada,
+    tr.politicasForcadasAtivasEmChromeChromium,
+    tr.reAplicarPoliticasDoSistema,
+    tr.oChronosGuardGravaPoliticasPermanentes,
+    tr.oChronosGuardInstaladoPossuiPoliticas,
+    tr.ativarGuardViaPolkit1Clique,
+    tr.atualizarGuardViaPolkit1Clique,
+    tr.removerExtensaoVerificarAntiCheat,
+    'guard', 'polkit', 'politicas', 'policies', 'protecao', 'protection', 'sistema', 'system', 'anti-burla', 'root', 'sudo', 'trancada',
+  ];
+
+  List<String> _appModeKeywords() => [
+    tr.modoDoAplicativoCadastro,
+    tr.trocarModoRefazerCadastro,
+    'modo', 'mode', 'cadastro', 'parental', 'autocontrole', 'pin', 'onboarding', 'refazer', 'trocar',
+  ];
+
+  List<String> _antiCheatKeywords() => [
+    tr.antiCheatProtecaoContraBurlar,
+    tr.antiCheatAtivo,
+    tr.antiCheatOff,
+    tr.antiCheatDesativado,
+    tr.antiCheatAtivoDesafioStayfocusd,
+    tr.bloqueiaModificacoesDeRegrasAumentoDe,
+    tr.gerenciarAntiCheat,
+    tr.ativarAntiCheat,
+    tr.textosDoDesafio,
+    'anti-burla', 'anti-cheat', 'travamento', 'lock', 'desafio', 'challenge', 'nuke', 'textos', 'stayfocusd', 'gerenciar',
+  ];
+
+  List<String> _localDataKeywords() => [
+    tr.gerenciamentoDeDadosLocaisOffline,
+    tr.todasAsInformacoesRegrasETempos,
+    tr.zerarConsumoDiarioDeHoje,
+    tr.reiniciarBancoDeDadosCompleto,
+    tr.reiniciarBancoDeDados2,
+    tr.atencaoIssoIraApagarTodasAs,
+    tr.zerarTudo,
+    'dados', 'data', 'reset', 'sqlite', 'banco', 'zerar', 'consumo', 'limpar', 'apagar', 'reiniciar', 'restaurar',
+  ];
+
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
+    if (_loading && !_loadedOnce) {
       return const Center(child: CircularProgressIndicator());
     }
 
+    final tokens = context.tokens;
+    _visibleSections = 0;
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      key: const PageStorageKey('general-settings-scroll'),
+      padding: EdgeInsets.all(context.space(4)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(color: Colors.teal.shade900, borderRadius: BorderRadius.circular(10)),
-                child: const Icon(Icons.settings, color: Colors.tealAccent, size: 24),
+                padding: EdgeInsets.all(context.space(2)),
+                decoration: BoxDecoration(
+                  color: tokens.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(tokens.radiusSm),
+                  border: Border.all(color: tokens.primary.withValues(alpha: 0.3), width: tokens.borderWidth),
+                ),
+                child: Icon(Icons.settings, color: tokens.primary, size: context.space(6)),
               ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    tr.configuracoesGerais,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  Text(
-                    tr.ajustesDeNotificacoesExtensoesLocaisModo,
-                    style: TextStyle(color: Colors.white60, fontSize: 13),
-                  ),
-                ],
+              SizedBox(width: context.space(3)),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tr.configuracoesGerais,
+                      style: context.text.titleLarge?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
+                    ),
+                    Text(
+                      tr.ajustesDeNotificacoesExtensoesLocaisModo,
+                      style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 20),
+          SizedBox(height: context.space(4)),
+          _buildSearchField(),
+          SizedBox(height: context.space(4)),
 
           // 0. Aparência e Modo de Tema
-          _buildThemeCard(),
-          const SizedBox(height: 16),
+          _section(_appearanceKeywords(), AppearanceSection(
+            forceExpanded: _query.trim().isNotEmpty,
+            initiallyExpanded: true,
+            onModeChanged: (mode) => _changeTheme(mode),
+          )),
+
+          // 0.05 Idioma
+          _section(_languageKeywords(), _buildLanguageCard()),
 
           // 0.1 Versão e atualizações
-          _buildCard(
+          _section(_versionKeywords(), _buildCard(
+            id: 'version',
             title: tr.versaoEAtualizacoes,
             icon: Icons.system_update_alt,
-            iconColor: Colors.lightBlueAccent,
-            child: Row(
+            iconColor: tokens.info,
+            summary: 'v$appVersion',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Text(
-                    isReleaseBuild
-                        ? tr.chronosP0AsAtualizacoesSaoVerificadas(appVersion)
-                        : tr.chronosP0BuildDeDesenvolvimentoSem(appVersion),
-                    style: const TextStyle(fontSize: 13),
-                  ),
+                Text(
+                  isReleaseBuild
+                      ? tr.chronosP0AsAtualizacoesSaoVerificadas(appVersion)
+                      : tr.chronosP0BuildDeDesenvolvimentoSem(appVersion),
+                  style: context.text.bodyMedium?.copyWith(color: tokens.text),
                 ),
-                const SizedBox(width: 12),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.refresh, size: 16),
-                  label: Text(tr.procurarAtualizacoes),
-                  onPressed: () => checkAndPromptForUpdate(context, manual: true),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(foregroundColor: Colors.redAccent),
-                  icon: const Icon(Icons.delete_forever_outlined, size: 16),
-                  label: Text(tr.desinstalarChronos2),
-                  onPressed: () => showUninstallDialog(context),
+                SizedBox(height: context.space(3)),
+                Wrap(
+                  spacing: context.space(2),
+                  runSpacing: context.space(2),
+                  children: [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: Text(tr.procurarAtualizacoes),
+                      onPressed: () => checkAndPromptForUpdate(context, manual: true),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: tokens.danger,
+                        side: BorderSide(color: tokens.danger, width: tokens.borderWidth),
+                      ),
+                      icon: const Icon(Icons.delete_forever_outlined, size: 16),
+                      label: Text(tr.desinstalarChronos2),
+                      onPressed: () => showUninstallDialog(context),
+                    ),
+                  ],
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
-          const HolidaysCard(),
-          const SizedBox(height: 16),
-          const AdultFilterCard(),
-          const SizedBox(height: 16),
-          const TamperLogCard(),
+          )),
+          _section(_backupKeywords(), BackupCard(
+            forceExpanded: _query.trim().isNotEmpty,
+            antiCheatActive: _isAntiCheatActive,
+            onImported: _onBackupImported,
+          )),
+          _section(_holidaysKeywords(), HolidaysCard(
+            forceExpanded: _query.trim().isNotEmpty,
+          )),
+          _section(_adultFilterKeywords(), AdultFilterCard(
+            forceExpanded: _query.trim().isNotEmpty,
+          )),
+          _section(_tamperLogKeywords(), TamperLogCard(
+            forceExpanded: _query.trim().isNotEmpty,
+          )),
           if (_onboardingState?.appMode == 'PARENTAL') ...[
-            const SizedBox(height: 16),
-            _buildAccountProtectionCard(),
+            _section(_accountProtectionKeywords(), _buildAccountProtectionCard()),
           ],
-          const SizedBox(height: 16),
 
           // 1. Notificações de Desktop
-          _buildCard(
+          _section(_notificationsKeywords(), _buildCard(
+            id: 'notifications',
             title: tr.notificacoesDeDesktop,
             icon: Icons.notifications_active,
-            iconColor: Colors.amberAccent,
+            iconColor: tokens.warning,
             child: Column(
               children: [
+                _buildDesktopPillSection(),
+                Divider(height: context.space(6), color: tokens.border),
                 FutureBuilder<bool>(
                   future: _dndFuture ??= NotificationService.isDoNotDisturbOn(),
                   builder: (context, snap) {
                     if (snap.data != true) return const SizedBox.shrink();
                     return Container(
                       width: double.infinity,
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(10),
+                      margin: EdgeInsets.only(bottom: context.space(2)),
+                      padding: EdgeInsets.all(context.space(3)),
                       decoration: BoxDecoration(
-                        color: Colors.amber.shade900.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.amber.withValues(alpha: 0.4)),
+                        color: tokens.warning.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(tokens.radiusSm),
+                        border: Border.all(color: tokens.warning.withValues(alpha: 0.4), width: tokens.borderWidth),
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.do_not_disturb_on_outlined, color: Colors.amber, size: 18),
-                          const SizedBox(width: 8),
+                          Icon(Icons.do_not_disturb_on_outlined, color: tokens.warning, size: 18),
+                          SizedBox(width: context.space(2)),
                           Expanded(
                             child: Text(
                               tr.oModoNaoPerturbeDoSistema,
-                              style: TextStyle(fontSize: 12, color: Colors.amberAccent),
+                              style: context.text.bodySmall?.copyWith(color: tokens.warning),
                             ),
                           ),
                           TextButton(
@@ -731,10 +1361,9 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                   title: Text(tr.notificarInicioDeAppMonitorado),
                   subtitle: Text(
                     tr.exibeUmaNotificacaoNoDesktopAvisando,
-                    style: TextStyle(color: Colors.white60, fontSize: 12),
+                    style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
                   ),
                   value: _notifications.notifyOnAppMonitored,
-                  activeTrackColor: Colors.teal.shade800,
                   onChanged: (val) {
                     setState(() => _notifications.notifyOnAppMonitored = val);
                     _showSnack(
@@ -743,61 +1372,59 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                     );
                   },
                 ),
-                const Divider(color: Colors.white12, height: 1),
+                Divider(color: tokens.border, height: 1),
                 SwitchListTile(
                   title: Text(tr.alertasDeTempoDeTelaRestante),
                   subtitle: Text(
                     tr.avisosAutomaticosQuandoRestarem15m5m,
-                    style: TextStyle(color: Colors.white60, fontSize: 12),
+                    style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
                   ),
                   value: _notifications.notifyRemaining,
-                  activeTrackColor: Colors.teal.shade800,
                   onChanged: (val) {
                     setState(() => _notifications.notifyRemaining = val);
                   },
                 ),
-                const Divider(color: Colors.white12, height: 1),
+                Divider(color: tokens.border, height: 1),
                 SwitchListTile(
                   title: Text(tr.avisosPeriodicosDeUsoAtivo),
                   subtitle: Text(
                     tr.lembretesEmIntervalosRegularesExA,
-                    style: TextStyle(color: Colors.white60, fontSize: 12),
+                    style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
                   ),
                   value: _notifications.notifyPeriodic,
-                  activeTrackColor: Colors.teal.shade800,
                   onChanged: (val) {
                     setState(() => _notifications.notifyPeriodic = val);
                   },
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
+          )),
 
           // 2. Extensões & Proteção dos Navegadores (Fluxo Unificado)
-          _buildCard(
+          _section(_extensionsKeywords(), _buildCard(
+            id: 'extensions',
             title: tr.extensoesDosNavegadores,
             icon: Icons.extension,
-            iconColor: Colors.blueAccent,
+            iconColor: tokens.info,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   tr.protegeTodosOsNavegadoresDoDispositivo,
-                  style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
+                  style: context.text.bodyMedium?.copyWith(color: tokens.mutedText, height: 1.4),
                 ),
-                const SizedBox(height: 12),
+                SizedBox(height: context.space(3)),
                 BrowserSetupFlowStepper(
                   hasPackages: _browsers.isNotEmpty || (_guardStatus?.isInstalled == true),
                   guardStatus: _guardStatus,
                   browsers: _browsers,
                 ),
-                const SizedBox(height: 14),
+                SizedBox(height: context.space(3)),
                 Text(
                   tr.navegadoresDetectadosNoSistema,
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.white),
+                  style: context.text.labelMedium?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: context.space(2)),
                 BrowserStatusChipsWrap(
                   browsers: _browsers,
                   onFeedback: _showSnack,
@@ -813,39 +1440,35 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                   },
                 ),
                 if (_extensionsRemovedByUser) ...[
-                  const SizedBox(height: 12),
+                  SizedBox(height: context.space(3)),
                   Container(
-                    padding: const EdgeInsets.all(10),
+                    padding: EdgeInsets.all(context.space(3)),
                     decoration: BoxDecoration(
-                      color: Colors.amber.shade900.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.amber.withValues(alpha: 0.4)),
+                      color: tokens.warning.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(tokens.radiusSm),
+                      border: Border.all(color: tokens.warning.withValues(alpha: 0.4), width: tokens.borderWidth),
                     ),
                     child: Row(
                       children: [
-                        Icon(Icons.info_outline, color: Colors.amber, size: 18),
-                        SizedBox(width: 8),
+                        Icon(Icons.info_outline, color: tokens.warning, size: 18),
+                        SizedBox(width: context.space(2)),
                         Expanded(
                           child: Text(
                             tr.extensaoRemovidaAposVerificacaoAntiCheat,
-                            style: TextStyle(fontSize: 12, color: Colors.amberAccent),
+                            style: context.text.bodySmall?.copyWith(color: tokens.warning),
                           ),
                         ),
                       ],
                     ),
                   ),
                 ],
-                const SizedBox(height: 16),
+                SizedBox(height: context.space(4)),
                 FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Colors.blueAccent.shade700,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  ),
                   icon: _installingExtensions
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 16,
                           height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          child: CircularProgressIndicator(strokeWidth: 2, color: tokens.onPrimary),
                         )
                       : const Icon(Icons.security_update_good, size: 18),
                   label: Text(
@@ -870,7 +1493,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                           }
                         },
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: context.space(2)),
                 ManualBrowserFallbackTile(
                   browsers: _browsers,
                   onFeedback: _showSnack,
@@ -878,50 +1501,52 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                   onShowFirefoxGuide: _showFirefoxGuideDialog,
                   onShowGuardTerminal: _showGuardInstallDialog,
                 ),
-                const Divider(height: 28),
+                Divider(height: context.space(7), color: tokens.border),
                 _buildExtensionUpdateSection(),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
+          )),
 
-          // 2.3 Filtros de Conteúdo Anti-Distração (Estilo StayFocusd)
-          _buildFocusFiltersCard(),
-          const SizedBox(height: 16),
+          // 2.2 Filtros de Conteúdo Anti-Distração (inclui Detox Global com Tons de Cinza)
+          _section(_focusFiltersKeywords(), _buildFocusFiltersCard()),
 
           // 2.5 Proteção Permanente do Sistema (Anti-Burla & Remoção Anti-Burla)
-          _buildCard(
+          _section(_guardKeywords(), _buildCard(
+            id: 'guard',
             title: tr.protecaoPermanenteDoSistemaAntiBurla,
             icon: Icons.security,
-            iconColor: Colors.tealAccent,
+            iconColor: tokens.primary,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (_guardStatus?.isFullyActive == true) ...[
                   Container(
-                    padding: const EdgeInsets.all(12),
+                    padding: EdgeInsets.all(context.space(3)),
                     decoration: BoxDecoration(
-                      color: Colors.teal.shade900.withValues(alpha: 0.3),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.tealAccent.withValues(alpha: 0.4)),
+                      color: tokens.success.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(tokens.radiusSm),
+                      border: Border.all(color: tokens.success.withValues(alpha: 0.4), width: tokens.borderWidth),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(Icons.verified_user, color: Colors.tealAccent, size: 22),
-                        SizedBox(width: 10),
+                        Icon(Icons.verified_user, color: tokens.success, size: 22),
+                        SizedBox(width: context.space(2)),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
                                 tr.protecaoDoSistemaAtivaTrancada,
-                                style: TextStyle(fontWeight: FontWeight.bold, color: Colors.tealAccent, fontSize: 13),
+                                style: context.text.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                  color: tokens.success,
+                                ),
                               ),
-                              SizedBox(height: 4),
+                              SizedBox(height: context.space(1)),
                               Text(
                                 tr.politicasForcadasAtivasEmChromeChromium,
-                                style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.3),
+                                style: context.text.bodySmall?.copyWith(color: tokens.mutedText, height: 1.3),
                               ),
                             ],
                           ),
@@ -929,13 +1554,12 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  SizedBox(height: context.space(3)),
                   Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
+                    spacing: context.space(2),
+                    runSpacing: context.space(2),
                     children: [
                       OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(foregroundColor: Colors.tealAccent),
                         icon: const Icon(Icons.refresh, size: 16),
                         label: Text(tr.reAplicarPoliticasDoSistema),
                         onPressed: () async {
@@ -950,21 +1574,21 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                       // Release: the only way out is "Desinstalar Chronos" (removes everything);
                       // removing just the extension is a dev-only tool.
                       if (ChronosProfile.isDev)
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.redAccent,
-                          side: const BorderSide(color: Colors.redAccent),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: tokens.danger,
+                            side: BorderSide(color: tokens.danger, width: tokens.borderWidth),
+                          ),
+                          icon: _removingExtensions
+                              ? SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: tokens.danger),
+                                )
+                              : const Icon(Icons.delete_forever_outlined, size: 16),
+                          label: Text(_removingExtensions ? tr.removendo : tr.removerExtensaoVerificarAntiCheat),
+                          onPressed: _removingExtensions ? null : _handleRemoveExtensionsWithAntiCheat,
                         ),
-                        icon: _removingExtensions
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.redAccent),
-                              )
-                            : const Icon(Icons.delete_forever_outlined, size: 16),
-                        label: Text(_removingExtensions ? tr.removendo : tr.removerExtensaoVerificarAntiCheat),
-                        onPressed: _removingExtensions ? null : _handleRemoveExtensionsWithAntiCheat,
-                      ),
                     ],
                   ),
                 ] else ...[
@@ -972,15 +1596,14 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                     _guardStatus?.isGuardOutdated == true
                         ? tr.oChronosGuardInstaladoPossuiPoliticas
                         : tr.oChronosGuardGravaPoliticasPermanentes,
-                    style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
+                    style: context.text.bodyMedium?.copyWith(color: tokens.mutedText, height: 1.4),
                   ),
-                  const SizedBox(height: 12),
+                  SizedBox(height: context.space(3)),
                   Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
+                    spacing: context.space(2),
+                    runSpacing: context.space(2),
                     children: [
                       FilledButton.icon(
-                        style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
                         icon: const Icon(Icons.admin_panel_settings, size: 16),
                         label: Text(
                           _guardStatus?.isGuardOutdated == true
@@ -1007,14 +1630,14 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                       if (!_extensionsRemovedByUser && ChronosProfile.isDev)
                         OutlinedButton.icon(
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.redAccent,
-                            side: const BorderSide(color: Colors.redAccent),
+                            foregroundColor: tokens.danger,
+                            side: BorderSide(color: tokens.danger, width: tokens.borderWidth),
                           ),
                           icon: _removingExtensions
-                              ? const SizedBox(
+                              ? SizedBox(
                                   width: 16,
                                   height: 16,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.redAccent),
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: tokens.danger),
                                 )
                               : const Icon(Icons.delete_forever_outlined, size: 16),
                           label: Text(tr.removerExtensaoVerificarAntiCheat),
@@ -1025,14 +1648,15 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                 ],
               ],
             ),
-          ),
-          const SizedBox(height: 16),
+          )),
 
           // 3. Modo do Aplicativo
-          _buildCard(
+          _section(_appModeKeywords(), _buildCard(
+            id: 'app_mode',
             title: tr.modoDoAplicativoCadastro,
             icon: Icons.psychology,
-            iconColor: Colors.purpleAccent,
+            iconColor: tokens.accent,
+            summary: _onboardingState?.appMode == 'PARENTAL' ? 'Controle Parental' : 'Auto-Controle',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1044,14 +1668,14 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                       children: [
                         Text(
                           tr.modoAtivoP0(_onboardingState?.appMode == "PARENTAL" ? "Controle Parental" : "Auto-Controle"),
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                          style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
                         ),
-                        const SizedBox(height: 4),
+                        SizedBox(height: context.space(1)),
                         Text(
                           _onboardingState?.appMode == 'PARENTAL'
                               ? tr.configuradoComPinEProtecaoParental
                               : tr.focadoEmAutonomiaComprometimentoPessoalE,
-                          style: const TextStyle(color: Colors.white60, fontSize: 12),
+                          style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
                         ),
                       ],
                     );
@@ -1065,7 +1689,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                     if (isNarrow) {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [textColumn, const SizedBox(height: 12), button],
+                        children: [textColumn, SizedBox(height: context.space(3)), button],
                       );
                     }
 
@@ -1073,7 +1697,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Expanded(child: textColumn),
-                        const SizedBox(width: 16),
+                        SizedBox(width: context.space(4)),
                         button,
                       ],
                     );
@@ -1081,51 +1705,50 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
+          )),
 
           // 4. Anti-Burla & Travamento
-          _buildCard(
+          _section(_antiCheatKeywords(), _buildCard(
+            id: 'anti_cheat',
             title: tr.antiCheatProtecaoContraBurlar,
             icon: Icons.shield,
-            iconColor: Colors.deepOrangeAccent,
+            iconColor: tokens.warning,
+            summary: _antiCheatState?.isActive == true ? tr.antiCheatAtivo : tr.antiCheatOff,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _antiCheatState?.isActive == true
-                                ? (_antiCheatState?.mode == 'NUKE'
-                                      ? tr.modoNukeAtivoP0SRestantes(_antiCheatState?.nukeRemainingSeconds ?? 0)
-                                      : tr.antiCheatAtivoDesafioStayfocusd)
-                                : tr.antiCheatDesativado,
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                              color: _antiCheatState?.isActive == true ? Colors.deepOrangeAccent : Colors.white70,
-                            ),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isNarrow = constraints.maxWidth < 520;
+                    final statusColumn = Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _antiCheatState?.isActive == true
+                              ? (_antiCheatState?.mode == 'NUKE'
+                                    ? tr.modoNukeAtivoP0SRestantes(_antiCheatState?.nukeRemainingSeconds ?? 0)
+                                    : tr.antiCheatAtivoDesafioStayfocusd)
+                              : tr.antiCheatDesativado,
+                          style: context.text.titleSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: _antiCheatState?.isActive == true ? tokens.warning : tokens.text,
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            tr.bloqueiaModificacoesDeRegrasAumentoDe,
-                            style: TextStyle(color: Colors.white60, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _antiCheatState?.isActive == true
-                            ? Colors.deepOrange.shade800
-                            : Colors.teal.shade800,
-                      ),
+                        ),
+                        SizedBox(height: context.space(1)),
+                        Text(
+                          tr.bloqueiaModificacoesDeRegrasAumentoDe,
+                          style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                        ),
+                      ],
+                    );
+
+                    final manageButton = FilledButton.icon(
+                      style: _antiCheatState?.isActive == true
+                          ? FilledButton.styleFrom(
+                              backgroundColor: tokens.danger,
+                              foregroundColor: tokens.onDanger,
+                            )
+                          : null,
                       icon: const Icon(Icons.security, size: 16),
                       label: Text(_antiCheatState?.isActive == true ? tr.gerenciarAntiCheat : tr.ativarAntiCheat),
                       onPressed: () {
@@ -1139,10 +1762,26 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                           ),
                         );
                       },
-                    ),
-                  ],
+                    );
+
+                    if (isNarrow) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [statusColumn, SizedBox(height: context.space(3)), manageButton],
+                      );
+                    }
+
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(child: statusColumn),
+                        SizedBox(width: context.space(3)),
+                        manageButton,
+                      ],
+                    );
+                  },
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: context.space(2)),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.edit_note, size: 16),
                   label: Text(tr.textosDoDesafio),
@@ -1152,70 +1791,88 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
+          )),
 
           // 5. Dados & Resets (dev only: in release they would reset screen time and rules)
           if (ChronosProfile.isDev)
-          _buildCard(
-            title: tr.gerenciamentoDeDadosLocaisOffline,
-            icon: Icons.storage,
-            iconColor: Colors.cyanAccent,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  tr.todasAsInformacoesRegrasETempos,
-                  style: TextStyle(color: Colors.white60, fontSize: 12),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    FilledButton.tonalIcon(
-                      icon: const Icon(Icons.history_toggle_off, size: 16),
-                      label: Text(tr.zerarConsumoDiarioDeHoje),
-                      onPressed: () async {
-                        final res = await resetDailyUsage();
-                        _showSnack(res.message, res.success);
-                        widget.onSettingsChanged();
-                      },
-                    ),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(foregroundColor: Colors.redAccent),
-                      icon: const Icon(Icons.restore, size: 16),
-                      label: Text(tr.reiniciarBancoDeDadosCompleto),
-                      onPressed: () async {
-                        final confirm = await showDialog<bool>(
-                          context: context,
-                          builder: (ctx) => AlertDialog(
-                            title: Text(tr.reiniciarBancoDeDados2),
-                            content: Text(
-                              tr.atencaoIssoIraApagarTodasAs,
-                            ),
-                            actions: [
-                              TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr.cancelar)),
-                              FilledButton(
-                                style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
-                                onPressed: () => Navigator.pop(ctx, true),
-                                child: Text(tr.zerarTudo),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (confirm == true) {
-                          final res = await resetDatabaseFull();
+            _section(_localDataKeywords(), _buildCard(
+              id: 'local_data',
+              title: tr.gerenciamentoDeDadosLocaisOffline,
+              icon: Icons.storage,
+              iconColor: tokens.info,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tr.todasAsInformacoesRegrasETempos,
+                    style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                  ),
+                  SizedBox(height: context.space(3)),
+                  Wrap(
+                    spacing: context.space(2),
+                    runSpacing: context.space(2),
+                    children: [
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.history_toggle_off, size: 16),
+                        label: Text(tr.zerarConsumoDiarioDeHoje),
+                        onPressed: () async {
+                          final res = await resetDailyUsage();
                           _showSnack(res.message, res.success);
                           widget.onSettingsChanged();
-                        }
-                      },
-                    ),
-                  ],
+                        },
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: tokens.danger,
+                          side: BorderSide(color: tokens.danger, width: tokens.borderWidth),
+                        ),
+                        icon: const Icon(Icons.restore, size: 16),
+                        label: Text(tr.reiniciarBancoDeDadosCompleto),
+                        onPressed: () async {
+                          final confirm = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: Text(tr.reiniciarBancoDeDados2),
+                              content: Text(
+                                tr.atencaoIssoIraApagarTodasAs,
+                                style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+                              ),
+                              actions: [
+                                TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr.cancelar)),
+                                FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: tokens.danger,
+                                    foregroundColor: tokens.onDanger,
+                                  ),
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: Text(tr.zerarTudo),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirm == true) {
+                            final res = await resetDatabaseFull();
+                            _showSnack(res.message, res.success);
+                            widget.onSettingsChanged();
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            )),
+          if (_visibleSections == 0)
+            Padding(
+              padding: EdgeInsets.symmetric(vertical: context.space(6)),
+              child: Center(
+                child: Text(
+                  tr.configBuscarNenhum(_query.trim()),
+                  textAlign: TextAlign.center,
+                  style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
                 ),
-              ],
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -1225,68 +1882,74 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     await ChronosGuardService.prepareStaging();
     final cmd = ChronosGuardService.getInstallCliCommand();
     if (!mounted) return;
+    final tokens = context.tokens;
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Row(
           children: [
-            Icon(Icons.admin_panel_settings, color: Colors.tealAccent),
-            SizedBox(width: 8),
-            Text(tr.instalarProtecaoPermanente),
+            Icon(Icons.admin_panel_settings, color: tokens.primary),
+            SizedBox(width: context.space(2)),
+            Expanded(child: Text(tr.instalarProtecaoPermanente)),
           ],
         ),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 540),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                tr.estaEtapaConfiguraOsArquivosDe,
-                style: TextStyle(fontSize: 12, color: Colors.white70, height: 1.4),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                tr.comoDesejaProsseguir,
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.tealAccent),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                tr.opcao1CliqueEmAbrirTerminal,
-                style: TextStyle(fontSize: 12, color: Colors.white70, height: 1.4),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.black45,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.white24),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tr.estaEtapaConfiguraOsArquivosDe,
+                  style: context.text.bodySmall?.copyWith(color: tokens.mutedText, height: 1.4),
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        cmd,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Colors.tealAccent),
-                        overflow: TextOverflow.ellipsis,
+                SizedBox(height: context.space(3)),
+                Text(
+                  tr.comoDesejaProsseguir,
+                  style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
+                ),
+                SizedBox(height: context.space(2)),
+                Text(
+                  tr.opcao1CliqueEmAbrirTerminal,
+                  style: context.text.bodySmall?.copyWith(color: tokens.mutedText, height: 1.4),
+                ),
+                SizedBox(height: context.space(3)),
+                Container(
+                  padding: EdgeInsets.symmetric(horizontal: context.space(3), vertical: context.space(2)),
+                  decoration: BoxDecoration(
+                    color: tokens.mutedBg,
+                    borderRadius: BorderRadius.circular(tokens.radiusSm),
+                    border: Border.all(color: tokens.border, width: tokens.borderWidth),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          cmd,
+                          style: context.text.labelSmall?.copyWith(
+                            fontFamily: tokens.fontMono,
+                            color: tokens.text,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.copy, size: 16, color: Colors.tealAccent),
-                      tooltip: tr.copiarComando,
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: cmd));
-                        ScaffoldMessenger.of(
-                          context,
-                        ).showSnackBar(SnackBar(content: Text(tr.comandoCopiadoParaAAreaDe)));
-                      },
-                    ),
-                  ],
+                      IconButton(
+                        icon: Icon(Icons.copy, size: 16, color: tokens.primary),
+                        tooltip: tr.copiarComando,
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: cmd));
+                          ScaffoldMessenger.of(
+                            context,
+                          ).showSnackBar(SnackBar(content: Text(tr.comandoCopiadoParaAAreaDe)));
+                        },
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -1310,7 +1973,6 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             },
           ),
           FilledButton.icon(
-            style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
             icon: const Icon(Icons.terminal, size: 16),
             label: Text(tr.abrirTerminal),
             onPressed: () async {
@@ -1333,91 +1995,94 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   Future<void> _showChromeGuideDialog() async {
     final path = BrowserExtensionInstaller.getCanonicalExtensionDir();
     if (!mounted) return;
+    final tokens = context.tokens;
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Row(
           children: [
-            Icon(Icons.extension, color: Colors.blueAccent),
-            SizedBox(width: 8),
-            Text(tr.ativarNoGoogleChrome),
+            Icon(Icons.extension, color: tokens.info),
+            SizedBox(width: context.space(2)),
+            Expanded(child: Text(tr.ativarNoGoogleChrome)),
           ],
         ),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 540),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.blueAccent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.3)),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.info_outline, color: Colors.blueAccent, size: 20),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        tr.oGoogleChromeOficialBloqueiaInjecoes,
-                        style: TextStyle(fontSize: 12, color: Colors.white70, height: 1.4),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: EdgeInsets.all(context.space(3)),
+                  decoration: BoxDecoration(
+                    color: tokens.info.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(tokens.radiusSm),
+                    border: Border.all(color: tokens.info.withValues(alpha: 0.35), width: tokens.borderWidth),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.info_outline, color: tokens.info, size: 20),
+                      SizedBox(width: context.space(2)),
+                      Expanded(
+                        child: Text(
+                          tr.oGoogleChromeOficialBloqueiaInjecoes,
+                          style: context.text.bodySmall?.copyWith(color: tokens.text, height: 1.4),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                tr.passoAPassoRapido,
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.tealAccent),
-              ),
-              const SizedBox(height: 10),
-              _buildStepItem(
-                '1',
-                tr.cliqueNoBotaoAbrirChromeAbaixo,
-              ),
-              const SizedBox(height: 8),
-              _buildStepItem('2', tr.noChromeAtiveAChaveModo),
-              const SizedBox(height: 8),
-              _buildStepItem('3', tr.cliqueNoBotaoCarregarSemCompactacao),
-              const SizedBox(height: 8),
-              _buildStepItem('4', tr.pressioneCtrlVOuSelecioneA),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.black38,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.white24),
+                SizedBox(height: context.space(4)),
+                Text(
+                  tr.passoAPassoRapido,
+                  style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        path,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Colors.tealAccent),
-                        overflow: TextOverflow.ellipsis,
+                SizedBox(height: context.space(2)),
+                _buildStepItem(ctx, '1', tr.cliqueNoBotaoAbrirChromeAbaixo),
+                SizedBox(height: context.space(2)),
+                _buildStepItem(ctx, '2', tr.noChromeAtiveAChaveModo),
+                SizedBox(height: context.space(2)),
+                _buildStepItem(ctx, '3', tr.cliqueNoBotaoCarregarSemCompactacao),
+                SizedBox(height: context.space(2)),
+                _buildStepItem(ctx, '4', tr.pressioneCtrlVOuSelecioneA),
+                SizedBox(height: context.space(3)),
+                Container(
+                  padding: EdgeInsets.symmetric(horizontal: context.space(3), vertical: context.space(2)),
+                  decoration: BoxDecoration(
+                    color: tokens.mutedBg,
+                    borderRadius: BorderRadius.circular(tokens.radiusSm),
+                    border: Border.all(color: tokens.border, width: tokens.borderWidth),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          path,
+                          style: context.text.labelSmall?.copyWith(
+                            fontFamily: tokens.fontMono,
+                            color: tokens.text,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.copy, size: 16, color: Colors.tealAccent),
-                      tooltip: tr.copiarCaminho,
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: path));
-                        ScaffoldMessenger.of(
-                          context,
-                        ).showSnackBar(SnackBar(content: Text(tr.caminhoCopiadoParaAAreaDe)));
-                      },
-                    ),
-                  ],
+                      IconButton(
+                        icon: Icon(Icons.copy, size: 16, color: tokens.primary),
+                        tooltip: tr.copiarCaminho,
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: path));
+                          ScaffoldMessenger.of(
+                            context,
+                          ).showSnackBar(SnackBar(content: Text(tr.caminhoCopiadoParaAAreaDe)));
+                        },
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -1428,29 +2093,21 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             onPressed: () async {
               final zip = await BrowserExtensionInstaller.exportExtensionZipToDownloads();
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(zip != null ? tr.arquivoSalvoEmP0(zip) : tr.erroAoGerarZipParaDownloads),
-                    backgroundColor: zip != null ? Colors.teal.shade700 : Colors.red.shade800,
-                  ),
+                _showSnack(
+                  zip != null ? tr.arquivoSalvoEmP0(zip) : tr.erroAoGerarZipParaDownloads,
+                  zip != null,
                 );
               }
             },
           ),
           FilledButton.icon(
-            style: FilledButton.styleFrom(backgroundColor: Colors.blueAccent.shade700),
             icon: const Icon(Icons.open_in_browser, size: 16),
             label: Text(tr.abrirChrome),
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: path));
               await BrowserExtensionInstaller.launchGoogleChromeWithExtensionGuide();
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(tr.chromeAbertoCaminhoCopiadoParaA),
-                    backgroundColor: Colors.teal,
-                  ),
-                );
+                _showSnack(tr.chromeAbertoCaminhoCopiadoParaA, true);
               }
             },
           ),
@@ -1462,67 +2119,68 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   void _showFirefoxGuideDialog() {
     final path = BrowserExtensionInstaller.getFirefoxExtensionDir();
     final manifestPath = '$path/manifest.json';
+    final tokens = context.tokens;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161922),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
-            Icon(Icons.extension, color: Colors.orangeAccent),
-            SizedBox(width: 10),
-            Text(tr.ativarExtensaoNoFirefox, style: TextStyle(color: Colors.white, fontSize: 17)),
+            Icon(Icons.extension, color: tokens.warning),
+            SizedBox(width: context.space(2)),
+            Expanded(child: Text(tr.ativarExtensaoNoFirefox)),
           ],
         ),
-        content: SizedBox(
-          width: 520,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                tr.noFirefoxReleasePadraoAMozilla,
-                style: TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-              const SizedBox(height: 14),
-              _buildStepItem('1', tr.cliqueNoBotaoAbrirFirefoxAbaixo),
-              const SizedBox(height: 8),
-              _buildStepItem('2', tr.cliqueNoBotaoCarregarExtensaoTemporaria),
-              const SizedBox(height: 8),
-              _buildStepItem(
-                '3',
-                tr.selecioneOArquivoManifestJsonNa,
-              ),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.black38,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.white24),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tr.noFirefoxReleasePadraoAMozilla,
+                  style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        manifestPath,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Colors.orangeAccent),
-                        overflow: TextOverflow.ellipsis,
+                SizedBox(height: context.space(3)),
+                _buildStepItem(ctx, '1', tr.cliqueNoBotaoAbrirFirefoxAbaixo),
+                SizedBox(height: context.space(2)),
+                _buildStepItem(ctx, '2', tr.cliqueNoBotaoCarregarExtensaoTemporaria),
+                SizedBox(height: context.space(2)),
+                _buildStepItem(ctx, '3', tr.selecioneOArquivoManifestJsonNa),
+                SizedBox(height: context.space(3)),
+                Container(
+                  padding: EdgeInsets.symmetric(horizontal: context.space(3), vertical: context.space(2)),
+                  decoration: BoxDecoration(
+                    color: tokens.mutedBg,
+                    borderRadius: BorderRadius.circular(tokens.radiusSm),
+                    border: Border.all(color: tokens.border, width: tokens.borderWidth),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          manifestPath,
+                          style: context.text.labelSmall?.copyWith(
+                            fontFamily: tokens.fontMono,
+                            color: tokens.text,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.copy, size: 16, color: Colors.orangeAccent),
-                      tooltip: tr.copiarCaminho,
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: manifestPath));
-                        ScaffoldMessenger.of(context)
-                            .showSnackBar(SnackBar(content: Text(tr.caminhoDoManifestJsonCopiado)));
-                      },
-                    ),
-                  ],
+                      IconButton(
+                        icon: Icon(Icons.copy, size: 16, color: tokens.warning),
+                        tooltip: tr.copiarCaminho,
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: manifestPath));
+                          ScaffoldMessenger.of(context)
+                              .showSnackBar(SnackBar(content: Text(tr.caminhoDoManifestJsonCopiado)));
+                        },
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -1533,29 +2191,21 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             onPressed: () async {
               final xpi = await BrowserExtensionInstaller.exportFirefoxExtensionZipToDownloads();
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(xpi != null ? tr.arquivoSalvoEmP0(xpi) : tr.erroAoGerarXpiParaDownloads),
-                    backgroundColor: xpi != null ? Colors.teal.shade700 : Colors.red.shade800,
-                  ),
+                _showSnack(
+                  xpi != null ? tr.arquivoSalvoEmP0(xpi) : tr.erroAoGerarXpiParaDownloads,
+                  xpi != null,
                 );
               }
             },
           ),
           FilledButton.icon(
-            style: FilledButton.styleFrom(backgroundColor: Colors.orange.shade800),
             icon: const Icon(Icons.open_in_browser, size: 16),
             label: Text(tr.abrirFirefox),
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: manifestPath));
               await BrowserExtensionInstaller.launchFirefoxWithExtensionGuide();
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(tr.firefoxAbertoCaminhoCopiadoParaA),
-                    backgroundColor: Colors.teal,
-                  ),
-                );
+                _showSnack(tr.firefoxAbertoCaminhoCopiadoParaA, true);
               }
             },
           ),
@@ -1564,7 +2214,8 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     );
   }
 
-  static Widget _buildStepItem(String number, String text) {
+  static Widget _buildStepItem(BuildContext context, String number, String text) {
+    final tokens = context.tokens;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1572,73 +2223,62 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
           width: 20,
           height: 20,
           alignment: Alignment.center,
-          decoration: const BoxDecoration(color: Colors.blueAccent, shape: BoxShape.circle),
+          decoration: BoxDecoration(color: tokens.primary, shape: BoxShape.circle),
           child: Text(
             number,
-            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+            style: context.text.labelSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+              fontFamily: tokens.fontMono,
+              color: tokens.onPrimary,
+            ),
           ),
         ),
-        const SizedBox(width: 8),
+        SizedBox(width: context.space(2)),
         Expanded(
-          child: Text(text, style: const TextStyle(fontSize: 12, color: Colors.white70, height: 1.3)),
+          child: Text(
+            text,
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText, height: 1.3),
+          ),
         ),
       ],
     );
   }
 
-  Widget _buildThemeCard() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  Widget _buildLanguageCard() {
+    final tokens = context.tokens;
+    final langLabel = kAppLanguages
+        .firstWhere((l) => l.$1 == _primaryLanguage, orElse: () => ('', _primaryLanguage))
+        .$2;
 
     return _buildCard(
-      title: tr.aparenciaModoDeTema,
-      icon: Icons.palette_outlined,
-      iconColor: Colors.cyanAccent,
+      id: 'language',
+      title: tr.idiomaPrincipalTagsAutocompleteSteamApi,
+      icon: Icons.translate_outlined,
+      iconColor: tokens.info,
+      summary: langLabel,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            tr.personalizeOTemaVisualDoChronos,
-            style: TextStyle(color: isDark ? Colors.white70 : Colors.black87, fontSize: 13),
-          ),
-          const SizedBox(height: 14),
-          SegmentedButton<String>(
-            segments: [
-              ButtonSegment(value: 'dark', icon: Icon(Icons.dark_mode_outlined, size: 18), label: Text(tr.modoEscuro)),
-              ButtonSegment(value: 'light', icon: Icon(Icons.light_mode_outlined, size: 18), label: Text(tr.modoClaro)),
-              ButtonSegment(
-                value: 'system',
-                icon: Icon(Icons.settings_brightness_outlined, size: 18),
-                label: Text(tr.sistema),
-              ),
-            ],
-            selected: {_currentTheme},
-            onSelectionChanged: (val) {
-              if (val.isNotEmpty) {
-                _changeTheme(val.first);
-              }
-            },
-          ),
-          const SizedBox(height: 18),
-          Text(
-            tr.idiomaPrincipalTagsAutocompleteSteamApi,
-            style: TextStyle(color: isDark ? Colors.white : Colors.black87, fontWeight: FontWeight.w600, fontSize: 13),
-          ),
-          const SizedBox(height: 4),
-          Text(
             tr.asTagsSaoEnviadasEmIngles,
-            style: TextStyle(color: isDark ? Colors.white60 : Colors.black54, fontSize: 12),
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: context.space(2)),
           DropdownButtonFormField<String>(
+            key: ValueKey(_primaryLanguage),
             initialValue: kAppLanguages.any((l) => l.$1 == _primaryLanguage) ? _primaryLanguage : 'pt-BR',
             isDense: true,
+            isExpanded: true,
             decoration: const InputDecoration(
               prefixIcon: Icon(Icons.translate_outlined, size: 18),
-              border: OutlineInputBorder(),
               isDense: true,
             ),
             items: [
-              for (final (code, label) in kAppLanguages) DropdownMenuItem(value: code, child: Text(label)),
+              for (final (code, label) in kAppLanguages)
+                DropdownMenuItem(
+                  value: code,
+                  child: Text(label, overflow: TextOverflow.ellipsis),
+                ),
             ],
             onChanged: (val) {
               if (val != null) _changePrimaryLanguage(val);
@@ -1677,44 +2317,203 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
 
   /// Parental mode: a child account with admin rights can remove Chronos as root.
   Widget _buildAccountProtectionCard() {
+    final tokens = context.tokens;
     final st = ChronosGuardService.accountProtectionStatus();
     final ok = st.isProtected || !st.isAdmin;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              Icon(ok ? Icons.verified_user : Icons.admin_panel_settings,
-                  color: ok ? Colors.tealAccent : Colors.orangeAccent, size: 20),
-              const SizedBox(width: 8),
-              Text(tr.contaDaCriancaProtegida, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-            ]),
-            const SizedBox(height: 6),
-            Text(
-              st.isProtected
-                  ? tr.contaProtegidaDescricao(st.user)
-                  : st.isAdmin
-                      ? tr.contaEhAdministradoraAviso(st.user)
-                      : tr.contaSemAdministrador(st.user),
-              style: const TextStyle(fontSize: 12, color: Colors.white70),
+    return _buildCard(
+      id: 'account_protection',
+      title: tr.contaDaCriancaProtegida,
+      icon: ok ? Icons.verified_user : Icons.admin_panel_settings,
+      iconColor: ok ? tokens.success : tokens.warning,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            st.isProtected
+                ? tr.contaProtegidaDescricao(st.user)
+                : st.isAdmin
+                    ? tr.contaEhAdministradoraAviso(st.user)
+                    : tr.contaSemAdministrador(st.user),
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+          ),
+          if (st.isAdmin || st.isProtected) ...[
+            SizedBox(height: context.space(2)),
+            OutlinedButton.icon(
+              icon: Icon(st.isProtected ? Icons.lock_open : Icons.lock, size: 16),
+              label: Text(st.isProtected ? tr.devolverAdministrador : tr.protegerEstaConta),
+              onPressed: () async {
+                final err = await ChronosGuardService.setAccountProtection(!st.isProtected);
+                _showSnack(err ?? tr.feitoValeNoProximoLogin, err == null);
+                if (mounted) setState(() {});
+              },
             ),
-            const SizedBox(height: 10),
-            if (st.isAdmin || st.isProtected)
-              OutlinedButton.icon(
-                icon: Icon(st.isProtected ? Icons.lock_open : Icons.lock, size: 16),
-                label: Text(st.isProtected ? tr.devolverAdministrador : tr.protegerEstaConta),
-                onPressed: () async {
-                  final err = await ChronosGuardService.setAccountProtection(!st.isProtected);
-                  _showSnack(err ?? tr.feitoValeNoProximoLogin, err == null);
-                  if (mounted) setState(() {});
-                },
-              ),
           ],
-        ),
+        ],
       ),
     );
+  }
+
+  /// The desktop pill (drawn by the daemon; replaced the browser pill).
+  Widget _buildDesktopPillSection() {
+    final tokens = context.tokens;
+    final on = _safeBool(getDesktopPillEnabled, true);
+    final f = _focusFilters;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.timer_outlined),
+          title: Text(tr.pilulaNaAreaDeTrabalho, style: context.text.bodyLarge),
+          subtitle: Text(
+            tr.pilulaNaAreaDeTrabalhoDescricao,
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+          ),
+          value: on,
+          onChanged: (v) async {
+            await setDesktopPillEnabled(enabled: v);
+            if (mounted) setState(() {});
+          },
+        ),
+        if (on) ...[
+          SwitchListTile(
+            contentPadding: EdgeInsets.only(left: context.space(6)),
+            dense: true,
+            title: Text(tr.pilulaEsconderSemContagem, style: context.text.bodyMedium),
+            value: _safeBool(getDesktopPillAutohide, false),
+            onChanged: (v) async {
+              await setDesktopPillAutohide(enabled: v);
+              if (mounted) setState(() {});
+            },
+          ),
+          SwitchListTile(
+            key: const Key('pill_auto_hide_fullscreen_switch'),
+            contentPadding: EdgeInsets.only(left: context.space(6)),
+            dense: true,
+            title: Text(tr.pilulaEsconderTelaCheiaCompartilhamento, style: context.text.bodyMedium),
+            subtitle: Text(
+              tr.pilulaEsconderTelaCheiaCompartilhamentoDescricao,
+              style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
+            ),
+            value: _pillAutoHideFullscreen,
+            onChanged: (v) async {
+              setState(() => _pillAutoHideFullscreen = v);
+              await _setPillAutoHideFullscreen(v);
+            },
+          ),
+          if (f != null) ...[
+            SwitchListTile(
+              contentPadding: EdgeInsets.only(left: context.space(6)),
+              dense: true,
+              title: Text(tr.pilulaOlhoAoEsconder, style: context.text.bodyMedium),
+              subtitle: Text(
+                tr.pilulaOlhoAoEsconderDescricao,
+                style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
+              ),
+              value: f.hudHideToEye,
+              onChanged: (v) => _toggleFocusFilter(hudHideToEye: v),
+            ),
+            Padding(
+              padding: EdgeInsets.only(left: context.space(6), top: context.space(1)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          tr.pilulaTransparencia,
+                          style: context.text.bodyMedium?.copyWith(color: tokens.text),
+                        ),
+                      ),
+                      SizedBox(width: context.space(2)),
+                      Text(
+                        '${((_pillAlphaDrag ?? f.hudAlpha) * 100).round()}%',
+                        style: context.text.labelMedium?.copyWith(
+                          fontFamily: tokens.fontMono,
+                          fontWeight: FontWeight.bold,
+                          color: tokens.text,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Slider(
+                    value: (_pillAlphaDrag ?? f.hudAlpha).clamp(0.15, 1.0),
+                    min: 0.15,
+                    max: 1.0,
+                    divisions: 17,
+                    label: '${((_pillAlphaDrag ?? f.hudAlpha) * 100).round()}%',
+                    onChanged: (v) => setState(() => _pillAlphaDrag = v),
+                    onChangeEnd: (v) async {
+                      await _toggleFocusFilter(hudAlpha: v);
+                      if (mounted) setState(() => _pillAlphaDrag = null);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.only(left: context.space(6), top: context.space(1)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          tr.pilulaTamanho,
+                          style: context.text.bodyMedium?.copyWith(color: tokens.text),
+                        ),
+                      ),
+                      SizedBox(width: context.space(2)),
+                      Text(
+                        '${((_pillScaleDrag ?? f.hudScale) * 100).round()}%',
+                        style: context.text.labelMedium?.copyWith(
+                          fontFamily: tokens.fontMono,
+                          fontWeight: FontWeight.bold,
+                          color: tokens.text,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Slider(
+                    value: (_pillScaleDrag ?? f.hudScale).clamp(0.7, 1.6),
+                    min: 0.7,
+                    max: 1.6,
+                    divisions: 18,
+                    label: '${((_pillScaleDrag ?? f.hudScale) * 100).round()}%',
+                    onChanged: (v) => setState(() => _pillScaleDrag = v),
+                    onChangeEnd: (v) async {
+                      await _toggleFocusFilter(hudScale: v);
+                      if (mounted) setState(() => _pillScaleDrag = null);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+          Padding(
+            padding: EdgeInsets.only(left: context.space(6)),
+            child: TextButton.icon(
+              icon: const Icon(Icons.restart_alt, size: 16),
+              label: Text(tr.pilulaVoltarAoCanto),
+              onPressed: () async {
+                await resetDesktopPillPosition();
+                _showSnack(tr.pilulaVoltouAoCanto, true);
+              },
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  static bool _safeBool(bool Function() f, bool fallback) {
+    try {
+      return f();
+    } catch (_) {
+      return fallback;
+    }
   }
 
   /// Chronos add-on version installed in Firefox (newest across profiles).
@@ -1755,6 +2554,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
 
   /// Version / auto-update part of the browser extensions card.
   Widget _buildExtensionUpdateSection() {
+    final tokens = context.tokens;
     final status = getExtensionUpdateStatus();
     final installed = _installedChromiumExtensionVersions();
     // Live version reported by the extension itself (< 2 min old) beats profile files.
@@ -1769,9 +2569,11 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       }
     } catch (_) {}
     final firefox = installed.remove('Firefox') ?? _installedFirefoxExtensionVersion();
+    // Firefox builds carry a 4th signing part (1.1.142.29919989): show X.Y.Z only.
+    String short(String v) => v.split('.').take(3).join('.');
     String line(String browser, String version, String latest) {
       final upToDate = latest.isEmpty || compareVersions(a: version, b: latest) >= 0;
-      return '$browser: $version ${upToDate ? tr.extVersaoAtualizada : tr.extVersaoPendente(latest)}';
+      return '$browser: ${short(version)} ${upToDate ? tr.extVersaoAtualizada : tr.extVersaoPendente(short(latest))}';
     }
     final lines = [
       for (final e in installed.entries) line(e.key, e.value, status.latestVersion),
@@ -1780,19 +2582,22 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
         status.firefoxLatestVersion.isEmpty || compareVersions(a: status.firefoxLatestVersion, b: firefox) <= 0
             ? (compareVersions(a: firefox, b: status.latestVersion) >= 0
                 ? line('Firefox', firefox, '')
-                : 'Firefox: $firefox ${tr.extFirefoxPrecisaAssinar(status.latestVersion)}')
+                : 'Firefox: ${short(firefox)} ${tr.extFirefoxPrecisaAssinar(status.latestVersion)}')
             : line('Firefox', firefox, status.firefoxLatestVersion),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(tr.atualizacoesDaExtensao, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+        Text(
+          tr.atualizacoesDaExtensao,
+          style: context.text.labelMedium?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
+        ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: Text(tr.atualizarExtensoesAutomaticamente, style: TextStyle(fontSize: 14)),
+          title: Text(tr.atualizarExtensoesAutomaticamente, style: context.text.bodyLarge),
           subtitle: Text(
             tr.quandoOChronosForAtualizadoOs,
-            style: TextStyle(fontSize: 12),
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
           ),
           value: status.autoUpdate,
           onChanged: (v) async {
@@ -1805,9 +2610,13 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             tr.extVersaoDisponivel(status.latestVersion.isEmpty ? '—' : status.latestVersion),
             ...lines,
           ].join('\n'),
-          style: const TextStyle(fontSize: 12, color: Colors.white70, height: 1.5),
+          style: context.text.bodySmall?.copyWith(
+            color: tokens.mutedText,
+            height: 1.5,
+            fontFamily: tokens.fontMono,
+          ),
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: context.space(2)),
         OutlinedButton.icon(
           icon: const Icon(Icons.system_update, size: 16),
           label: Text(tr.atualizarExtensoesAgora),
@@ -1835,7 +2644,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     }
 
     return Padding(
-      padding: const EdgeInsets.only(top: 4, bottom: 4),
+      padding: EdgeInsets.symmetric(vertical: context.space(1)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1853,10 +2662,10 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             },
           ),
           Padding(
-            padding: const EdgeInsets.only(left: 12, right: 12, bottom: 6),
+            padding: EdgeInsets.fromLTRB(context.space(3), 0, context.space(3), context.space(2)),
             child: Wrap(
-              spacing: 8,
-              runSpacing: 6,
+              spacing: context.space(2),
+              runSpacing: context.space(2),
               children: [
                 for (final t in types)
                   FilterChip(
@@ -1872,10 +2681,10 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: EdgeInsets.symmetric(horizontal: context.space(3)),
             child: Wrap(
-              spacing: 8,
-              runSpacing: 6,
+              spacing: context.space(2),
+              runSpacing: context.space(2),
               children: [
                 OutlinedButton.icon(
                   icon: const Icon(Icons.download, size: 16),
@@ -1916,41 +2725,294 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     );
   }
 
+  static const List<String> _grayscaleSearchKeywords = [
+    'tons de cinza',
+    'grayscale',
+    'preto e branco',
+    'desacelerar',
+    'alcance',
+    'navegador',
+    'pc inteiro',
+    'screen shader',
+    'detox global',
+  ];
+
+  Widget _buildUnifiedGrayscaleControls(FocusFiltersDto filters) {
+    final tokens = context.tokens;
+    final cfg = _grayscaleConfig ?? _defaultGrayscaleConfig;
+    final isManual = cfg.mode == 'manual' || (cfg.mode == 'off' && filters.globalGrayscale);
+    final isScheduled = cfg.mode == 'scheduled';
+    final timeLabel = _formatHhMm(cfg.scheduleHour, cfg.scheduleMinute);
+    final summary = isManual
+        ? tr.tonsDeCinzaManualResumo
+        : (isScheduled ? timeLabel : tr.tonsDeCinzaDesligado);
+
+    final scopes = <(String id, String label, IconData icon)>[
+      ('browser', tr.tonsDeCinzaAlcanceNavegador, Icons.public),
+      ('system', tr.tonsDeCinzaAlcancePcInteiro, Icons.desktop_windows_outlined),
+    ];
+
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: context.space(1)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.monochrome_photos, size: 18, color: tokens.accent),
+              SizedBox(width: context.space(2)),
+              Expanded(
+                child: Text(
+                  tr.tonsDeCinzaTitulo,
+                  style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
+                ),
+              ),
+              Container(
+                padding: EdgeInsets.symmetric(horizontal: context.space(2), vertical: context.space(1) / 2),
+                decoration: BoxDecoration(
+                  color: tokens.mutedBg,
+                  borderRadius: BorderRadius.circular(tokens.radiusSm),
+                  border: Border.all(color: tokens.border, width: tokens.borderWidth),
+                ),
+                child: Text(
+                  summary,
+                  style: context.text.labelSmall?.copyWith(
+                    fontFamily: tokens.fontMono,
+                    color: tokens.mutedText,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: context.space(1)),
+          Text(
+            tr.tonsDeCinzaDescricao,
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+          ),
+          SizedBox(height: context.space(2)),
+          SwitchListTile(
+            key: const Key('grayscale_manual_switch'),
+            contentPadding: EdgeInsets.zero,
+            secondary: const Icon(Icons.contrast),
+            title: Text(tr.modoPretoEBrancoGrayscaleDetox, style: context.text.bodyLarge),
+            subtitle: Text(
+              tr.tonsDeCinzaModoManualDesc,
+              style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+            ),
+            value: isManual,
+            onChanged: (val) {
+              _saveGrayscaleConfig(
+                _grayscaleWith(cfg, mode: val ? 'manual' : 'off'),
+              );
+            },
+          ),
+          SizedBox(height: context.space(2)),
+          Text(
+            tr.tonsDeCinzaAlcance,
+            style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
+          ),
+          SizedBox(height: context.space(2)),
+          Wrap(
+            spacing: context.space(2),
+            runSpacing: context.space(2),
+            children: [
+              for (final (scopeId, label, icon) in scopes)
+                ChoiceChip(
+                  key: Key('grayscale_scope_$scopeId'),
+                  avatar: Icon(icon, size: 16),
+                  label: Text(label),
+                  selected: (cfg.scope == 'both' ? 'system' : cfg.scope) == scopeId,
+                  onSelected: (_) {
+                    if (cfg.scope == scopeId) return;
+                    _saveGrayscaleConfig(_grayscaleWith(cfg, scope: scopeId));
+                  },
+                ),
+            ],
+          ),
+          if (!cfg.systemSupported) ...[
+            SizedBox(height: context.space(2)),
+            Text(
+              tr.tonsDeCinzaPcIndisponivel,
+              style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+            ),
+          ],
+          SizedBox(height: context.space(2)),
+          SwitchListTile(
+            key: const Key('grayscale_scheduled_switch'),
+            contentPadding: EdgeInsets.zero,
+            secondary: const Icon(Icons.bedtime_outlined),
+            title: Text(tr.tonsDeCinzaHoraDeDesacelerar, style: context.text.bodyLarge),
+            subtitle: Text(
+              tr.tonsDeCinzaHoraDeDesacelerarDesc(cfg.transitionMinutes),
+              style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+            ),
+            value: isScheduled,
+            onChanged: (val) {
+              _saveGrayscaleConfig(
+                _grayscaleWith(cfg, mode: val ? 'scheduled' : 'off'),
+              );
+            },
+          ),
+          SizedBox(height: context.space(2)),
+          Wrap(
+            spacing: context.space(3),
+            runSpacing: context.space(2),
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                tr.tonsDeCinzaHorarioAlvo,
+                style: context.text.bodyMedium?.copyWith(color: tokens.text, fontWeight: FontWeight.w600),
+              ),
+              OutlinedButton.icon(
+                key: const Key('grayscale_time_button'),
+                icon: const Icon(Icons.schedule, size: 16),
+                label: Text(
+                  timeLabel,
+                  style: context.text.bodyMedium?.copyWith(
+                    fontFamily: tokens.fontMono,
+                    fontWeight: FontWeight.bold,
+                    color: tokens.text,
+                  ),
+                ),
+                onPressed: () async {
+                  final picked = await _pickWindDownTime(cfg.scheduleHour, cfg.scheduleMinute);
+                  if (picked == null || !mounted) return;
+                  // Anti-Burla (only moving the time earlier) is enforced by the backend;
+                  // a refusal reverts the state and shows the snackbar.
+                  await _saveGrayscaleConfig(
+                    _grayscaleWith(
+                      cfg,
+                      scheduleHour: picked.hour,
+                      scheduleMinute: picked.minute,
+                    ),
+                  );
+                },
+              ),
+              if (cfg.currentIntensity > 0.001)
+                Text(
+                  tr.tonsDeCinzaIntensidadeAtual((cfg.currentIntensity * 100).round()),
+                  style: context.text.bodySmall?.copyWith(
+                    fontFamily: tokens.fontMono,
+                    color: tokens.mutedText,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildFocusFiltersCard() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final tokens = context.tokens;
     final filters = _focusFilters ?? _defaultFocusFilters;
+    final grayCfg = _grayscaleConfig ?? _defaultGrayscaleConfig;
+    final grayscaleOn = grayCfg.mode != 'off' || filters.globalGrayscale;
     final safeAlpha = filters.hudAlpha.isFinite ? filters.hudAlpha.clamp(0.15, 1.0) : 0.94;
     final safeScale = filters.hudScale.isFinite ? filters.hudScale.clamp(0.70, 1.60) : 1.0;
+    final isSearching = _query.trim().isNotEmpty;
+    final expandGlobalForSearch = isSearching &&
+        settingsSectionMatches(_query, [
+          ..._grayscaleSearchKeywords,
+          tr.tonsDeCinzaTitulo,
+          tr.tonsDeCinzaDescricao,
+          tr.modoPretoEBrancoGrayscaleDetox,
+          tr.tonsDeCinzaAlcance,
+          tr.tonsDeCinzaHoraDeDesacelerar,
+          tr.bloquearNotificacoesEBadges,
+          tr.removeSinosVermelhosEAlertasNumericos,
+          'detox', 'cinza', 'grayscale', 'notificacoes', 'badges', 'sinos', 'preto e branco',
+        ]);
+    final expandYtForSearch = isSearching &&
+        settingsSectionMatches(_query, [
+          tr.youtubeFocus,
+          tr.bloquearYoutubeShorts,
+          tr.ocultaCarrosseisDeShortsNaHome,
+          tr.bloquearYoutubePlayables,
+          tr.ocultaPlayablesDoYoutube,
+          tr.ocultarFeedDaHome,
+          tr.ocultaTodasAsRecomendacoesAlgoritmicasDa,
+          tr.ocultarVideosRelacionadosBarraLateral,
+          tr.removeSugestoesDeVideosAoLado,
+          tr.ocultarComentariosDoYoutube,
+          tr.ocultaTodaASecaoDeComentarios,
+          tr.mostrarApenasVideosDestesTipos,
+          'youtube', 'shorts', 'playables', 'sidebar', 'comments', 'comentarios', 'feed', 'videos',
+        ]);
+    final expandIgForSearch = isSearching &&
+        settingsSectionMatches(_query, [
+          tr.instagramFocus,
+          tr.bloquearInstagramReels,
+          tr.removeAAbaEOCarrossel,
+          tr.ocultarFeedPrincipalExplore,
+          tr.ocultaOFeedInfinitoDePostagens,
+          tr.ocultarComentariosDoInstagram,
+          tr.ocultaComentariosSobPostagensEVideos,
+          'instagram', 'reels', 'explore', 'feed', 'comentarios', 'comments',
+        ]);
+    final expandTtForSearch = isSearching &&
+        settingsSectionMatches(_query, [
+          tr.tiktokFocus,
+          tr.bloquearFeedDeVideosRecomendados,
+          tr.bloqueiaOFluxoInfinitoDeVideos,
+          'tiktok', 'feed', 'videos',
+        ]);
+    final expandRdForSearch = isSearching &&
+        settingsSectionMatches(_query, [
+          tr.redditFocus,
+          tr.bloquearFeedPrincipalPopular,
+          tr.ocultaATimelineDePostsInfinitos,
+          tr.ocultarSecoesDeComentarios,
+          tr.ocultaAsArvoresDeDiscussaoE,
+          tr.bloquearConteudo18Nsfw,
+          tr.escondePostsNsfwNosFeedsE,
+          'reddit', 'feed', 'popular', 'comentarios', 'comments', 'nsfw', '+18',
+        ]);
+    final expandTwForSearch = isSearching &&
+        settingsSectionMatches(_query, [
+          tr.xTwitterFocus,
+          tr.bloquearTimelineFeedPrincipal,
+          tr.ocultaATimelineParaVoceE,
+          tr.ocultarAssuntosDoMomentoTrending,
+          tr.removeABarraLateralDeTendencias,
+          tr.bloquearConteudo18Sensivel,
+          tr.escondePostsComMidiaSensivelE,
+          'twitter', 'x', 'timeline', 'trending', 'assuntos do momento', 'sensivel',
+        ]);
+    final expandLiForSearch = isSearching &&
+        settingsSectionMatches(_query, [
+          tr.linkedinFocus,
+          tr.bloquearFeedDeNoticiasDoLinkedin,
+          tr.ocultaATimelineDePostagensPara,
+          'linkedin', 'feed', 'noticias',
+        ]);
 
     return _buildCard(
+      id: 'focus_filters',
       title: tr.filtrosDeConteudoAntiDistracaoPor,
       icon: Icons.filter_alt_outlined,
-      iconColor: Colors.deepPurpleAccent,
+      iconColor: tokens.accent,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             tr.configureFiltrosDeCssEHtml,
-            style: TextStyle(color: isDark ? Colors.white70 : Colors.black87, fontSize: 13),
+            style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: context.space(4)),
 
-          // 🌐 DETOX GLOBAL (PRIMEIRO)
+          // 🌐 DETOX GLOBAL (PRIMEIRO) — inclui Tons de cinza unificado
           _buildPlatformSection(
             id: 'global',
             title: tr.detoxGlobalTodosOsSites,
             icon: Icons.public,
-            color: Colors.tealAccent,
-            values: [filters.globalGrayscale, filters.globalBlockNotifications],
-            onAll: (v) => _toggleFocusFilter(globalGrayscale: v, globalBlockNotifications: v),
+            color: tokens.primary,
+            values: [grayscaleOn, filters.globalBlockNotifications],
+            onAll: _toggleGlobalDetoxAll,
+            forceExpanded: expandGlobalForSearch,
             children: [
-              _buildFilterSwitch(
-                title: tr.modoPretoEBrancoGrayscaleDetox,
-                subtitle: tr.aplicaEscalaDeCinzaEmTodas,
-                icon: Icons.monochrome_photos,
-                value: filters.globalGrayscale,
-                onChanged: (val) => _toggleFocusFilter(globalGrayscale: val),
-              ),
+              _buildUnifiedGrayscaleControls(filters),
+              Divider(color: tokens.border, height: context.space(3)),
               _buildFilterSwitch(
                 title: tr.bloquearNotificacoesEBadges,
                 subtitle: tr.removeSinosVermelhosEAlertasNumericos,
@@ -1966,10 +3028,18 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             id: 'youtube',
             title: tr.youtubeFocus,
             icon: Icons.play_circle_filled,
-            color: Colors.redAccent,
-            values: [filters.ytBlockShorts, filters.ytEducationalMode, filters.ytBlockSidebar, filters.ytBlockComments],
+            color: tokens.danger,
+            forceExpanded: expandYtForSearch,
+            values: [
+              filters.ytBlockShorts,
+              filters.ytBlockPlayables,
+              filters.ytEducationalMode,
+              filters.ytBlockSidebar,
+              filters.ytBlockComments,
+            ],
             onAll: (v) => _toggleFocusFilter(
               ytBlockShorts: v,
+              ytBlockPlayables: v,
               ytEducationalMode: v,
               ytBlockSidebar: v,
               ytBlockComments: v,
@@ -1981,6 +3051,13 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                 icon: Icons.movie_filter_outlined,
                 value: filters.ytBlockShorts,
                 onChanged: (val) => _toggleFocusFilter(ytBlockShorts: val),
+              ),
+              _buildFilterSwitch(
+                title: tr.bloquearYoutubePlayables,
+                subtitle: tr.ocultaPlayablesDoYoutube,
+                icon: Icons.sports_esports_outlined,
+                value: filters.ytBlockPlayables,
+                onChanged: (val) => _toggleFocusFilter(ytBlockPlayables: val),
               ),
               _buildFilterSwitch(
                 title: tr.ocultarFeedDaHome,
@@ -2012,7 +3089,8 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             id: 'instagram',
             title: tr.instagramFocus,
             icon: Icons.camera_alt,
-            color: Colors.pinkAccent,
+            color: tokens.accent,
+            forceExpanded: expandIgForSearch,
             values: [filters.igBlockReels, filters.igBlockFeed, filters.igBlockComments],
             onAll: (v) => _toggleFocusFilter(igBlockReels: v, igBlockFeed: v, igBlockComments: v),
             children: [
@@ -2045,7 +3123,8 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             id: 'tiktok',
             title: tr.tiktokFocus,
             icon: Icons.music_note,
-            color: Colors.cyanAccent,
+            color: tokens.info,
+            forceExpanded: expandTtForSearch,
             values: [filters.ttBlockFeed],
             onAll: (v) => _toggleFocusFilter(ttBlockFeed: v),
             children: [
@@ -2064,7 +3143,8 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             id: 'reddit',
             title: tr.redditFocus,
             icon: Icons.forum,
-            color: Colors.deepOrangeAccent,
+            color: tokens.warning,
+            forceExpanded: expandRdForSearch,
             values: [filters.rdBlockFeed, filters.rdBlockComments, filters.rdBlockNsfw],
             onAll: (v) => _toggleFocusFilter(rdBlockFeed: v, rdBlockComments: v, rdBlockNsfw: v),
             children: [
@@ -2097,7 +3177,8 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             id: 'twitter',
             title: tr.xTwitterFocus,
             icon: Icons.flutter_dash,
-            color: Colors.lightBlueAccent,
+            color: tokens.info,
+            forceExpanded: expandTwForSearch,
             values: [filters.twBlockFeed, filters.twBlockTrends, filters.twBlockSensitive],
             onAll: (v) => _toggleFocusFilter(twBlockFeed: v, twBlockTrends: v, twBlockSensitive: v),
             children: [
@@ -2130,7 +3211,8 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             id: 'linkedin',
             title: tr.linkedinFocus,
             icon: Icons.business_center,
-            color: Colors.blueAccent,
+            color: tokens.primary,
+            forceExpanded: expandLiForSearch,
             values: [filters.liBlockFeed],
             onAll: (v) => _toggleFocusFilter(liBlockFeed: v),
             children: [
@@ -2143,14 +3225,14 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
               ),
             ],
           ),
-          const Divider(height: 24, color: Colors.white12),
+          Divider(height: context.space(6), color: tokens.border),
 
           // 🎮 LAUNCHERS & JOGOS (STEAM API + GENERIC LAUNCHERS)
-          ..._buildLauncherSection(filters, isDark),
-          const Divider(height: 24, color: Colors.white12),
+          ..._buildLauncherSection(filters),
+          Divider(height: context.space(6), color: tokens.border),
 
           // 🎯 HUD FLUTUANTE NOS NAVEGADORES
-          _buildPlatformHeader(tr.hudFlutuanteNosNavegadoresPilula, Icons.layers_outlined, Colors.cyanAccent),
+          _buildPlatformHeader(tr.hudFlutuanteNosNavegadoresPilula, Icons.layers_outlined, tokens.info),
           _buildHudSlider(
             icon: Icons.opacity,
             title: tr.opacidadeDaPilulaAlfa,
@@ -2162,7 +3244,6 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             displayValue: '${(safeAlpha * 100).round()}%',
             onChanged: (val) => setState(() => _focusFilters = _buildUpdatedFilters(hudAlpha: val)),
             onChangeEnd: (val) => _toggleFocusFilter(hudAlpha: val),
-            isDark: isDark,
           ),
           _buildHudSlider(
             icon: Icons.aspect_ratio_outlined,
@@ -2175,7 +3256,6 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             displayValue: '${(safeScale * 100).round()}%',
             onChanged: (val) => setState(() => _focusFilters = _buildUpdatedFilters(hudScale: val)),
             onChangeEnd: (val) => _toggleFocusFilter(hudScale: val),
-            isDark: isDark,
           ),
           _buildFilterSwitch(
             title: tr.aoEsconderPilulaMostrarIconeDe,
@@ -2200,42 +3280,46 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     required String displayValue,
     required ValueChanged<double> onChanged,
     required ValueChanged<double> onChangeEnd,
-    required bool isDark,
   }) {
+    final tokens = context.tokens;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: EdgeInsets.symmetric(vertical: context.space(1)),
       child: Row(
         children: [
-          Icon(icon, size: 22, color: Colors.cyanAccent),
-          const SizedBox(width: 12),
+          Icon(icon, size: 22, color: tokens.info),
+          SizedBox(width: context.space(3)),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
-                        color: isDark ? Colors.white : Colors.black87,
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: context.text.bodyLarge?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: tokens.text,
+                        ),
                       ),
                     ),
+                    SizedBox(width: context.space(2)),
                     Text(
                       displayValue,
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.tealAccent),
+                      style: context.text.labelLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        fontFamily: tokens.fontMono,
+                        color: tokens.text,
+                      ),
                     ),
                   ],
                 ),
-                Text(subtitle, style: TextStyle(fontSize: 12, color: isDark ? Colors.white60 : Colors.black54)),
+                Text(subtitle, style: context.text.bodySmall?.copyWith(color: tokens.mutedText)),
                 Slider(
                   value: value,
                   min: min,
                   max: max,
                   divisions: divisions,
-                  activeColor: Colors.tealAccent,
                   label: displayValue,
                   onChanged: onChanged,
                   onChangeEnd: onChangeEnd,
@@ -2248,7 +3332,8 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     );
   }
 
-  List<Widget> _buildLauncherSection(FocusFiltersDto filters, bool isDark) {
+  List<Widget> _buildLauncherSection(FocusFiltersDto filters) {
+    final tokens = context.tokens;
     final acLocked = _isAntiCheatActive;
     final tagSuggestions = _popularTagItems
         .where((t) => !filters.launcherBlockedTags.any((b) => b.toLowerCase() == t.canonicalEn.toLowerCase()))
@@ -2286,177 +3371,191 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
         .toList();
 
     return [
-      Row(
-        children: [
-          Expanded(
-            child: _buildPlatformHeader(
-              tr.launchersJogosSteamApiHeroicEpic,
-              Icons.sports_esports_outlined,
-              Colors.amberAccent,
-            ),
-          ),
-          if (acLocked)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: Colors.amber.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.5)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.lock, size: 12, color: Colors.amberAccent),
-                  SizedBox(width: 4),
-                  Text(
-                    tr.antiCheatAtivoRemocaoBloqueada,
-                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.amberAccent),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-      _buildFilterSwitch(
-        title: tr.ativarFiltroEmLaunchersLojasDe,
-        subtitle: tr.bloqueiaJogosEmExecucaoPaginasDe,
-        icon: Icons.shield_outlined,
-        value: filters.launcherFilterEnabled,
-        onChanged: (val) {
+      _buildPlatformSection(
+        id: 'launchers',
+        title: tr.launchersJogosSteamApiHeroicEpic,
+        icon: Icons.sports_esports_outlined,
+        color: tokens.warning,
+        values: [filters.launcherFilterEnabled],
+        onAll: (val) {
           if (!val && acLocked) {
             _showSnack(tr.antiCheatAtivoDesativeOAnti3, false);
             return;
           }
           _toggleFocusFilter(launcherFilterEnabled: val);
         },
-      ),
-      const SizedBox(height: 8),
-      _buildTermListEditor(
-        label: tr.tagsProibidasSteamApi,
-        hint: tr.buscarTagNaSteamApiEx,
-        icon: Icons.label_outline,
-        accentColor: Colors.amberAccent,
-        terms: filters.launcherBlockedTags,
-        termDisplayMap: _tagDisplayMap,
-        controller: _launcherTagCtrl,
-        antiCheatActive: acLocked,
-        quickSuggestions: tagSuggestions,
-        autocompleteOptions: tagAutocompleteOptions,
-        loadingAutocomplete: _loadingTagAutocomplete,
-        onQueryChanged: _onLauncherTagQueryChanged,
-        onAdd: (t) => _addLauncherTerm(isTag: true, rawTerm: t),
-        onRemove: (t) => _removeLauncherTerm(isTag: true, term: t),
-        isDark: isDark,
-      ),
-      const SizedBox(height: 10),
-      _buildTermListEditor(
-        label: tr.nomesDeJogosProibidos,
-        hint: tr.buscarJogoNaSteamApiEx,
-        icon: Icons.videogame_asset_outlined,
-        accentColor: Colors.orangeAccent,
-        terms: filters.launcherBlockedNames,
-        controller: _launcherNameCtrl,
-        antiCheatActive: acLocked,
-        autocompleteOptions: gameAutocompleteOptions,
-        loadingAutocomplete: _loadingGameAutocomplete,
-        onQueryChanged: _onLauncherGameQueryChanged,
-        onAdd: (t) => _addLauncherTerm(isTag: false, rawTerm: t),
-        onRemove: (t) => _removeLauncherTerm(isTag: false, term: t),
-        isDark: isDark,
-      ),
-      const SizedBox(height: 12),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
         children: [
-          OutlinedButton.icon(
-            onPressed: _configuringLauncherProxy ? null : () => _activateLauncherProxy(true),
-            icon: _configuringLauncherProxy
-                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.security_outlined, size: 16),
-            label: Text(tr.protegerLojaComunidadeDentroDaSteam),
-          ),
-          OutlinedButton.icon(
-            onPressed: _loadingGames
-                ? null
-                : () {
-                    if (_gamesExpanded && _installedGames.isNotEmpty) {
-                      setState(() => _gamesExpanded = false);
-                    } else {
-                      _refreshInstalledGames();
-                    }
-                  },
-            icon: _loadingGames
-                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                : Icon(_gamesExpanded ? Icons.expand_less : Icons.search, size: 16),
-            label: Text(
-              _gamesExpanded
-                  ? tr.ocultarJogosDetectadosP0(_installedGames.length)
-                  : tr.consultarJogosDosLaunchersSteamApi,
+          if (acLocked)
+            Padding(
+              padding: EdgeInsets.only(bottom: context.space(2)),
+              child: Container(
+                padding: EdgeInsets.symmetric(horizontal: context.space(2), vertical: context.space(1)),
+                decoration: BoxDecoration(
+                  color: tokens.warning.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(tokens.radiusSm),
+                  border: Border.all(color: tokens.warning.withValues(alpha: 0.5), width: tokens.borderWidth),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.lock, size: 12, color: tokens.warning),
+                    SizedBox(width: context.space(1)),
+                    Flexible(
+                      child: Text(
+                        tr.antiCheatAtivoRemocaoBloqueada,
+                        style: context.text.labelSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: tokens.warning,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
+          _buildFilterSwitch(
+            title: tr.ativarFiltroEmLaunchersLojasDe,
+            subtitle: tr.bloqueiaJogosEmExecucaoPaginasDe,
+            icon: Icons.shield_outlined,
+            value: filters.launcherFilterEnabled,
+            onChanged: (val) {
+              if (!val && acLocked) {
+                _showSnack(tr.antiCheatAtivoDesativeOAnti3, false);
+                return;
+              }
+              _toggleFocusFilter(launcherFilterEnabled: val);
+            },
           ),
+          SizedBox(height: context.space(2)),
+          _buildTermListEditor(
+            label: tr.tagsProibidasSteamApi,
+            hint: tr.buscarTagNaSteamApiEx,
+            icon: Icons.label_outline,
+            accentColor: tokens.warning,
+            terms: filters.launcherBlockedTags,
+            termDisplayMap: _tagDisplayMap,
+            controller: _launcherTagCtrl,
+            antiCheatActive: acLocked,
+            quickSuggestions: tagSuggestions,
+            autocompleteOptions: tagAutocompleteOptions,
+            loadingAutocomplete: _loadingTagAutocomplete,
+            onQueryChanged: _onLauncherTagQueryChanged,
+            onAdd: (t) => _addLauncherTerm(isTag: true, rawTerm: t),
+            onRemove: (t) => _removeLauncherTerm(isTag: true, term: t),
+          ),
+          SizedBox(height: context.space(3)),
+          _buildTermListEditor(
+            label: tr.nomesDeJogosProibidos,
+            hint: tr.buscarJogoNaSteamApiEx,
+            icon: Icons.videogame_asset_outlined,
+            accentColor: tokens.accent,
+            terms: filters.launcherBlockedNames,
+            controller: _launcherNameCtrl,
+            antiCheatActive: acLocked,
+            autocompleteOptions: gameAutocompleteOptions,
+            loadingAutocomplete: _loadingGameAutocomplete,
+            onQueryChanged: _onLauncherGameQueryChanged,
+            onAdd: (t) => _addLauncherTerm(isTag: false, rawTerm: t),
+            onRemove: (t) => _removeLauncherTerm(isTag: false, term: t),
+          ),
+          SizedBox(height: context.space(3)),
+          Wrap(
+            spacing: context.space(2),
+            runSpacing: context.space(2),
+            children: [
+              OutlinedButton.icon(
+                onPressed: _configuringLauncherProxy ? null : () => _activateLauncherProxy(true),
+                icon: _configuringLauncherProxy
+                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.security_outlined, size: 16),
+                label: Text(tr.protegerLojaComunidadeDentroDaSteam),
+              ),
+              OutlinedButton.icon(
+                onPressed: _loadingGames
+                    ? null
+                    : () {
+                        if (_gamesExpanded && _installedGames.isNotEmpty) {
+                          setState(() => _gamesExpanded = false);
+                        } else {
+                          _refreshInstalledGames();
+                        }
+                      },
+                icon: _loadingGames
+                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(_gamesExpanded ? Icons.expand_less : Icons.search, size: 16),
+                label: Text(
+                  _gamesExpanded
+                      ? tr.ocultarJogosDetectadosP0(_installedGames.length)
+                      : tr.consultarJogosDosLaunchersSteamApi,
+                ),
+              ),
+            ],
+          ),
+          if (_gamesExpanded) ...[
+            SizedBox(height: context.space(3)),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 240),
+              decoration: BoxDecoration(
+                color: tokens.mutedBg,
+                borderRadius: BorderRadius.circular(tokens.radiusMd),
+                border: Border.all(color: tokens.border, width: tokens.borderWidth),
+              ),
+              child: _loadingGames
+                  ? Padding(
+                      padding: EdgeInsets.all(context.space(4)),
+                      child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  : (_installedGames.isEmpty
+                        ? Padding(
+                            padding: EdgeInsets.all(context.space(3)),
+                            child: Text(
+                              tr.nenhumJogoInstaladoDetectadoNosLaunchers,
+                              style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                            ),
+                          )
+                        : ListView.separated(
+                            shrinkWrap: true,
+                            padding: EdgeInsets.all(context.space(2)),
+                            itemCount: _installedGames.length,
+                            separatorBuilder: (_, _) => Divider(height: context.space(3), color: tokens.border),
+                            itemBuilder: (_, idx) {
+                              final g = _installedGames[idx];
+                              final tags = {...g.tags, ...g.genres}.take(6).toList();
+                              return Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '${g.title} • ${g.launcher}',
+                                          style: context.text.bodySmall?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                            color: tokens.text,
+                                          ),
+                                        ),
+                                        if (tags.isNotEmpty)
+                                          Text(
+                                            tags.join(', '),
+                                            style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => _addLauncherTerm(isTag: false, rawTerm: g.title),
+                                    child: Text(tr.bloquearJogo),
+                                  ),
+                                ],
+                              );
+                            },
+                          )),
+            ),
+          ],
         ],
       ),
-      if (_gamesExpanded) ...[
-        const SizedBox(height: 10),
-        Container(
-          constraints: const BoxConstraints(maxHeight: 240),
-          decoration: BoxDecoration(
-            color: isDark ? Colors.black26 : Colors.black.withValues(alpha: 0.04),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Colors.white12),
-          ),
-          child: _loadingGames
-              ? const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                )
-              : (_installedGames.isEmpty
-                    ? Padding(
-                        padding: EdgeInsets.all(14),
-                        child: Text(
-                          tr.nenhumJogoInstaladoDetectadoNosLaunchers,
-                          style: TextStyle(fontSize: 12, color: Colors.white60),
-                        ),
-                      )
-                    : ListView.separated(
-                        shrinkWrap: true,
-                        padding: const EdgeInsets.all(8),
-                        itemCount: _installedGames.length,
-                        separatorBuilder: (_, _) => const Divider(height: 10, color: Colors.white10),
-                        itemBuilder: (_, idx) {
-                          final g = _installedGames[idx];
-                          final tags = {...g.tags, ...g.genres}.take(6).toList();
-                          return Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '${g.title} • ${g.launcher}',
-                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                                    ),
-                                    if (tags.isNotEmpty)
-                                      Text(
-                                        tags.join(', '),
-                                        style: const TextStyle(fontSize: 11, color: Colors.white60),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              TextButton(
-                                onPressed: () => _addLauncherTerm(isTag: false, rawTerm: g.title),
-                                child: Text(tr.bloquearJogo, style: TextStyle(fontSize: 11)),
-                              ),
-                            ],
-                          );
-                        },
-                      )),
-        ),
-      ],
     ];
   }
 
@@ -2470,19 +3569,19 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     required bool antiCheatActive,
     required ValueChanged<String> onAdd,
     required ValueChanged<String> onRemove,
-    required bool isDark,
     Map<String, String> termDisplayMap = const {},
     List<_LauncherSuggestionOption> quickSuggestions = const [],
     List<_LauncherSuggestionOption> autocompleteOptions = const [],
     bool loadingAutocomplete = false,
     ValueChanged<String>? onQueryChanged,
   }) {
+    final tokens = context.tokens;
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: EdgeInsets.all(context.space(3)),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withValues(alpha: 0.03) : Colors.black.withValues(alpha: 0.03),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.white12),
+        color: tokens.mutedBg,
+        borderRadius: BorderRadius.circular(tokens.radiusMd),
+        border: Border.all(color: tokens.border, width: tokens.borderWidth),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2490,33 +3589,36 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
           Row(
             children: [
               Icon(icon, size: 16, color: accentColor),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white : Colors.black87,
+              SizedBox(width: context.space(2)),
+              Expanded(
+                child: Text(
+                  label,
+                  style: context.text.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: tokens.text,
+                  ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: context.space(2)),
           Row(
             children: [
               Expanded(
                 child: TextField(
                   controller: controller,
-                  style: const TextStyle(fontSize: 13),
+                  style: context.text.bodyMedium?.copyWith(color: tokens.text),
                   decoration: InputDecoration(
                     hintText: hint,
                     isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                     suffixIcon: loadingAutocomplete
-                        ? const Padding(
-                            padding: EdgeInsets.all(10),
-                            child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                        ? Padding(
+                            padding: EdgeInsets.all(context.space(2)),
+                            child: const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
                           )
                         : null,
                   ),
@@ -2524,35 +3626,38 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                   onSubmitted: onAdd,
                 ),
               ),
-              const SizedBox(width: 8),
+              SizedBox(width: context.space(2)),
               FilledButton.tonal(onPressed: () => onAdd(controller.text), child: Text(tr.adicionar)),
             ],
           ),
           if (autocompleteOptions.isNotEmpty) ...[
-            const SizedBox(height: 6),
+            SizedBox(height: context.space(2)),
             Container(
               constraints: const BoxConstraints(maxHeight: 190),
               decoration: BoxDecoration(
-                color: isDark ? Colors.black.withValues(alpha: 0.35) : Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: accentColor.withValues(alpha: 0.45)),
+                color: tokens.cardBg,
+                borderRadius: BorderRadius.circular(tokens.radiusSm),
+                border: Border.all(color: accentColor.withValues(alpha: 0.45), width: tokens.borderWidth),
               ),
               child: ListView.separated(
                 shrinkWrap: true,
-                padding: const EdgeInsets.symmetric(vertical: 4),
+                padding: EdgeInsets.symmetric(vertical: context.space(1)),
                 itemCount: autocompleteOptions.length,
-                separatorBuilder: (_, _) => const Divider(height: 1, color: Colors.white10),
+                separatorBuilder: (_, _) => Divider(height: 1, color: tokens.border),
                 itemBuilder: (_, idx) {
                   final opt = autocompleteOptions[idx];
                   return InkWell(
                     onTap: () => onAdd(opt.value),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: context.space(3),
+                        vertical: context.space(2),
+                      ),
                       child: Row(
                         children: [
                           if (opt.imageUrl != null) ...[
                             ClipRRect(
-                              borderRadius: BorderRadius.circular(4),
+                              borderRadius: BorderRadius.circular(tokens.radiusSm),
                               child: Image.network(
                                 opt.imageUrl!,
                                 width: 46,
@@ -2561,23 +3666,26 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                                 errorBuilder: (_, _, _) => Icon(icon, size: 15, color: accentColor),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            SizedBox(width: context.space(2)),
                           ] else ...[
                             Icon(icon, size: 15, color: accentColor),
-                            const SizedBox(width: 8),
+                            SizedBox(width: context.space(2)),
                           ],
                           Expanded(
                             child: Text(
                               opt.label,
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                              style: context.text.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: tokens.text,
+                              ),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
                           if (opt.secondaryLabel != null) ...[
-                            const SizedBox(width: 8),
+                            SizedBox(width: context.space(2)),
                             Text(
                               opt.secondaryLabel!,
-                              style: TextStyle(fontSize: 10, color: isDark ? Colors.white54 : Colors.black54),
+                              style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
                             ),
                           ],
                         ],
@@ -2589,20 +3697,20 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             ),
           ],
           if (terms.isNotEmpty) ...[
-            const SizedBox(height: 8),
+            SizedBox(height: context.space(2)),
             Wrap(
-              spacing: 6,
-              runSpacing: 6,
+              spacing: context.space(2),
+              runSpacing: context.space(2),
               children: terms.map((term) {
                 final display = termDisplayMap[term] ?? term;
                 final labelText = display.toLowerCase() != term.toLowerCase() ? '$display ($term)' : display;
                 return InputChip(
-                  label: Text(labelText, style: const TextStyle(fontSize: 12)),
+                  label: Text(labelText, style: context.text.bodySmall?.copyWith(color: tokens.text)),
                   tooltip: display.toLowerCase() != term.toLowerCase() ? tr.tagCanonicaSteamApiP0(term) : null,
                   deleteIcon: Icon(
                     antiCheatActive ? Icons.lock_outline : Icons.close,
                     size: 15,
-                    color: antiCheatActive ? Colors.amberAccent : null,
+                    color: antiCheatActive ? tokens.warning : null,
                   ),
                   onDeleted: () => onRemove(term),
                 );
@@ -2610,18 +3718,18 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             ),
           ],
           if (quickSuggestions.isNotEmpty) ...[
-            const SizedBox(height: 8),
+            SizedBox(height: context.space(2)),
             Text(
               tr.sugestoesSteamApi,
-              style: TextStyle(fontSize: 11, color: isDark ? Colors.white54 : Colors.black54),
+              style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
             ),
-            const SizedBox(height: 4),
+            SizedBox(height: context.space(1)),
             Wrap(
-              spacing: 6,
-              runSpacing: 4,
+              spacing: context.space(2),
+              runSpacing: context.space(1),
               children: quickSuggestions.map((tag) {
                 return ActionChip(
-                  label: Text('+ ${tag.label}', style: const TextStyle(fontSize: 11)),
+                  label: Text('+ ${tag.label}', style: context.text.labelSmall?.copyWith(color: tokens.text)),
                   tooltip: tag.secondaryLabel != null ? tr.enviaP0ParaASteamApi(tag.value) : null,
                   visualDensity: VisualDensity.compact,
                   onPressed: () => onAdd(tag.value),
@@ -2634,7 +3742,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     );
   }
 
-  final Set<String> _expandedFilterSections = <String>{};
+  final Set<String> _expandedFilterSections = <String>{'global'};
 
   /// Collapsible platform section: the title row has a switch that turns every filter
   /// of the platform on/off (on only when all are on) and a chevron to show the list.
@@ -2646,8 +3754,11 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     required List<bool> values,
     required ValueChanged<bool> onAll,
     required List<Widget> children,
+    bool forceExpanded = false,
   }) {
-    final expanded = _expandedFilterSections.contains(id);
+    final tokens = context.tokens;
+    final disableAnimations = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final expanded = forceExpanded || _expandedFilterSections.contains(id);
     final onCount = values.where((v) => v).length;
     final allOn = values.isNotEmpty && onCount == values.length;
     void toggleExpanded() => setState(() {
@@ -2657,56 +3768,65 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(tokens.radiusSm),
           onTap: toggleExpanded,
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
+            padding: EdgeInsets.symmetric(vertical: context.space(1)),
             child: Row(
               children: [
                 Icon(icon, size: 18, color: color),
-                const SizedBox(width: 8),
+                SizedBox(width: context.space(2)),
                 Expanded(
                   child: Text(
                     title,
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: color),
+                    style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
                   ),
                 ),
-                Text('$onCount/${values.length}', style: const TextStyle(fontSize: 11, color: Colors.white54)),
-                const SizedBox(width: 6),
+                Text(
+                  '$onCount/${values.length}',
+                  style: context.text.labelSmall?.copyWith(
+                    fontFamily: tokens.fontMono,
+                    color: tokens.mutedText,
+                  ),
+                ),
+                SizedBox(width: context.space(2)),
                 Tooltip(
                   message: allOn ? tr.desativarTodos : tr.ativarTodos,
                   child: Switch(value: allOn, onChanged: onAll),
                 ),
-                Icon(expanded ? Icons.expand_less : Icons.expand_more, color: Colors.white60),
+                Icon(expanded ? Icons.expand_less : Icons.expand_more, color: tokens.mutedText),
               ],
             ),
           ),
         ),
         AnimatedSize(
-          duration: const Duration(milliseconds: 180),
+          duration: disableAnimations ? Duration.zero : const Duration(milliseconds: 180),
           alignment: Alignment.topCenter,
           child: expanded
               ? Padding(
-                  padding: const EdgeInsets.only(left: 8, bottom: 6),
+                  padding: EdgeInsets.only(left: context.space(2), bottom: context.space(2)),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
                 )
               : const SizedBox(width: double.infinity),
         ),
-        const Divider(height: 12, color: Colors.white12),
+        Divider(height: context.space(3), color: tokens.border),
       ],
     );
   }
 
   Widget _buildPlatformHeader(String title, IconData icon, Color color) {
+    final tokens = context.tokens;
     return Padding(
-      padding: const EdgeInsets.only(top: 6, bottom: 8),
+      padding: EdgeInsets.only(top: context.space(2), bottom: context.space(2)),
       child: Row(
         children: [
           Icon(icon, size: 18, color: color),
-          const SizedBox(width: 8),
-          Text(
-            title,
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: color),
+          SizedBox(width: context.space(2)),
+          Expanded(
+            child: Text(
+              title,
+              style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
+            ),
           ),
         ],
       ),
@@ -2720,74 +3840,64 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     required bool value,
     required ValueChanged<bool> onChanged,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final tokens = context.tokens;
+    final activeIconColor =
+        contrastRatio(tokens.primary, tokens.cardBg) >= 3.0 ? tokens.primary : tokens.text;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: EdgeInsets.symmetric(vertical: context.space(1)),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Icon(icon, size: 22, color: value ? Colors.tealAccent : Colors.grey),
-          const SizedBox(width: 12),
+          Icon(icon, size: 22, color: value ? activeIconColor : tokens.mutedText),
+          SizedBox(width: context.space(3)),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   title,
-                  style: TextStyle(
+                  style: context.text.bodyLarge?.copyWith(
                     fontWeight: FontWeight.w600,
-                    fontSize: 14,
-                    color: isDark ? Colors.white : Colors.black87,
+                    color: tokens.text,
                   ),
                 ),
-                Text(subtitle, style: TextStyle(fontSize: 12, color: isDark ? Colors.white60 : Colors.black54)),
+                Text(
+                  subtitle,
+                  style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                ),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          Switch(value: value, activeThumbColor: Colors.tealAccent, onChanged: onChanged),
+          SizedBox(width: context.space(2)),
+          Switch(value: value, onChanged: onChanged),
         ],
       ),
     );
   }
 
-  Widget _buildCard({required String title, required IconData icon, required Color iconColor, required Widget child}) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: isDark ? Colors.white12 : Colors.black12, width: 1),
-      ),
-      color: isDark ? const Color(0xFF161922) : Colors.white,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: iconColor, size: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                      color: isDark ? Colors.white : Colors.black87,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            child,
-          ],
-        ),
-      ),
+  Widget _buildCard({
+    String? id,
+    required String title,
+    required IconData icon,
+    required Color iconColor,
+    String? summary,
+    Widget? summaryWidget,
+    bool initiallyExpanded = true,
+    bool? forceExpanded,
+    required Widget child,
+  }) {
+    final isSearching = forceExpanded ?? _query.trim().isNotEmpty;
+    return CollapsibleSection(
+      id: id,
+      title: title,
+      icon: icon,
+      iconColor: iconColor,
+      summary: summary,
+      summaryWidget: summaryWidget,
+      initiallyExpanded: initiallyExpanded,
+      forceExpanded: isSearching,
+      child: child,
     );
   }
 }

@@ -22,6 +22,8 @@ pub struct ActiveSessionItem {
     pub notify_mode: String,
     pub notify_interval_mins: i64,
     pub notify_remaining_mins: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +59,10 @@ pub struct RuleItem {
     pub pattern: String,
     pub weekend_quota_seconds: Option<i64>,
     pub schedule_json: Option<String>,
+    /// Why the user created the rule (shown when blocked). Optional.
+    pub reason: Option<String>,
+    /// Material icon name. Optional.
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -168,20 +174,71 @@ fn map_xdg_categories_to_tags(categories_raw: &str) -> String {
     tags.join(",")
 }
 
-/// Varre o sistema Linux (XDG) em busca de aplicativos instalados com arquivos .desktop
-pub fn list_installed_desktop_apps() -> Vec<InstalledAppItem> {
+/// Parses a single `.desktop` file's contents into an [`InstalledAppItem`].
+pub fn parse_desktop_app_entry(content: &str) -> Option<InstalledAppItem> {
+    let mut name: Option<String> = None;
+    let mut exec: Option<String> = None;
+    let mut icon: Option<String> = None;
+    let mut startup_wm_class: Option<String> = None;
+    let mut categories = String::new();
+    let mut no_display = false;
+    let mut is_app = false;
+    let mut in_main_section = true;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_main_section = line.eq_ignore_ascii_case("[Desktop Entry]");
+            continue;
+        }
+        if !in_main_section {
+            continue;
+        }
+        if line.starts_with("Type=") && line[5..].trim().eq_ignore_ascii_case("Application") {
+            is_app = true;
+        } else if (line.starts_with("NoDisplay=") && line[10..].trim().eq_ignore_ascii_case("true"))
+            || (line.starts_with("Hidden=") && line[7..].trim().eq_ignore_ascii_case("true"))
+        {
+            no_display = true;
+        } else if line.starts_with("Name=") && name.is_none() {
+            name = Some(line[5..].trim().to_string());
+        } else if line.starts_with("Exec=") && exec.is_none() {
+            exec = normalize_desktop_exec(line[5..].trim());
+        } else if line.starts_with("Icon=") && icon.is_none() {
+            icon = Some(line[5..].trim().to_string());
+        } else if line.starts_with("StartupWMClass=") && startup_wm_class.is_none() {
+            startup_wm_class = Some(line[15..].trim().to_string());
+        } else if line.starts_with("Categories=") && categories.is_empty() {
+            categories = line[11..].trim().to_string();
+        }
+    }
+
+    if no_display || !is_app {
+        return None;
+    }
+
+    let n = name?;
+    let e = crate::detector::resolve_desktop_webapp_exec(exec?, startup_wm_class.as_deref());
+    let id = e.to_lowercase();
+    let raw_icon_name = icon.unwrap_or_default();
+    let icon_path = resolve_icon_path(&raw_icon_name);
+    let tags_str = map_xdg_categories_to_tags(&categories);
+    Some(InstalledAppItem {
+        id,
+        name: n,
+        exec: e,
+        // Armazena as tags extraídas do .desktop em icon_name para uso direto no filtro da UI
+        icon_name: tags_str,
+        icon_path,
+    })
+}
+
+pub fn list_installed_desktop_apps_in_dirs(search_dirs: &[std::path::PathBuf]) -> Vec<InstalledAppItem> {
     let mut apps = Vec::new();
     let mut seen = std::collections::HashSet::new();
-
-    let mut search_dirs = vec![
-        std::path::PathBuf::from("/usr/share/applications"),
-        std::path::PathBuf::from("/usr/local/share/applications"),
-        std::path::PathBuf::from("/var/lib/flatpak/exports/share/applications"),
-    ];
-    if let Ok(home) = std::env::var("HOME") {
-        search_dirs.push(std::path::PathBuf::from(&home).join(".local/share/applications"));
-        search_dirs.push(std::path::PathBuf::from(&home).join(".local/share/flatpak/exports/share/applications"));
-    }
 
     for dir in search_dirs {
         let entries = match std::fs::read_dir(dir) {
@@ -196,49 +253,10 @@ pub fn list_installed_desktop_apps() -> Vec<InstalledAppItem> {
             }
 
             if let Ok(content) = std::fs::read_to_string(&path) {
-                let mut name: Option<String> = None;
-                let mut exec: Option<String> = None;
-                let mut icon: Option<String> = None;
-                let mut categories = String::new();
-                let mut no_display = false;
-                let mut is_app = false;
-
-                for line in content.lines() {
-                    let line = line.trim();
-                    if line.starts_with("Type=") && line[5..].trim().eq_ignore_ascii_case("Application") {
-                        is_app = true;
-                    } else if line.starts_with("NoDisplay=") && line[10..].trim().eq_ignore_ascii_case("true") {
-                        no_display = true;
-                    } else if line.starts_with("Name=") && name.is_none() {
-                        name = Some(line[5..].trim().to_string());
-                    } else if line.starts_with("Exec=") && exec.is_none() {
-                        exec = normalize_desktop_exec(line[5..].trim());
-                    } else if line.starts_with("Icon=") && icon.is_none() {
-                        icon = Some(line[5..].trim().to_string());
-                    } else if line.starts_with("Categories=") && categories.is_empty() {
-                        categories = line[11..].trim().to_string();
-                    }
-                }
-
-                if no_display || !is_app {
-                    continue;
-                }
-
-                if let (Some(n), Some(e)) = (name, exec) {
-                    let unique_key = format!("{}:::{}", n.to_lowercase(), e.to_lowercase());
+                if let Some(item) = parse_desktop_app_entry(&content) {
+                    let unique_key = format!("{}:::{}", item.name.to_lowercase(), item.exec.to_lowercase());
                     if seen.insert(unique_key) {
-                        let id = e.to_lowercase();
-                        let raw_icon_name = icon.unwrap_or_default();
-                        let icon_path = resolve_icon_path(&raw_icon_name);
-                        let tags_str = map_xdg_categories_to_tags(&categories);
-                        apps.push(InstalledAppItem {
-                            id,
-                            name: n,
-                            exec: e,
-                            // Armazena as tags extraídas do .desktop em icon_name para uso direto no filtro da UI
-                            icon_name: tags_str,
-                            icon_path,
-                        });
+                        apps.push(item);
                     }
                 }
             }
@@ -247,6 +265,21 @@ pub fn list_installed_desktop_apps() -> Vec<InstalledAppItem> {
 
     apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     apps
+}
+
+/// Varre o sistema Linux (XDG) em busca de aplicativos instalados com arquivos .desktop
+pub fn list_installed_desktop_apps() -> Vec<InstalledAppItem> {
+    let mut search_dirs = vec![
+        std::path::PathBuf::from("/usr/share/applications"),
+        std::path::PathBuf::from("/usr/local/share/applications"),
+        std::path::PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        search_dirs.push(std::path::PathBuf::from(&home).join(".local/share/applications"));
+        search_dirs.push(std::path::PathBuf::from(&home).join(".local/share/flatpak/exports/share/applications"));
+    }
+
+    list_installed_desktop_apps_in_dirs(&search_dirs)
 }
 
 fn parse_hhmm_to_mins(time_val: &str) -> Option<i32> {
@@ -441,6 +474,12 @@ pub fn normalize_desktop_exec(raw_exec: &str) -> Option<String> {
         }
     }
 
+    // Web apps (`omarchy-launch-webapp <url>`, browser `--app=<url>`, `--app-id=...`, `firefoxpwa`)
+    // must be identified by their URL / WMClass, never by the browser/wrapper binary.
+    if let Some(webapp) = crate::detector::extract_webapp_from_exec_cmd(cmd) {
+        return Some(webapp);
+    }
+
     // Suporte a `flatpak run com.app.Id ...`
     if tokens.len() >= 3
         && std::path::Path::new(tokens[0].trim_matches('"'))
@@ -552,6 +591,39 @@ impl AppTarget {
         let n = self.name.trim();
         !n.is_empty() && !crate::detector::is_generic_launcher_token(n)
     }
+
+    pub fn is_webapp(&self) -> bool {
+        crate::detector::parse_webapp_identity(&self.exec).is_some()
+    }
+}
+
+pub(crate) fn app_matches_browser_host(app: &AppTarget, host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    let name_lower = app.name.trim().to_lowercase();
+    let exec_lower = app.exec.trim().to_lowercase();
+    if let Some(webapp) = crate::detector::parse_webapp_identity(&app.exec) {
+        if let Some(ref wh) = webapp.host {
+            if crate::detector::host_matches_domain(host, wh) {
+                return true;
+            }
+            return crate::proxy::known_domains_for_app(wh)
+                .iter()
+                .any(|d| crate::detector::host_matches_domain(host, d));
+        }
+        if webapp.wm_class.is_some() {
+            return false;
+        }
+        return crate::proxy::known_domains_for_app(&name_lower)
+            .iter()
+            .any(|d| crate::detector::host_matches_domain(host, d));
+    }
+    let mut domains: Vec<&str> = crate::proxy::known_domains_for_app(&name_lower).to_vec();
+    domains.extend_from_slice(crate::proxy::known_domains_for_app(&exec_lower));
+    domains
+        .iter()
+        .any(|d| crate::detector::host_matches_domain(host, d))
 }
 
 pub fn evaluate_app_target_activity(
@@ -559,6 +631,29 @@ pub fn evaluate_app_target_activity(
     active_details: &crate::detector::ActiveWindowDetails,
     win_lower: &str,
     all_windows_info: &[crate::detector::WindowInfo],
+) -> Option<String> {
+    let tab_host = if !app.is_launcher() && active_details.is_browser {
+        crate::detector::WindowInfo::active_browser_tab_host()
+    } else {
+        None
+    };
+    evaluate_app_target_activity_with_host(
+        app,
+        active_details,
+        win_lower,
+        all_windows_info,
+        tab_host.as_deref(),
+        &mut |exec| get_detector().lock().is_process_running(exec),
+    )
+}
+
+pub(crate) fn evaluate_app_target_activity_with_host(
+    app: &AppTarget,
+    active_details: &crate::detector::ActiveWindowDetails,
+    win_lower: &str,
+    all_windows_info: &[crate::detector::WindowInfo],
+    active_browser_host: Option<&str>,
+    is_proc_running: &mut dyn FnMut(&str) -> bool,
 ) -> Option<String> {
     if app.is_launcher_hosted_game() {
         let steam_app_id = app.extract_steam_app_id();
@@ -583,30 +678,35 @@ pub fn evaluate_app_target_activity(
     let name_lower = app.name.to_lowercase();
     let exec_lower = app.exec.to_lowercase();
     let is_launcher = app.is_launcher();
+    let is_webapp = app.is_webapp();
 
-    let is_focused = (!active_details.class.is_empty()
-        && (active_details.class == name_lower || active_details.class == exec_lower))
-        || (!active_details.initial_class.is_empty()
-            && (active_details.initial_class == name_lower
-                || active_details.initial_class == exec_lower))
-        || (!win_lower.is_empty()
-            && !active_details.is_browser
-            && (win_lower == name_lower || win_lower.starts_with(&format!("{name_lower} - "))));
+    let is_focused = if is_webapp {
+        crate::detector::WindowInfo {
+            title: String::new(),
+            ..active_details.as_window_info()
+        }
+        .matches_app(&app.name, &app.exec)
+    } else {
+        (!active_details.class.is_empty()
+            && (active_details.class == name_lower || active_details.class == exec_lower))
+            || (!active_details.initial_class.is_empty()
+                && (active_details.initial_class == name_lower
+                    || active_details.initial_class == exec_lower))
+            || (!win_lower.is_empty()
+                && !active_details.is_browser
+                && (win_lower == name_lower || win_lower.starts_with(&format!("{name_lower} - "))))
+    };
 
     // App used as a site in the focused browser tab (youtube.com for "YouTube", ...).
-    let in_browser_tab = !is_launcher && active_details.is_browser && {
-        let mut domains: Vec<&str> = crate::proxy::known_domains_for_app(&name_lower).to_vec();
-        domains.extend_from_slice(crate::proxy::known_domains_for_app(&exec_lower));
-        !domains.is_empty()
-            && crate::detector::WindowInfo::active_browser_tab_host()
-                .is_some_and(|h| domains.iter().any(|d| h == *d || h.ends_with(&format!(".{d}"))))
-    };
+    let in_browser_tab = !is_launcher
+        && active_details.is_browser
+        && active_browser_host.is_some_and(|h| app_matches_browser_host(app, h));
 
     let has_window = all_windows_info
         .iter()
         .any(|w| w.matches_app(&app.name, &app.exec));
-    let is_running_bg = if !is_launcher {
-        get_detector().lock().is_process_running(&app.exec)
+    let is_running_bg = if !is_launcher && !is_webapp {
+        is_proc_running(&app.exec)
     } else {
         false
     };
@@ -636,8 +736,9 @@ fn enforce_app_target_block(
         return;
     }
 
+    let is_webapp = app.is_webapp();
     // Block screen (like the +18 cover) only when the app was really open.
-    let was_open = (!app.is_launcher() && get_detector().lock().is_process_running(&app.exec))
+    let was_open = (!app.is_launcher() && !is_webapp && get_detector().lock().is_process_running(&app.exec))
         || windows.iter().any(|w| w.matches_app(&app.name, &app.exec));
     if was_open {
         crate::screen_guard::publish_app_block(&app.name, reason);
@@ -652,6 +753,15 @@ fn enforce_app_target_block(
     } else if app.is_launcher() {
         ActivityDetector::close_window_by_title(&app.name);
         ActivityDetector::close_window_by_title(&app.exec);
+    } else if is_webapp {
+        let aw = crate::platform::current().active_window();
+        for w in windows.iter().filter(|w| w.matches_app(&app.name, &app.exec)) {
+            if !w.address.is_empty() {
+                let _ = aw.close_window_by_address(&w.address);
+            } else if !w.title.trim().is_empty() {
+                let _ = aw.close_window_by_title(w.title.trim());
+            }
+        }
     } else {
         get_detector().lock().kill_processes(&app.exec);
         // Its windows, whatever process / wrapper owns them (never a browser: web-apps
@@ -770,7 +880,11 @@ pub fn set_tamper_reaction(reaction: &str) -> Result<(), String> {
     if reaction == "restore" && tamper_reaction() == "restore_penalty" && get_anti_cheat_state().is_active {
         return Err("Anti-Burla ativo: a penalidade por burla não pode ser desligada agora.".to_string());
     }
-    db::set_config("tamper_reaction", reaction).map_err(|e| e.to_string())
+    db::set_config("tamper_reaction", reaction)
+        .map(|_| {
+            let _ = db::bump_state_revision();
+        })
+        .map_err(|e| e.to_string())
 }
 
 pub fn tick_entity(entity_id: &str) -> Option<TickState> {
@@ -783,7 +897,7 @@ pub fn tick_entity(entity_id: &str) -> Option<TickState> {
         let (dow, h, m): (i32, i32, i32) = conn
             .query_row(
                 "SELECT CAST(strftime('%w', ?1, 'unixepoch', 'localtime') AS INTEGER), CAST(strftime('%H', ?1, 'unixepoch', 'localtime') AS INTEGER), CAST(strftime('%M', ?1, 'unixepoch', 'localtime') AS INTEGER)",
-                [crate::trusted_time::now_secs()],
+                [now],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap_or((1, 12, 0));
@@ -980,6 +1094,10 @@ pub fn tick_entity(entity_id: &str) -> Option<TickState> {
         activity_label = format!("{} • Isento: {}", activity_label, crate::youtube::type_label(t));
     }
 
+    // Pomodoro FOCUS blocks every rule, with the same exemptions as the leisure lock.
+    // Read BEFORE taking the DB lock below: get_config locks the same non-reentrant mutex.
+    let is_pomodoro_focus = crate::pomodoro::is_focus_active(now);
+
     // 3. Atualização de consumo no SQLite
     let (emergency_tokens, leisure_locked_until, consumed_seconds) = {
         let conn = db::get_conn().lock();
@@ -993,63 +1111,30 @@ pub fn tick_entity(entity_id: &str) -> Option<TickState> {
             .unwrap_or((2, 0));
 
         let day_start = now - (now % 86400);
-
-        let mut sum_stmt = conn
-            .prepare(
+        let initial_consumed: i64 = conn
+            .query_row(
                 "SELECT COALESCE(SUM(ended_at_utc - started_at_utc), 0)
                  FROM usage_intervals
                  WHERE entity_id = ?1 AND started_at_utc >= ?2",
+                (entity_id, day_start),
+                |row| row.get(0),
             )
-            .ok()?;
-
-        let mut consumed: i64 = sum_stmt
-            .query_row((entity_id, day_start), |row| row.get(0))
             .unwrap_or(0);
 
         let is_leisure_locked = leisure_locked_until > now;
         let blocked_now = if is_whitelisted || !is_active_day {
             false
         } else {
-            forced_blocked == 1 || penalty || consumed >= daily_quota || is_leisure_locked || is_blocked_by_window
+            forced_blocked == 1
+                || penalty
+                || initial_consumed >= daily_quota
+                || is_leisure_locked
+                || is_pomodoro_focus
+                || is_blocked_by_window
         };
 
-        if is_active && !blocked_now && yt_exempt_type.is_none() && !is_whitelisted {
-            let mut active_stmt = conn
-                .prepare(
-                    "SELECT interval_id, ended_at_utc FROM usage_intervals
-                     WHERE entity_id = ?1 AND ended_at_utc >= ?2
-                     ORDER BY ended_at_utc DESC LIMIT 1",
-                )
-                .ok()?;
-
-            let active: Option<(String, i64)> = active_stmt
-                .query_row((entity_id, now - 3), |row| Ok((row.get(0)?, row.get(1)?)))
-                .ok();
-            let last_nc = LAST_NONCOUNTED.lock().get(entity_id).copied();
-            let active_id = active
-                .filter(|(_, ended)| should_extend_interval(*ended, now, last_nc))
-                .map(|(id, _)| id);
-
-            if let Some(id) = active_id {
-                let _ = conn.execute(
-                    "UPDATE usage_intervals SET ended_at_utc = ?1 WHERE interval_id = ?2",
-                    (now, id),
-                );
-            } else {
-                let interval_id = format!("{}_{}", entity_id, now);
-                let _ = conn.execute(
-                    "INSERT INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc)
-                     VALUES (?1, ?2, 'local_device', ?3, ?4)",
-                    (&interval_id, entity_id, now - 1, now),
-                );
-            }
-
-            consumed += 1;
-        } else if is_active {
-            // Active but not counted (exempt, whitelisted, blocked): the next counted tick
-            // must not bridge over this second.
-            LAST_NONCOUNTED.lock().insert(entity_id.to_string(), now);
-        }
+        let should_count = is_active && !blocked_now && yt_exempt_type.is_none() && !is_whitelisted;
+        let consumed = update_usage_for_tick(&conn, entity_id, now, should_count)?;
 
         (emergency_tokens, leisure_locked_until, consumed)
     };
@@ -1058,7 +1143,7 @@ pub fn tick_entity(entity_id: &str) -> Option<TickState> {
     let is_blocked = if is_whitelisted || !is_active_day {
         false
     } else {
-        forced_blocked == 1 || penalty || consumed_seconds >= daily_quota || is_leisure_locked || is_blocked_by_window
+        forced_blocked == 1 || penalty || consumed_seconds >= daily_quota || is_leisure_locked || is_pomodoro_focus || is_blocked_by_window
     };
 
     if is_blocked_by_window && is_blocked {
@@ -1076,6 +1161,8 @@ pub fn tick_entity(entity_id: &str) -> Option<TickState> {
             "window"
         } else if is_leisure_locked {
             "leisure"
+        } else if is_pomodoro_focus {
+            "pomodoro"
         } else {
             "quota"
         };
@@ -1236,7 +1323,7 @@ pub fn use_emergency_token(entity_id: &str) -> QuotaUpdateResult {
 
 pub fn get_all_rules() -> Vec<RuleItem> {
     let conn = db::get_conn().lock();
-    let mut stmt = match conn.prepare("SELECT entity_id, display_name, daily_quota_seconds, is_blocked_completely, mode, ratchet_locked_until_utc, updated_at_utc, COALESCE(target_type, 'APP'), COALESCE(pattern, ''), weekend_quota_seconds, schedule_json FROM rules ORDER BY display_name ASC") {
+    let mut stmt = match conn.prepare("SELECT entity_id, display_name, daily_quota_seconds, is_blocked_completely, mode, ratchet_locked_until_utc, updated_at_utc, COALESCE(target_type, 'APP'), COALESCE(pattern, ''), weekend_quota_seconds, schedule_json, reason, icon FROM rules ORDER BY display_name ASC") {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };
@@ -1254,6 +1341,8 @@ pub fn get_all_rules() -> Vec<RuleItem> {
             pattern: row.get(8)?,
             weekend_quota_seconds: row.get(9)?,
             schedule_json: row.get(10)?,
+            reason: row.get(11)?,
+            icon: row.get(12)?,
         })
     });
 
@@ -1458,14 +1547,15 @@ pub fn delete_rule(entity_id: &str) -> Result<(), String> {
         return Err("Modo Anti-Burla está ativo! Regras de bloqueio não podem ser removidas.".to_string());
     }
 
-    let conn = db::get_conn().lock();
-    conn.execute("DELETE FROM usage_intervals WHERE entity_id = ?1", [entity_id])
-        .map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM rules WHERE entity_id = ?1", [entity_id])
-        .map_err(|e| e.to_string())?;
-    drop(conn);
-    db::bump_state_revision();
-    Ok(())
+    db::delete_rule_with_trash(entity_id)
+}
+
+pub fn restore_deleted_rule(entity_id: &str) -> Result<(), String> {
+    db::restore_deleted(db::TRASH_KIND_RULE, entity_id)
+}
+
+pub fn restore_deleted_whitelist_group(group_id: &str) -> Result<(), String> {
+    db::restore_deleted(db::TRASH_KIND_WHITELIST_GROUP, group_id)
 }
 
 pub fn toggle_entity_block(entity_id: &str, blocked: bool) -> Result<(), String> {
@@ -1607,6 +1697,89 @@ static LAST_NONCOUNTED: std::sync::LazyLock<Mutex<std::collections::HashMap<Stri
 /// otherwise a new interval starts, so exempt gaps are never charged.
 pub(crate) fn should_extend_interval(last_ended: i64, now: i64, last_noncounted: Option<i64>) -> bool {
     last_ended >= now - 3 && !matches!(last_noncounted, Some(nc) if nc >= last_ended && nc <= now)
+}
+
+/// Applies one tick of usage accounting for `entity_id` at unix second `now`, returning
+/// the authoritative total consumed seconds for the UTC day in `usage_intervals`.
+///
+/// Guarantees:
+/// - At most 1 second is charged per distinct wall-clock second `now` (idempotent on
+///   same-second restarts or duplicate calls, never double-counting or advancing ahead of DB).
+/// - Non-counted ticks (including inactive ticks) record `LAST_NONCOUNTED` so brief
+///   pauses are never bridged and charged upon return.
+/// - Returned `consumed` always equals the actual SQLite `SUM`, avoiding stale-sum
+///   reads that previously caused the UI countdown to drop by 2 on the following tick.
+pub(crate) fn update_usage_for_tick(
+    conn: &rusqlite::Connection,
+    entity_id: &str,
+    now: i64,
+    should_count: bool,
+) -> Option<i64> {
+    let day_start = now - (now % 86400);
+
+    let mut sum_stmt = conn
+        .prepare(
+            "SELECT COALESCE(SUM(ended_at_utc - started_at_utc), 0)
+             FROM usage_intervals
+             WHERE entity_id = ?1 AND started_at_utc >= ?2",
+        )
+        .ok()?;
+
+    let consumed: i64 = sum_stmt
+        .query_row((entity_id, day_start), |row| row.get(0))
+        .unwrap_or(0);
+
+    if !should_count {
+        LAST_NONCOUNTED.lock().insert(entity_id.to_string(), now);
+        return Some(consumed);
+    }
+
+    let max_ended: Option<i64> = conn
+        .query_row(
+            "SELECT MAX(ended_at_utc) FROM usage_intervals WHERE entity_id = ?1",
+            [entity_id],
+            |row| row.get(0),
+        )
+        .ok()
+        .flatten();
+    if max_ended.is_some_and(|ended| ended >= now) {
+        return Some(consumed);
+    }
+
+    let mut active_stmt = conn
+        .prepare(
+            "SELECT interval_id, ended_at_utc FROM usage_intervals
+             WHERE entity_id = ?1 AND started_at_utc >= ?2 AND ended_at_utc >= ?3
+             ORDER BY ended_at_utc DESC LIMIT 1",
+        )
+        .ok()?;
+
+    let active: Option<(String, i64)> = active_stmt
+        .query_row((entity_id, day_start, now - 3), |row| Ok((row.get(0)?, row.get(1)?)))
+        .ok();
+    let last_nc = LAST_NONCOUNTED.lock().get(entity_id).copied();
+    let active_id = active
+        .filter(|(_, ended)| should_extend_interval(*ended, now, last_nc))
+        .map(|(id, _)| id);
+
+    if let Some(id) = active_id {
+        let _ = conn.execute(
+            "UPDATE usage_intervals SET ended_at_utc = ?1 WHERE interval_id = ?2",
+            (now, id),
+        );
+    } else {
+        let interval_id = format!("{}_{}", entity_id, now);
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc)
+             VALUES (?1, ?2, 'local_device', ?3, ?4)",
+            (&interval_id, entity_id, now - 1, now),
+        );
+    }
+
+    let updated_consumed: i64 = sum_stmt
+        .query_row((entity_id, day_start), |row| row.get(0))
+        .unwrap_or(consumed);
+    Some(updated_consumed)
 }
 
 /// True when the entity's usage was extended within the last 2 seconds (time is running).
@@ -1869,6 +2042,7 @@ pub fn enable_anti_cheat(mode: &str, nuke_seconds: Option<i64>) -> Result<(), St
         db::set_config("anti_cheat_mode", "CHALLENGE").map_err(|e| e.to_string())?;
         db::set_config("anti_cheat_nuke_until_utc", "0").map_err(|e| e.to_string())?;
     }
+    crate::adult::relock_guest_mode();
     enforce_anti_cheat_watchdog();
     let _ = db::bump_state_revision();
     Ok(())
@@ -1974,7 +2148,7 @@ pub fn tick_auto() -> Option<TickState> {
             )
             .unwrap_or((1, 12, 0));
 
-        let mut stmt = match conn.prepare("SELECT entity_id, display_name, COALESCE(target_type, 'APP'), COALESCE(pattern, ''), schedule_json FROM rules ORDER BY display_name ASC") {
+        let mut stmt = match conn.prepare("SELECT entity_id, display_name, COALESCE(target_type, 'APP'), COALESCE(pattern, ''), schedule_json, icon FROM rules ORDER BY display_name ASC") {
             Ok(s) => s,
             Err(_) => {
                 return Some(TickState {
@@ -2004,6 +2178,7 @@ pub fn tick_auto() -> Option<TickState> {
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         }) {
             Ok(mapped) => mapped.filter_map(Result::ok).collect::<Vec<_>>(),
@@ -2039,10 +2214,10 @@ pub fn tick_auto() -> Option<TickState> {
         ActivityDetector::get_active_browser_context(&active_details);
     let all_windows_info = ActivityDetector::get_all_windows_info();
 
-    let mut active_entities: Vec<(String, Option<String>)> = Vec::new();
+    let mut active_entities: Vec<(String, Option<String>, Option<String>)> = Vec::new();
 
     // 1. Varre todas as regras cadastradas procurando quais sessões/grupos estão ativos agora
-    for (entity_id, display_name, target_type, pattern, sched_opt) in &all_rules {
+    for (entity_id, display_name, target_type, pattern, sched_opt, icon_opt) in &all_rules {
         let (is_active_day, _is_blocked_by_window) =
             evaluate_schedule_window(sched_opt.as_deref(), cur_h, cur_m, day_of_week);
         if !is_active_day {
@@ -2121,7 +2296,19 @@ pub fn tick_auto() -> Option<TickState> {
         }
 
         if is_active {
-            active_entities.push((entity_id.clone(), sched_opt.clone()));
+            active_entities.push((entity_id.clone(), sched_opt.clone(), icon_opt.clone()));
+        }
+    }
+
+    // Mark inactive rules as non-counted for this second so switching between rules
+    // for 1-2 s does not let `should_extend_interval` bridge and charge the idle gap.
+    let mark_now = crate::trusted_time::now_secs();
+    {
+        let mut nc = LAST_NONCOUNTED.lock();
+        for (eid, _, _, _, _, _) in &all_rules {
+            if !active_entities.iter().any(|(a, _, _)| a == eid) {
+                nc.insert(eid.clone(), mark_now);
+            }
         }
     }
 
@@ -2129,7 +2316,7 @@ pub fn tick_auto() -> Option<TickState> {
         let mut active_ticks: Vec<TickState> = Vec::new();
         let mut session_items: Vec<ActiveSessionItem> = Vec::new();
 
-        for (eid, sched_opt) in &active_entities {
+        for (eid, sched_opt, icon_opt) in &active_entities {
             if let Some(t) = tick_entity(eid) {
                 let (notify_mode, notify_interval_mins, notify_remaining_mins) =
                     parse_notification_settings(sched_opt.as_deref());
@@ -2145,6 +2332,7 @@ pub fn tick_auto() -> Option<TickState> {
                     notify_mode,
                     notify_interval_mins,
                     notify_remaining_mins,
+                    icon: icon_opt.clone(),
                 });
                 active_ticks.push(t);
             }
@@ -2351,4 +2539,472 @@ mod tests {
             evaluate_app_target_activity(&cs_game, &active_steam, "steam", &[cs_win]).is_some()
         );
     }
+
+    #[test]
+    fn undo_delete_rule_restores_rule_and_usage_intervals() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_undo_rule_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).expect("init temp db");
+
+        let sched = r#"{"days":[1,2,3]}"#;
+        save_rule("r_undo", "YouTube", 1800, "SELF_CONTROL", "SITE", "youtube.com", Some(3600), Some(sched)).unwrap();
+        assert!(activate_ratchet_lock("r_undo", 12));
+
+        let now = crate::trusted_time::now_secs();
+        {
+            let conn = db::get_conn().lock();
+            conn.execute(
+                "INSERT INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc, synced)
+                 VALUES ('iv1', 'r_undo', 'dev1', ?1, ?2, 0)",
+                (now - 500, now - 200),
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc, synced)
+                 VALUES ('iv2', 'r_undo', 'dev1', ?1, ?2, 1)",
+                (now - 150, now - 30),
+            ).unwrap();
+        }
+
+        let sum_usage = || -> i64 {
+            let conn = db::get_conn().lock();
+            conn.query_row(
+                "SELECT COALESCE(SUM(ended_at_utc - started_at_utc), 0) FROM usage_intervals WHERE entity_id = 'r_undo'",
+                [],
+                |r| r.get(0),
+            ).unwrap()
+        };
+        assert_eq!(sum_usage(), 420);
+
+        let before = get_all_rules().into_iter().find(|r| r.entity_id == "r_undo").unwrap();
+        delete_rule("r_undo").unwrap();
+        assert!(get_all_rules().iter().all(|r| r.entity_id != "r_undo"));
+        assert_eq!(sum_usage(), 0);
+
+        restore_deleted_rule("r_undo").unwrap();
+        let after = get_all_rules().into_iter().find(|r| r.entity_id == "r_undo").unwrap();
+        assert_eq!(after.display_name, before.display_name);
+        assert_eq!(after.daily_quota_seconds, 1800);
+        assert_eq!(after.weekend_quota_seconds, Some(3600));
+        assert_eq!(after.schedule_json.as_deref(), Some(sched));
+        assert_eq!(after.ratchet_locked_until_utc, before.ratchet_locked_until_utc);
+        assert_eq!(sum_usage(), 420);
+
+        // Consumed trash entry cannot be restored twice
+        assert!(restore_deleted_rule("r_undo").is_err());
+
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn undo_delete_fails_after_10_seconds() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_undo_exp_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).expect("init temp db");
+
+        save_rule("r_exp", "Expired", 600, "SELF_CONTROL", "APP", "discord", None, None).unwrap();
+        delete_rule("r_exp").unwrap();
+
+        {
+            let conn = db::get_conn().lock();
+            conn.execute(
+                "UPDATE deleted_trash SET deleted_at_utc = deleted_at_utc - 11 WHERE kind = 'rule' AND id = 'r_exp'",
+                [],
+            ).unwrap();
+        }
+
+        assert!(restore_deleted_rule("r_exp").is_err());
+        assert!(get_all_rules().iter().all(|r| r.entity_id != "r_exp"));
+
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn undo_delete_refuses_when_id_recreated() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_undo_dup_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).expect("init temp db");
+
+        save_rule("r_dup", "Original", 1800, "SELF_CONTROL", "SITE", "reddit.com", None, None).unwrap();
+        delete_rule("r_dup").unwrap();
+
+        save_rule("r_dup", "Recreated", 900, "SELF_CONTROL", "SITE", "x.com", None, None).unwrap();
+        assert!(restore_deleted_rule("r_dup").is_err());
+
+        let current = get_all_rules().into_iter().find(|r| r.entity_id == "r_dup").unwrap();
+        assert_eq!(current.display_name, "Recreated");
+        assert_eq!(current.daily_quota_seconds, 900);
+        assert_eq!(current.pattern, "x.com");
+
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn undo_delete_whitelist_group_round_trip_cleanup_and_anticheat() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_undo_wl_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).expect("init temp db");
+
+        let items = r#"{"apps":[{"name":"Obsidian","exec":"obsidian"}],"sites":["docs.rs"]}"#;
+        db::save_whitelist_group("wl_undo", "Estudos", items).unwrap();
+        let before = db::get_all_whitelist_groups().into_iter().find(|g| g.group_id == "wl_undo").unwrap();
+
+        db::delete_whitelist_group("wl_undo").unwrap();
+        assert!(db::get_all_whitelist_groups().iter().all(|g| g.group_id != "wl_undo"));
+
+        restore_deleted_whitelist_group("wl_undo").unwrap();
+        let after = db::get_all_whitelist_groups().into_iter().find(|g| g.group_id == "wl_undo").unwrap();
+        assert_eq!(after.display_name, before.display_name);
+        assert_eq!(after.items, before.items);
+        assert_eq!(after.created_at_utc, before.created_at_utc);
+
+        // Stale trash (> 1 h) is cleaned up on the next deletion
+        let now = crate::trusted_time::now_secs();
+        {
+            let conn = db::get_conn().lock();
+            conn.execute(
+                "INSERT INTO deleted_trash (kind, id, payload_json, deleted_at_utc) VALUES ('rule', 'stale_id', '{}', ?1)",
+                [now - 3601],
+            ).unwrap();
+        }
+        db::save_whitelist_group("wl_other", "Temp", "a.com").unwrap();
+        db::delete_whitelist_group("wl_other").unwrap();
+        {
+            let conn = db::get_conn().lock();
+            let stale_exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deleted_trash WHERE id = 'stale_id')",
+                [],
+                |r| r.get(0),
+            ).unwrap();
+            assert!(!stale_exists, "stale trash entry older than 1h should be purged on next delete");
+        }
+
+        // Anti-Burla: delete_rule is refused, restore_deleted_rule is still allowed
+        save_rule("r_ac", "Focus Target", 600, "SELF_CONTROL", "SITE", "twitch.tv", None, None).unwrap();
+        delete_rule("r_ac").unwrap();
+        enable_anti_cheat("CHALLENGE", None).unwrap();
+        assert!(delete_rule("r_ac").is_err());
+        restore_deleted_rule("r_ac").unwrap();
+        assert!(get_all_rules().iter().any(|r| r.entity_id == "r_ac"));
+        assert!(delete_rule("r_ac").is_err(), "cannot delete rule while anti-cheat is active");
+        debug_disable_anti_cheat().unwrap();
+
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn usage_tick_sum_equals_n_seconds_and_ignores_same_second_duplicate_calls() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_usage_tick_dup_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).expect("init temp db");
+
+        save_rule("r_tick", "YouTube", 60, "SELF_CONTROL", "SITE", "youtube.com", None, None).unwrap();
+        LAST_NONCOUNTED.lock().remove("r_tick");
+
+        let base = 86_400 * 20_000 + 100; // cleanly inside a UTC day
+        let conn = db::get_conn().lock();
+        let mut displayed_remaining = Vec::new();
+        for sec in 0..10 {
+            let now = base + sec;
+            let c1 = update_usage_for_tick(&conn, "r_tick", now, true).unwrap();
+            // Duplicate call in the same second (e.g. stream restart or concurrent check)
+            let c2 = update_usage_for_tick(&conn, "r_tick", now, true).unwrap();
+            assert_eq!(c1, sec + 1, "at sec {sec}, first tick must yield {}", sec + 1);
+            assert_eq!(c2, c1, "duplicate tick in same second {now} must not increment consumed");
+            displayed_remaining.push(60 - c1);
+        }
+
+        let db_sum: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(ended_at_utc - started_at_utc), 0) FROM usage_intervals WHERE entity_id = 'r_tick'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(db_sum, 10, "10 simulated seconds must sum to exactly 10 in usage_intervals");
+        assert_eq!(
+            displayed_remaining,
+            (50..=59).rev().collect::<Vec<i64>>(),
+            "displayed remaining time must decrease strictly 1/s"
+        );
+
+        drop(conn);
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn usage_tick_does_not_bridge_inactive_second_or_desync_after_jitter() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_usage_tick_gap_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).expect("init temp db");
+
+        save_rule("r_gap", "Discord", 60, "SELF_CONTROL", "APP", "discord", None, None).unwrap();
+        LAST_NONCOUNTED.lock().remove("r_gap");
+
+        let base = 86_400 * 20_000 + 500;
+        let conn = db::get_conn().lock();
+
+        // Active at t=0, inactive at t=1, active at t=2: t=1 must NOT be charged.
+        assert_eq!(update_usage_for_tick(&conn, "r_gap", base, true), Some(1));
+        assert_eq!(update_usage_for_tick(&conn, "r_gap", base + 1, false), Some(1));
+        assert_eq!(update_usage_for_tick(&conn, "r_gap", base + 2, true), Some(2));
+
+        // Unobserved 1s loop jitter (t=2 -> t=4, then t=5): returned consumed must stay
+        // exact with DB (2 -> 4 -> 5) instead of returning 3 then jumping by 2 to 5.
+        assert_eq!(update_usage_for_tick(&conn, "r_gap", base + 4, true), Some(4));
+        assert_eq!(update_usage_for_tick(&conn, "r_gap", base + 5, true), Some(5));
+
+        let db_sum: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(ended_at_utc - started_at_utc), 0) FROM usage_intervals WHERE entity_id = 'r_gap'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(db_sum, 5);
+
+        drop(conn);
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn test_rule_icon_save_read_and_anti_cheat() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_rule_icon_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).expect("init temp db");
+
+        save_rule("r_icon", "Jogos", 3600, "SELF_CONTROL", "APP", "steam", None, None).unwrap();
+        let rules = get_all_rules();
+        let rule = rules.iter().find(|r| r.entity_id == "r_icon").unwrap();
+        assert_eq!(rule.icon, None, "default icon must be None");
+
+        // Save icon
+        assert!(set_rule_icon("r_icon", Some("sports_esports")).is_ok());
+        let rules = get_all_rules();
+        let rule = rules.iter().find(|r| r.entity_id == "r_icon").unwrap();
+        assert_eq!(rule.icon.as_deref(), Some("sports_esports"));
+
+        // Anti-Burla permits changing icon (never loosens anything)
+        enable_anti_cheat("CHALLENGE", None).unwrap();
+        assert!(set_rule_icon("r_icon", Some("school")).is_ok());
+        let rules = get_all_rules();
+        let rule = rules.iter().find(|r| r.entity_id == "r_icon").unwrap();
+        assert_eq!(rule.icon.as_deref(), Some("school"));
+
+        // Clear icon
+        assert!(set_rule_icon("r_icon", None).is_ok());
+        let rules = get_all_rules();
+        let rule = rules.iter().find(|r| r.entity_id == "r_icon").unwrap();
+        assert_eq!(rule.icon, None);
+
+        debug_disable_anti_cheat().unwrap();
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn fake_desktop_webapp_entry_uses_url_and_wmclass_and_ignores_unrelated_browser() {
+        let dir = std::env::temp_dir().join(format!("chronos_fake_desktop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        std::fs::write(
+            dir.join("Discord.desktop"),
+            "[Desktop Entry]\nVersion=1.0\nName=Discord\nExec=omarchy-launch-webapp https://discord.com/channels/@me\nStartupWMClass=chrome-discord.com__channels_@me-Default\nType=Application\nCategories=Network;InstantMessaging;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Canvas.desktop"),
+            "[Desktop Entry]\nName=Canvas\nExec=/usr/bin/chromium --app=https://puc-campinas.instructure.com/\nType=Application\nCategories=Education;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("HEY.desktop"),
+            "[Desktop Entry]\nName=HEY\nExec=omarchy-webapp-handler-hey %u\nStartupWMClass=chrome-app.hey.com__-Default\nType=Application\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Chromium.desktop"),
+            "[Desktop Entry]\nName=Chromium\nExec=/usr/bin/chromium %U\nStartupWMClass=chromium\nType=Application\n",
+        )
+        .unwrap();
+
+        let apps = list_installed_desktop_apps_in_dirs(&[dir.clone()]);
+        let find = |name: &str| apps.iter().find(|a| a.name == name).expect(name);
+        let discord = find("Discord");
+        let canvas = find("Canvas");
+        let hey = find("HEY");
+        let chromium = find("Chromium");
+
+        assert_eq!(discord.exec, "webapp://discord.com/channels/@me");
+        assert_eq!(canvas.exec, "webapp://puc-campinas.instructure.com");
+        assert_eq!(hey.exec, "webapp://app.hey.com");
+        assert_eq!(chromium.exec, "chromium");
+
+        let discord_target = AppTarget {
+            name: discord.name.clone(),
+            exec: discord.exec.clone(),
+        };
+        assert!(discord_target.is_webapp());
+
+        // Fake processes/windows WITHOUT Discord open: browsers + terminal mentioning "discord".
+        let mut proc_runner = |exec: &str| {
+            matches!(exec.to_lowercase().as_str(), "chromium" | "google-chrome" | "omarchy-launch-webapp")
+        };
+        let active_chrome = ActiveWindowDetails {
+            class: "google-chrome".into(),
+            initial_class: "google-chrome".into(),
+            title: "Google - Google Chrome".into(),
+            pid: 100,
+            is_browser: true,
+        };
+        let unrelated_windows = vec![
+            WindowInfo {
+                address: "0x1".into(),
+                class: "google-chrome".into(),
+                initial_class: "google-chrome".into(),
+                title: "Google - Google Chrome".into(),
+                pid: 100,
+            },
+            WindowInfo {
+                address: "0x2".into(),
+                class: "chromium".into(),
+                initial_class: "chromium".into(),
+                title: "New Tab - Chromium".into(),
+                pid: 101,
+            },
+            WindowInfo {
+                address: "0x3".into(),
+                class: "foot".into(),
+                initial_class: "foot".into(),
+                title: "discord - nvim".into(),
+                pid: 102,
+            },
+        ];
+
+        assert_eq!(
+            evaluate_app_target_activity_with_host(
+                &discord_target,
+                &active_chrome,
+                "google - google chrome",
+                &unrelated_windows,
+                Some("google.com"),
+                &mut proc_runner,
+            ),
+            None,
+            "unrelated browser/terminal must NOT trigger Discord web app detection"
+        );
+
+        // Even legacy targets saved before this fix must not trigger on unrelated browser processes.
+        for legacy_exec in ["omarchy-launch-webapp", "/usr/bin/chromium --app=https://discord.com/channels/@me"] {
+            let legacy = AppTarget {
+                name: "Discord".into(),
+                exec: legacy_exec.into(),
+            };
+            assert_eq!(
+                evaluate_app_target_activity_with_host(
+                    &legacy,
+                    &active_chrome,
+                    "google - google chrome",
+                    &unrelated_windows,
+                    Some("google.com"),
+                    &mut proc_runner,
+                ),
+                None,
+                "legacy exec {legacy_exec} must not match unrelated browser"
+            );
+        }
+
+        // Focused Discord tab in regular browser -> detected in browser.
+        assert_eq!(
+            evaluate_app_target_activity_with_host(
+                &discord_target,
+                &active_chrome,
+                "discord - google chrome",
+                &unrelated_windows,
+                Some("discord.com"),
+                &mut proc_runner,
+            ),
+            Some("App 'Discord' no navegador".to_string())
+        );
+
+        // Open (unfocused) Discord PWA window -> detected via StartupWMClass.
+        let pwa_win = WindowInfo {
+            address: "0x4".into(),
+            class: "chrome-discord.com__channels_@me-Default".into(),
+            initial_class: "chrome-discord.com__channels_@me-Default".into(),
+            title: "Discord".into(),
+            pid: 103,
+        };
+        assert_eq!(
+            evaluate_app_target_activity_with_host(
+                &discord_target,
+                &active_chrome,
+                "google - google chrome",
+                &[unrelated_windows[0].clone(), pwa_win.clone()],
+                Some("google.com"),
+                &mut proc_runner,
+            ),
+            Some("App 'Discord' com janela aberta".to_string())
+        );
+
+        // Focused Discord PWA window -> detected in focus.
+        let active_pwa = ActiveWindowDetails {
+            class: "chrome-discord.com__channels_@me-Default".into(),
+            initial_class: "chrome-discord.com__channels_@me-Default".into(),
+            title: "Discord".into(),
+            pid: 103,
+            is_browser: true,
+        };
+        assert_eq!(
+            evaluate_app_target_activity_with_host(
+                &discord_target,
+                &active_pwa,
+                "discord",
+                &[pwa_win],
+                None,
+                &mut proc_runner,
+            ),
+            Some("App 'Discord' em foco".to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+/// Sets the optional "why" of a rule. Never loosens anything, so it is allowed under Anti-Burla.
+pub fn set_rule_reason(entity_id: &str, reason: &str) -> Result<(), String> {
+    let trimmed = reason.trim();
+    let value: Option<&str> = if trimmed.is_empty() { None } else { Some(trimmed) };
+    let conn = db::get_conn().lock();
+    let n = conn
+        .execute("UPDATE rules SET reason = ?1 WHERE entity_id = ?2", rusqlite::params![value, entity_id])
+        .map_err(|e| e.to_string())?;
+    drop(conn);
+    if n == 0 {
+        return Err("Regra não encontrada.".to_string());
+    }
+    db::bump_state_revision();
+    Ok(())
+}
+
+/// Sets the optional Material icon name of a rule. Never loosens anything, so it is allowed under Anti-Burla.
+pub fn set_rule_icon(entity_id: &str, icon: Option<&str>) -> Result<(), String> {
+    let clean = icon.map(str::trim).filter(|s| !s.is_empty());
+    let conn = db::get_conn().lock();
+    let n = conn
+        .execute("UPDATE rules SET icon = ?1 WHERE entity_id = ?2", rusqlite::params![clean, entity_id])
+        .map_err(|e| e.to_string())?;
+    drop(conn);
+    if n == 0 {
+        return Err("Regra não encontrada.".to_string());
+    }
+    db::bump_state_revision();
+    Ok(())
 }

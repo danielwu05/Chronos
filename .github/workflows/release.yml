@@ -19,7 +19,7 @@ jobs:
     env:
       FLUTTER_VERSION: "3.47.9"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -38,7 +38,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
-            libssl-dev libstdc++-12-dev jq
+            libssl-dev libstdc++-12-dev jq libxkbcommon-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -65,9 +65,9 @@ jobs:
           flutter pub get
           flutter test
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 24
 
       # Firefox release only installs Mozilla-signed add-ons. The signed XPI ships inside the
       # bundle (chronos_extension_firefox/signed.xpi), so users need no AMO account. Version
@@ -87,7 +87,7 @@ jobs:
 
       - name: Build Linux bundle
         run: |
-          flutter build linux --release \
+          flutter build linux --release --no-tree-shake-icons \
             --build-name "${{ steps.ver.outputs.version }}" \
             --dart-define=CHRONOS_VERSION=${{ steps.ver.outputs.version }}
           test -x build/linux/x64/release/bundle/chronos_app

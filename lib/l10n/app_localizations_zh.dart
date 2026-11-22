@@ -686,6 +686,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get limparFiltroDeTag => '清除标签筛选';
 
   @override
+  String get filtrarPorTag => '按标签筛选';
+
+  @override
   String get jaNoGrupo => '已在分组中';
 
   @override
@@ -2663,6 +2666,669 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get ok => '确定';
+
+  @override
+  String trayTempoRestante(String name, String time) {
+    return '$name：今天剩余 $time';
+  }
+
+  @override
+  String get pilulaNaAreaDeTrabalho => '屏幕上的 Chronos 胶囊';
+
+  @override
+  String get pilulaNaAreaDeTrabalhoDescricao =>
+      '登录后始终显示在屏幕最上层。显示正在计时内容的时间；浏览器处于焦点时显示当前标签页的网站。点击打开面板，拖动可移动。取代了浏览器内的胶囊。 快捷键：Alt+Shift+C 显示或隐藏胶囊（在 Hyprland 上自动注册）。';
+
+  @override
+  String get pilulaEsconderSemContagem => '没有计时时隐藏';
+
+  @override
+  String get pilulaOlhoAoEsconder => '隐藏时在屏幕上保留一个眼睛图标';
+
+  @override
+  String get pilulaOlhoAoEsconderDescricao => '关闭后，隐藏按钮会让胶囊消失，直到在此处重新开启。';
+
+  @override
+  String get pilulaTransparencia => '不透明度';
+
+  @override
+  String get pilulaTamanho => '大小';
+
+  @override
+  String get pilulaVoltarAoCanto => '将胶囊移回角落';
+
+  @override
+  String get pilulaVoltouAoCanto => '胶囊已回到右下角。';
+
+  @override
+  String get esconderPilula => '隐藏胶囊';
+
+  @override
+  String get mostrarPilula => '显示胶囊';
+
+  @override
+  String get tempoDeTelaFocoAoVivo => '实时屏幕时间与专注';
+
+  @override
+  String get onbAutoControleDesc => '根据你的习惯定制屏幕时间和屏蔽规则。';
+
+  @override
+  String get onbParentalDesc => '远程管理：规则和限制由监护人的设备控制。';
+
+  @override
+  String get onbPaiDesc => '完全权限：修改屏幕时间并批准额外时间。';
+
+  @override
+  String get onbDaemonDesc => '守护进程在后台监控窗口和媒体。';
+
+  @override
+  String reinicieParaAplicarVersao(String browsers, String version) {
+    return '请重启 $browsers 以应用 v$version 版本。';
+  }
+
+  @override
+  String get desatualizada => '已过时';
+
+  @override
+  String extPendenteReabra(String from, String to, String browser) {
+    return '扩展 $from -> v$to 待更新：请关闭并重新打开 $browser。';
+  }
+
+  @override
+  String extPendenteAbra(String from, String to, String browser) {
+    return '扩展 $from -> v$to 待更新：请打开 $browser。';
+  }
+
+  @override
+  String politicaReabra(String version, String browser) {
+    return '已配置策略 v$version：请关闭并重新打开 $browser 以下载扩展。';
+  }
+
+  @override
+  String politicaAbra(String version, String browser) {
+    return '已配置策略 v$version：请打开 $browser 以下载扩展。';
+  }
+
+  @override
+  String get extensaoProxyAtivos => '扩展 + 代理已启用';
+
+  @override
+  String get proxySeletivoAtivo => '选择性代理已启用';
+
+  @override
+  String get requerGuardProxy => '需要 Guard/代理';
+
+  @override
+  String get aguardandoAbrirReiniciar => '等待打开/重启';
+
+  @override
+  String get requerGuardAtivacao => '需要 Guard/激活';
+
+  @override
+  String get pendente => '待处理';
+
+  @override
+  String falhaBaixarAtualizacao(String code) {
+    return '下载更新失败（HTTP $code）';
+  }
+
+  @override
+  String get pacoteNaoConfereAssinatura => '下载的安装包与发布签名不符（SHA-256）。';
+
+  @override
+  String falhaExtrairAtualizacao(String error) {
+    return '解压更新失败：$error';
+  }
+
+  @override
+  String get hojeNaoDescontou => '今天 — 未计入屏幕时间';
+
+  @override
+  String get fonteExtensaoNaoEncontrada => '未找到 chronos_extension 源文件。';
+
+  @override
+  String falhaChaveRsa(String error) {
+    return '生成扩展 RSA 密钥失败：$error';
+  }
+
+  @override
+  String falhaCompactarExtensao(String error) {
+    return '打包 Chromium 扩展失败：$error';
+  }
+
+  @override
+  String falhaAplicarCodigo(String code) {
+    return '应用失败（代码 $code）。';
+  }
+
+  @override
+  String falhaAplicar(String error) {
+    return '应用失败：$error';
+  }
+
+  @override
+  String falhaDnsCodigo(String code) {
+    return '应用家庭 DNS 失败（代码 $code）。';
+  }
+
+  @override
+  String falhaDns(String error) {
+    return '应用家庭 DNS 失败：$error';
+  }
+
+  @override
+  String get installGuardNaoEncontrado =>
+      '在 Chronos 资源中找不到 install-guard.sh 脚本。';
+
+  @override
+  String get guardInstaladoPoliticas => 'Chronos Guard 已安装，策略已应用到所有浏览器！';
+
+  @override
+  String get autenticacaoCancelada => '管理员认证已被用户取消。';
+
+  @override
+  String get polkitIndisponivel => '此会话中没有图形化 Polkit 代理。请改用终端手动安装。';
+
+  @override
+  String falhaPkexec(String error) {
+    return '通过 pkexec 安装失败：$error';
+  }
+
+  @override
+  String falhaInstalarGuard(String code) {
+    return '安装 Guard 失败（代码 $code）。';
+  }
+
+  @override
+  String erroIniciarPkexec(String error) {
+    return '启动 pkexec 认证出错：$error';
+  }
+
+  @override
+  String get navegadoresConfiguradosGuard => '浏览器已配置，Guard 保护已应用！';
+
+  @override
+  String get remocaoBloqueadaNuke => '无法移除：Nuke 模式已开启。请等待时间结束。';
+
+  @override
+  String get remocaoBloqueadaAntiBurla => '无法移除：防绕过已开启。请先完成挑战。';
+
+  @override
+  String get nenhumGuardLimpeza => '未安装系统 Guard；配置文件清理完成。';
+
+  @override
+  String get guardRemovido => 'Chronos Guard 和浏览器策略已移除。';
+
+  @override
+  String falhaRemoverGuard(String error) {
+    return '移除 Guard 失败：$error';
+  }
+
+  @override
+  String autenticacaoCanceladaCodigo(String code) {
+    return '管理员认证已取消（代码 $code）。';
+  }
+
+  @override
+  String erroDesinstalarGuard(String error) {
+    return '卸载 Guard 时出错：$error';
+  }
+
+  @override
+  String politicasAplicadasConfirmeReinicio(String browsers) {
+    return '策略已应用！请确认重启 $browsers。';
+  }
+
+  @override
+  String get bloquearYoutubePlayables => '屏蔽 Playables 小游戏';
+
+  @override
+  String get ocultaPlayablesDoYoutube =>
+      '隐藏 YouTube Playables 区域与小游戏并拦截 /playables。';
+
+  @override
+  String get styleMinimalSlateName => '极简主义';
+
+  @override
+  String get styleMinimalSlateDesc => '中性表面、充裕留白、纤细边框与纯粹视觉';
+
+  @override
+  String get styleIosCleanName => 'iOS 风格';
+
+  @override
+  String get styleIosCleanDesc => '圆角卡片组合、系统级蓝调与清晰视觉层次';
+
+  @override
+  String get styleTechOpsName => '科技运维';
+
+  @override
+  String get styleTechOpsDesc => '高密度终端面板、等宽排版、青色与终端荧光绿';
+
+  @override
+  String get styleWarmStudioName => '温暖工作室';
+
+  @override
+  String get styleWarmStudioDesc => '温暖大地色系、柔和曲度与温馨杂志质感';
+
+  @override
+  String get styleBrutalistName => '新粗野主义';
+
+  @override
+  String get styleBrutalistDesc => '鲜明 2px 黑色轮廓、硬质实心阴影与张力排版';
+
+  @override
+  String get stylePlayfulName => '俏皮生动';
+
+  @override
+  String get stylePlayfulDesc => '饱满圆角、柔和马卡龙色与轻松友好的视觉体验';
+
+  @override
+  String get styleAuroraName => '极光幻境';
+
+  @override
+  String get styleAuroraDesc => '深邃暗黑背景、梦幻紫罗兰与青紫透光光晕';
+
+  @override
+  String get styleHighContrastName => '高对比度';
+
+  @override
+  String get styleHighContrastDesc => '超高对比度 ≥ 7:1、强化焦点边框与极致清晰排版';
+
+  @override
+  String get backupDasConfiguracoes => '设置备份';
+
+  @override
+  String get backupDescricao =>
+      '导出或恢复 ~/Documents/chronos-backup-*.json 中的规则、白名单和偏好设置。';
+
+  @override
+  String get exportarConfiguracoes => '导出';
+
+  @override
+  String get importarConfiguracoes => '导入';
+
+  @override
+  String get exportandoBackup => '正在导出...';
+
+  @override
+  String get importandoBackup => '正在导入...';
+
+  @override
+  String get backupsEncontrados => '~/Documents 和 ~/Downloads 中的备份';
+
+  @override
+  String get nenhumBackupEncontrado =>
+      '在 ~/Documents 或 ~/Downloads 中未找到 chronos-backup-*.json 文件。';
+
+  @override
+  String get caminhoManualDoBackup => '备份文件路径';
+
+  @override
+  String get caminhoManualPlaceholder =>
+      '/home/user/Documents/chronos-backup-20261120-1200.json';
+
+  @override
+  String get importarDoCaminho => '从路径导入';
+
+  @override
+  String get atualizarLista => '刷新列表';
+
+  @override
+  String get antiBurlaAtivoImportacaoBloqueada => '防绕过已开启：关闭防绕过前无法导入备份。';
+
+  @override
+  String get confirmarImportacaoBackup => '导入设置？';
+
+  @override
+  String confirmarImportacaoBackupMensagem(String fileName) {
+    return '来自“$fileName”的规则、白名单分组和偏好设置将合并到当前设置中（备份之外的现有项目将保留）。';
+  }
+
+  @override
+  String backupResumoImportado(int rules, int groups, int configs) {
+    return '已导入：$rules 条规则、$groups 个分组和 $configs 项设置。';
+  }
+
+  @override
+  String backupExportadoPara(String path) {
+    return '备份已保存至 $path';
+  }
+
+  @override
+  String get pomodoroTitulo => '专注模式（番茄钟）';
+
+  @override
+  String get pomodoroDescricao => '专注期间，所有设有规则的应用和网站都会被屏蔽；休息时全部解除。';
+
+  @override
+  String get pomodoroFoco => '专注';
+
+  @override
+  String get pomodoroPausa => '休息';
+
+  @override
+  String get pomodoroCiclos => '轮数';
+
+  @override
+  String get pomodoroIniciar => '开始';
+
+  @override
+  String get pomodoroParar => '停止';
+
+  @override
+  String get pomodoroParado => '番茄钟已停止。';
+
+  @override
+  String get pomodoroFaseFoco => '专注 — 全部屏蔽';
+
+  @override
+  String get pomodoroFasePausa => '休息 — 已解除';
+
+  @override
+  String pomodoroCicloXdeY(int x, int y) {
+    return '第 $x / $y 轮';
+  }
+
+  @override
+  String pomodoroMinutos(int n) {
+    return '$n 分钟';
+  }
+
+  @override
+  String pomodoroNotifFoco(int x, int y) {
+    return '第 $x/$y 轮专注：全部屏蔽。';
+  }
+
+  @override
+  String pomodoroNotifPausa(int n) {
+    return '休息 $n 分钟：已解除。';
+  }
+
+  @override
+  String get pomodoroNotifFim => '专注会话完成！';
+
+  @override
+  String get pomodoroErroAntiBurla => '防绕过已启用：现在无法停止番茄钟。';
+
+  @override
+  String get pomodoroErroGenerico => '无法完成番茄钟操作。';
+
+  @override
+  String get motivoPomodoro => '番茄钟专注进行中。';
+
+  @override
+  String get aparencia => '外观';
+
+  @override
+  String get cobrirATela => '遮盖整个屏幕';
+
+  @override
+  String get censurarSoAImagem => '仅遮挡图片';
+
+  @override
+  String get temaEscuroCurto => '深色';
+
+  @override
+  String get temaClaroCurto => '浅色';
+
+  @override
+  String get configBuscarHint => '搜索设置';
+
+  @override
+  String configBuscarNenhum(String q) {
+    return '未找到与“$q”相关的设置。';
+  }
+
+  @override
+  String get configBuscarLimpar => '清除搜索';
+
+  @override
+  String get desfazer => '撤销';
+
+  @override
+  String get exclusaoDesfeita => '已撤销删除。';
+
+  @override
+  String get naoFoiPossivelDesfazer => '无法撤销删除。';
+
+  @override
+  String get statusBloqueado => '已屏蔽';
+
+  @override
+  String get extensaoAtiva => '扩展已激活';
+
+  @override
+  String extensaoDesatualizadaVersao(String current, String expected) {
+    return '已过期 (v$current → v$expected)';
+  }
+
+  @override
+  String extFirefoxPendenteAtualizar(String current, String expected) {
+    return '扩展已过期（v$current → v$expected）：Firefox 会通过本地服务器自动更新；若未更新，请重启浏览器或重新安装扩展。';
+  }
+
+  @override
+  String get fecharJanela => '关闭窗口';
+
+  @override
+  String get sensibilidade => '灵敏度';
+
+  @override
+  String get sensibilidadeSoExplicito => '仅露骨内容';
+
+  @override
+  String get sensibilidadeEquilibrado => '均衡';
+
+  @override
+  String get sensibilidadeRigoroso => '严格';
+
+  @override
+  String get homeConsumido => '已使用';
+
+  @override
+  String get homeCotaDiaria => '每日限额';
+
+  @override
+  String get homeReinicio => '重置于';
+
+  @override
+  String get homeHoje => '今日';
+
+  @override
+  String get homeTotalHoje => '今日总计';
+
+  @override
+  String get homeTopDistracoes => '最常使用（7天）';
+
+  @override
+  String get homeNenhumUsoHoje => '今日无受监控的使用，全神贯注！';
+
+  @override
+  String get limiaresAvancado => '高级';
+
+  @override
+  String get limiarPorn => '色情';
+
+  @override
+  String get limiarHentai => '里番 / Hentai';
+
+  @override
+  String get limiarSexy => '性感擦边';
+
+  @override
+  String get limiarCombinado => '综合（总和）';
+
+  @override
+  String get limiaresDicaAntiBurla => '防绕过已开启：各阈值只能调低。';
+
+  @override
+  String get exportarCsv => '导出 CSV';
+
+  @override
+  String historicoExportadoPara(String path) {
+    return '历史记录已导出至“$path”。';
+  }
+
+  @override
+  String erroExportarHistorico(String error) {
+    return '导出历史记录出错：$error';
+  }
+
+  @override
+  String get motivoBloqueioLabel => '你为什么要屏蔽这个？';
+
+  @override
+  String get motivoBloqueioHint => '例如：需要专心学习（选填）';
+
+  @override
+  String get motivo => '原因';
+
+  @override
+  String get contratoAdminTitulo => '管理员协议';
+
+  @override
+  String get contratoAdminDescricaoSelfControl =>
+      '确认后，在防绕过启用期间，Chronos Guard 会暂时限制你的管理员权限（将你的账户移出 wheel/sudo 等管理员组）。日常维护仍然允许（系统更新、挂载磁盘、网络、打印机和常用服务）。完整 root 权限（su、sudo -i、以 root 运行编辑器）以及对 Chronos 的更改将被阻止。完成挑战或核弹模式到期后，原有权限会自动恢复。';
+
+  @override
+  String get contratoAdminDescricaoParental =>
+      '确认后，在家长协议期间，Chronos Guard 会限制此账户的管理员权限。日常维护仍然允许（系统更新、挂载磁盘、网络、打印机和常用服务）。只有在监护人授权后才会解除。';
+
+  @override
+  String get contratoAdminAvisoSenha => '系统将只询问一次管理员密码（Chronos 从不保存它）。';
+
+  @override
+  String get contratoAdminCheckbox => '应用管理员协议（防止卸载或停止 Chronos）';
+
+  @override
+  String get contratoAdminGuardAusente =>
+      'Chronos Guard 尚未安装；防绕过将在不限制系统管理员权限的情况下启用。';
+
+  @override
+  String get contratoAdminAplicado => '管理员协议已应用。';
+
+  @override
+  String contratoAdminFalha(String erro) {
+    return '无法应用管理员协议：$erro';
+  }
+
+  @override
+  String get contratoAdminCancelado => '管理员协议授权已取消。应用内已启用防绕过，但未限制系统管理员权限。';
+
+  @override
+  String get simboloDoGrupo => '分组图标';
+
+  @override
+  String get escolherSimbolo => '选择';
+
+  @override
+  String get escolherSimboloDoGrupo => '选择分组图标';
+
+  @override
+  String get removerSimboloCustomizado => '移除自定义图标';
+
+  @override
+  String get usarIconePadrao => '使用默认图标';
+
+  @override
+  String get padraoConformeTipo => '默认（按类型）';
+
+  @override
+  String get pilulaEsconderTelaCheiaCompartilhamento => '全屏共享时隐藏';
+
+  @override
+  String get pilulaEsconderTelaCheiaCompartilhamentoDescricao =>
+      '在屏幕共享期间焦点窗口处于全屏状态时自动隐藏胶囊。';
+
+  @override
+  String get adicionarItensAListaBranca => '添加项目到白名单';
+
+  @override
+  String get itensDaListaBranca => '白名单项目';
+
+  @override
+  String get nenhumItemNaListaBranca => '白名单中没有项目。\n白名单中的应用程序和网站受到保护，不会被阻止或终止。';
+
+  @override
+  String homeStreakLabel(Object best, Object current) {
+    return '🔥 连续达成目标 $current 天 · 纪录 $best';
+  }
+
+  @override
+  String appConflitoDias(String app, String group, String days) {
+    return '$app 已在 \'$group\' 中（$days）。';
+  }
+
+  @override
+  String get bloquearGuiaAnonima => '禁用无痕模式';
+
+  @override
+  String impedeJanelasAnonimasPrivadas(Object p0) {
+    return '在所有浏览器中禁用无痕/隐私窗口$p0。重新允许需要管理员密码，防绕过开启时无法允许。';
+  }
+
+  @override
+  String get bloquearModoConvidado => '禁用访客模式（及新建个人资料）';
+
+  @override
+  String impedeModoConvidadoENovosPerfis(Object p0) {
+    return '在 Chrome/Chromium 中禁用访客模式和创建新个人资料$p0。重新允许需要管理员密码，防绕过开启时无法允许。';
+  }
+
+  @override
+  String get modoConvidadoBloqueadoNosNavegadores => '已在浏览器中禁用访客模式。';
+
+  @override
+  String get modoConvidadoLiberado => '已允许访客模式。';
+
+  @override
+  String get tonsDeCinzaTitulo => '灰度模式';
+
+  @override
+  String get tonsDeCinzaDescricao => '手动或在放松时段降低屏幕色彩吸引力。';
+
+  @override
+  String get tonsDeCinzaModoManual => '手动模式（始终开启）';
+
+  @override
+  String get tonsDeCinzaModoManualDesc => '始终将所选范围保持为黑白模式。';
+
+  @override
+  String get tonsDeCinzaAlcance => '作用范围';
+
+  @override
+  String get tonsDeCinzaAlcanceNavegador => '浏览器';
+
+  @override
+  String get tonsDeCinzaAlcancePcInteiro => '整个电脑';
+
+  @override
+  String get tonsDeCinzaAlcanceAmbos => '两者';
+
+  @override
+  String get tonsDeCinzaPcIndisponivel => '整机模式仅支持运行 Hyprland 的 Linux。';
+
+  @override
+  String get tonsDeCinzaHoraDeDesacelerar => '放松时间';
+
+  @override
+  String tonsDeCinzaHoraDeDesacelerarDesc(Object minutes) {
+    return '在设定时间前 $minutes 分钟内逐渐升至 100%，并保持至 06:00。';
+  }
+
+  @override
+  String get tonsDeCinzaHorarioAlvo => '时间';
+
+  @override
+  String tonsDeCinzaIntensidadeAtual(Object pct) {
+    return '当前强度：$pct%';
+  }
+
+  @override
+  String get tonsDeCinzaDesligado => '已关闭';
+
+  @override
+  String get tonsDeCinzaManualResumo => '手动';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -3344,6 +4010,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get limparFiltroDeTag => '清除標籤篩選';
+
+  @override
+  String get filtrarPorTag => '按標籤篩選';
 
   @override
   String get jaNoGrupo => '已在分組中';
@@ -5326,4 +5995,667 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get ok => '確定';
+
+  @override
+  String trayTempoRestante(String name, String time) {
+    return '$name：今天剩餘 $time';
+  }
+
+  @override
+  String get pilulaNaAreaDeTrabalho => '螢幕上的 Chronos 膠囊';
+
+  @override
+  String get pilulaNaAreaDeTrabalhoDescricao =>
+      '登入後始終顯示在螢幕最上層。顯示正在計時內容的時間；瀏覽器處於焦點時顯示當前標籤頁的網站。點選打開面板，拖動可移動。取代了瀏覽器內的膠囊。 快捷鍵：Alt+Shift+C 顯示或隱藏膠囊（在 Hyprland 上自動註冊）。';
+
+  @override
+  String get pilulaEsconderSemContagem => '沒有計時時隱藏';
+
+  @override
+  String get pilulaOlhoAoEsconder => '隱藏時在螢幕上保留一個眼睛圖示';
+
+  @override
+  String get pilulaOlhoAoEsconderDescricao => '關閉後，隱藏按鈕會讓膠囊消失，直到在此處重新開啟。';
+
+  @override
+  String get pilulaTransparencia => '不透明度';
+
+  @override
+  String get pilulaTamanho => '大小';
+
+  @override
+  String get pilulaVoltarAoCanto => '將膠囊移回角落';
+
+  @override
+  String get pilulaVoltouAoCanto => '膠囊已回到右下角。';
+
+  @override
+  String get esconderPilula => '隱藏膠囊';
+
+  @override
+  String get mostrarPilula => '顯示膠囊';
+
+  @override
+  String get tempoDeTelaFocoAoVivo => '即時螢幕時間與專注';
+
+  @override
+  String get onbAutoControleDesc => '根據你的習慣定製螢幕時間和遮蔽規則。';
+
+  @override
+  String get onbParentalDesc => '遠端管理：規則和限制由監護人的裝置控制。';
+
+  @override
+  String get onbPaiDesc => '完全許可權：修改螢幕時間並批准額外時間。';
+
+  @override
+  String get onbDaemonDesc => '守護程序在後臺監控視窗和媒體。';
+
+  @override
+  String reinicieParaAplicarVersao(String browsers, String version) {
+    return '請重啟 $browsers 以應用 v$version 版本。';
+  }
+
+  @override
+  String get desatualizada => '已過時';
+
+  @override
+  String extPendenteReabra(String from, String to, String browser) {
+    return '擴充套件 $from -> v$to 待更新：請關閉並重新開啟 $browser。';
+  }
+
+  @override
+  String extPendenteAbra(String from, String to, String browser) {
+    return '擴充套件 $from -> v$to 待更新：請開啟 $browser。';
+  }
+
+  @override
+  String politicaReabra(String version, String browser) {
+    return '已配置策略 v$version：請關閉並重新開啟 $browser 以下載擴充套件。';
+  }
+
+  @override
+  String politicaAbra(String version, String browser) {
+    return '已配置策略 v$version：請開啟 $browser 以下載擴充套件。';
+  }
+
+  @override
+  String get extensaoProxyAtivos => '擴充套件 + 代理已啟用';
+
+  @override
+  String get proxySeletivoAtivo => '選擇性代理已啟用';
+
+  @override
+  String get requerGuardProxy => '需要 Guard/代理';
+
+  @override
+  String get aguardandoAbrirReiniciar => '等待開啟/重啟';
+
+  @override
+  String get requerGuardAtivacao => '需要 Guard/啟用';
+
+  @override
+  String get pendente => '待處理';
+
+  @override
+  String falhaBaixarAtualizacao(String code) {
+    return '下載更新失敗（HTTP $code）';
+  }
+
+  @override
+  String get pacoteNaoConfereAssinatura => '下載的安裝包與釋出簽名不符（SHA-256）。';
+
+  @override
+  String falhaExtrairAtualizacao(String error) {
+    return '解壓更新失敗：$error';
+  }
+
+  @override
+  String get hojeNaoDescontou => '今天 — 未計入螢幕時間';
+
+  @override
+  String get fonteExtensaoNaoEncontrada => '未找到 chronos_extension 原始檔。';
+
+  @override
+  String falhaChaveRsa(String error) {
+    return '生成擴充套件 RSA 金鑰失敗：$error';
+  }
+
+  @override
+  String falhaCompactarExtensao(String error) {
+    return '打包 Chromium 擴充套件失敗：$error';
+  }
+
+  @override
+  String falhaAplicarCodigo(String code) {
+    return '應用失敗（程式碼 $code）。';
+  }
+
+  @override
+  String falhaAplicar(String error) {
+    return '應用失敗：$error';
+  }
+
+  @override
+  String falhaDnsCodigo(String code) {
+    return '應用家庭 DNS 失敗（程式碼 $code）。';
+  }
+
+  @override
+  String falhaDns(String error) {
+    return '應用家庭 DNS 失敗：$error';
+  }
+
+  @override
+  String get installGuardNaoEncontrado =>
+      '在 Chronos 資源中找不到 install-guard.sh 指令碼。';
+
+  @override
+  String get guardInstaladoPoliticas => 'Chronos Guard 已安裝，策略已應用到所有瀏覽器！';
+
+  @override
+  String get autenticacaoCancelada => '管理員認證已被使用者取消。';
+
+  @override
+  String get polkitIndisponivel => '此會話中沒有圖形化 Polkit 代理。請改用終端手動安裝。';
+
+  @override
+  String falhaPkexec(String error) {
+    return '通過 pkexec 安裝失敗：$error';
+  }
+
+  @override
+  String falhaInstalarGuard(String code) {
+    return '安裝 Guard 失敗（程式碼 $code）。';
+  }
+
+  @override
+  String erroIniciarPkexec(String error) {
+    return '啟動 pkexec 認證出錯：$error';
+  }
+
+  @override
+  String get navegadoresConfiguradosGuard => '瀏覽器已配置，Guard 保護已應用！';
+
+  @override
+  String get remocaoBloqueadaNuke => '無法移除：Nuke 模式已開啟。請等待時間結束。';
+
+  @override
+  String get remocaoBloqueadaAntiBurla => '無法移除：防繞過已開啟。請先完成挑戰。';
+
+  @override
+  String get nenhumGuardLimpeza => '未安裝系統 Guard；配置檔案清理完成。';
+
+  @override
+  String get guardRemovido => 'Chronos Guard 和瀏覽器策略已移除。';
+
+  @override
+  String falhaRemoverGuard(String error) {
+    return '移除 Guard 失敗：$error';
+  }
+
+  @override
+  String autenticacaoCanceladaCodigo(String code) {
+    return '管理員認證已取消（程式碼 $code）。';
+  }
+
+  @override
+  String erroDesinstalarGuard(String error) {
+    return '解除安裝 Guard 時出錯：$error';
+  }
+
+  @override
+  String politicasAplicadasConfirmeReinicio(String browsers) {
+    return '策略已應用！請確認重啟 $browsers。';
+  }
+
+  @override
+  String get bloquearYoutubePlayables => '遮蔽 Playables 小遊戲';
+
+  @override
+  String get ocultaPlayablesDoYoutube =>
+      '隱藏 YouTube Playables 區域與小遊戲並攔截 /playables。';
+
+  @override
+  String get styleMinimalSlateName => '極簡主義';
+
+  @override
+  String get styleMinimalSlateDesc => '中性表面、充裕留白、纖細邊框與純粹視覺';
+
+  @override
+  String get styleIosCleanName => 'iOS 風格';
+
+  @override
+  String get styleIosCleanDesc => '圓角卡片組合、系統級藍調與清晰視覺層次';
+
+  @override
+  String get styleTechOpsName => '科技運維';
+
+  @override
+  String get styleTechOpsDesc => '高密度終端面板、等寬排版、青色與終端螢光綠';
+
+  @override
+  String get styleWarmStudioName => '溫暖工作室';
+
+  @override
+  String get styleWarmStudioDesc => '溫暖大地色系、柔和曲度與溫馨雜誌質感';
+
+  @override
+  String get styleBrutalistName => '新粗野主義';
+
+  @override
+  String get styleBrutalistDesc => '鮮明 2px 黑色輪廓、硬質實心陰影與張力排版';
+
+  @override
+  String get stylePlayfulName => '俏皮生動';
+
+  @override
+  String get stylePlayfulDesc => '飽滿圓角、柔和馬卡龍色與輕鬆友好的視覺體驗';
+
+  @override
+  String get styleAuroraName => '極光幻境';
+
+  @override
+  String get styleAuroraDesc => '深邃暗黑背景、夢幻紫羅蘭與青紫透光光暈';
+
+  @override
+  String get styleHighContrastName => '高對比度';
+
+  @override
+  String get styleHighContrastDesc => '超高對比度 ≥ 7:1、強化焦點邊框與極致清晰排版';
+
+  @override
+  String get backupDasConfiguracoes => '設定備份';
+
+  @override
+  String get backupDescricao =>
+      '匯出或恢復 ~/Documents/chronos-backup-*.json 中的規則、白名單與偏好設定。';
+
+  @override
+  String get exportarConfiguracoes => '匯出';
+
+  @override
+  String get importarConfiguracoes => '匯入';
+
+  @override
+  String get exportandoBackup => '正在匯出...';
+
+  @override
+  String get importandoBackup => '正在匯入...';
+
+  @override
+  String get backupsEncontrados => '~/Documents 與 ~/Downloads 中的備份';
+
+  @override
+  String get nenhumBackupEncontrado =>
+      '在 ~/Documents 或 ~/Downloads 中未找到 chronos-backup-*.json 檔案。';
+
+  @override
+  String get caminhoManualDoBackup => '備份檔案路徑';
+
+  @override
+  String get caminhoManualPlaceholder =>
+      '/home/user/Documents/chronos-backup-20261120-1200.json';
+
+  @override
+  String get importarDoCaminho => '從路徑匯入';
+
+  @override
+  String get atualizarLista => '重新整理列表';
+
+  @override
+  String get antiBurlaAtivoImportacaoBloqueada => '防繞過已開啟：關閉防繞過前無法匯入備份。';
+
+  @override
+  String get confirmarImportacaoBackup => '匯入設定？';
+
+  @override
+  String confirmarImportacaoBackupMensagem(String fileName) {
+    return '來自「$fileName」的規則、白名單分組與偏好設定將合併至目前設定中（備份之外的現有項目將保留）。';
+  }
+
+  @override
+  String backupResumoImportado(int rules, int groups, int configs) {
+    return '已匯入：$rules 條規則、$groups 個分組與 $configs 項設定。';
+  }
+
+  @override
+  String backupExportadoPara(String path) {
+    return '備份已儲存至 $path';
+  }
+
+  @override
+  String get pomodoroTitulo => '專注模式（番茄鐘）';
+
+  @override
+  String get pomodoroDescricao => '專注期間，所有設有規則的應用程式和網站都會被封鎖；休息時全部解除。';
+
+  @override
+  String get pomodoroFoco => '專注';
+
+  @override
+  String get pomodoroPausa => '休息';
+
+  @override
+  String get pomodoroCiclos => '輪數';
+
+  @override
+  String get pomodoroIniciar => '開始';
+
+  @override
+  String get pomodoroParar => '停止';
+
+  @override
+  String get pomodoroParado => '番茄鐘已停止。';
+
+  @override
+  String get pomodoroFaseFoco => '專注 — 全部封鎖';
+
+  @override
+  String get pomodoroFasePausa => '休息 — 已解除';
+
+  @override
+  String pomodoroCicloXdeY(int x, int y) {
+    return '第 $x / $y 輪';
+  }
+
+  @override
+  String pomodoroMinutos(int n) {
+    return '$n 分鐘';
+  }
+
+  @override
+  String pomodoroNotifFoco(int x, int y) {
+    return '第 $x/$y 輪專注：全部封鎖。';
+  }
+
+  @override
+  String pomodoroNotifPausa(int n) {
+    return '休息 $n 分鐘：已解除。';
+  }
+
+  @override
+  String get pomodoroNotifFim => '專注工作階段完成！';
+
+  @override
+  String get pomodoroErroAntiBurla => '防繞過已啟用：現在無法停止番茄鐘。';
+
+  @override
+  String get pomodoroErroGenerico => '無法完成番茄鐘操作。';
+
+  @override
+  String get motivoPomodoro => '番茄鐘專注進行中。';
+
+  @override
+  String get aparencia => '外觀';
+
+  @override
+  String get cobrirATela => '遮蓋整個螢幕';
+
+  @override
+  String get censurarSoAImagem => '僅遮擋圖片';
+
+  @override
+  String get temaEscuroCurto => '深色';
+
+  @override
+  String get temaClaroCurto => '淺色';
+
+  @override
+  String get configBuscarHint => '搜尋設定';
+
+  @override
+  String configBuscarNenhum(String q) {
+    return '找不到與「$q」相關的設定。';
+  }
+
+  @override
+  String get configBuscarLimpar => '清除搜尋';
+
+  @override
+  String get desfazer => '復原';
+
+  @override
+  String get exclusaoDesfeita => '已復原刪除。';
+
+  @override
+  String get naoFoiPossivelDesfazer => '無法復原刪除。';
+
+  @override
+  String get statusBloqueado => '已封鎖';
+
+  @override
+  String get extensaoAtiva => '擴充功能已啟用';
+
+  @override
+  String extensaoDesatualizadaVersao(String current, String expected) {
+    return '已過期 (v$current → v$expected)';
+  }
+
+  @override
+  String extFirefoxPendenteAtualizar(String current, String expected) {
+    return '擴充功能已過期（v$current → v$expected）：Firefox 會透過本機伺服器自動更新；若未更新，請重啟瀏覽器或重新安裝擴充功能。';
+  }
+
+  @override
+  String get fecharJanela => '關閉視窗';
+
+  @override
+  String get sensibilidade => '靈敏度';
+
+  @override
+  String get sensibilidadeSoExplicito => '僅露骨內容';
+
+  @override
+  String get sensibilidadeEquilibrado => '均衡';
+
+  @override
+  String get sensibilidadeRigoroso => '嚴格';
+
+  @override
+  String get homeConsumido => '已使用';
+
+  @override
+  String get homeCotaDiaria => '每日限額';
+
+  @override
+  String get homeReinicio => '重設於';
+
+  @override
+  String get homeHoje => '今日';
+
+  @override
+  String get homeTotalHoje => '今日總計';
+
+  @override
+  String get homeTopDistracoes => '最常使用（7天）';
+
+  @override
+  String get homeNenhumUsoHoje => '今日無受監控的使用，全神貫注！';
+
+  @override
+  String get limiaresAvancado => '進階';
+
+  @override
+  String get limiarPorn => '色情';
+
+  @override
+  String get limiarHentai => '裏番 / Hentai';
+
+  @override
+  String get limiarSexy => '性感擦邊';
+
+  @override
+  String get limiarCombinado => '綜合（總和）';
+
+  @override
+  String get limiaresDicaAntiBurla => '防繞過已開啟：各閾值只能調低。';
+
+  @override
+  String get exportarCsv => '匯出 CSV';
+
+  @override
+  String historicoExportadoPara(String path) {
+    return '歷史記錄已匯出至「$path」。';
+  }
+
+  @override
+  String erroExportarHistorico(String error) {
+    return '匯出歷史記錄出錯：$error';
+  }
+
+  @override
+  String get motivoBloqueioLabel => '你為什麼要封鎖這個？';
+
+  @override
+  String get motivoBloqueioHint => '例如：需要專心學習（選填）';
+
+  @override
+  String get motivo => '原因';
+
+  @override
+  String get contratoAdminTitulo => '管理員協議';
+
+  @override
+  String get contratoAdminDescricaoSelfControl =>
+      '確認後，在防繞過啟用期间，Chronos Guard 会暂时限制你的管理員權限（將你的帳戶移出 wheel/sudo 等管理員組）。日常維護仍然允許（系統更新、掛載磁碟、網路、印表機和常用服務）。完整 root 權限（su、sudo -i、以 root 執行編輯器）以及对 Chronos 的變更將被阻止。完成挑戰或核彈模式到期後，原有權限会自动恢復。';
+
+  @override
+  String get contratoAdminDescricaoParental =>
+      '確認後，在家长協議期间，Chronos Guard 会限制此帳戶的管理員權限。日常維護仍然允許（系統更新、掛載磁碟、網路、印表機和常用服務）。只有在監護人授權後才会解除。';
+
+  @override
+  String get contratoAdminAvisoSenha => '系統將只詢問一次管理員密碼（Chronos 從不儲存它）。';
+
+  @override
+  String get contratoAdminCheckbox => '套用管理員協議（防止解除安裝或停止 Chronos）';
+
+  @override
+  String get contratoAdminGuardAusente =>
+      'Chronos Guard 尚未安裝；防繞過將在不限制系統管理員權限的情况下啟用。';
+
+  @override
+  String get contratoAdminAplicado => '管理員協議已套用。';
+
+  @override
+  String contratoAdminFalha(String erro) {
+    return '無法套用管理員協議：$erro';
+  }
+
+  @override
+  String get contratoAdminCancelado => '管理員協議授權已取消。套用內已啟用防繞過，但未限制系統管理員權限。';
+
+  @override
+  String get simboloDoGrupo => '分組圖示';
+
+  @override
+  String get escolherSimbolo => '選擇';
+
+  @override
+  String get escolherSimboloDoGrupo => '選擇分組圖示';
+
+  @override
+  String get removerSimboloCustomizado => '移除自訂圖示';
+
+  @override
+  String get usarIconePadrao => '使用預設圖示';
+
+  @override
+  String get padraoConformeTipo => '預設（按類型）';
+
+  @override
+  String get pilulaEsconderTelaCheiaCompartilhamento => '全螢幕共享時隱藏';
+
+  @override
+  String get pilulaEsconderTelaCheiaCompartilhamentoDescricao =>
+      '在螢幕共享期間焦點視窗處於全螢幕狀態時自動隱藏膠囊。';
+
+  @override
+  String get adicionarItensAListaBranca => '添加项目到白名单';
+
+  @override
+  String get itensDaListaBranca => '白名单项目';
+
+  @override
+  String get nenhumItemNaListaBranca => '白名单中没有项目。\n白名单中的应用程序和网站受到保护，不会被阻止或终止。';
+
+  @override
+  String homeStreakLabel(Object best, Object current) {
+    return '🔥 连续达成目标 $current 天 · 纪录 $best';
+  }
+
+  @override
+  String appConflitoDias(String app, String group, String days) {
+    return '$app 已在 \'$group\' 中（$days）。';
+  }
+
+  @override
+  String get bloquearGuiaAnonima => '停用無痕模式';
+
+  @override
+  String impedeJanelasAnonimasPrivadas(Object p0) {
+    return '在所有瀏覽器中停用無痕/隱私視窗$p0。重新允許需要管理員密碼，防繞過開啟時無法允許。';
+  }
+
+  @override
+  String get bloquearModoConvidado => '停用訪客模式（及新增設定檔）';
+
+  @override
+  String impedeModoConvidadoENovosPerfis(Object p0) {
+    return '在 Chrome/Chromium 中停用訪客模式與建立新設定檔$p0。重新允許需要管理員密碼，防繞過開啟時無法允許。';
+  }
+
+  @override
+  String get modoConvidadoBloqueadoNosNavegadores => '已在瀏覽器中停用訪客模式。';
+
+  @override
+  String get modoConvidadoLiberado => '已允許訪客模式。';
+
+  @override
+  String get tonsDeCinzaTitulo => '灰階模式';
+
+  @override
+  String get tonsDeCinzaDescricao => '手動或在放鬆時段降低螢幕色彩吸引力。';
+
+  @override
+  String get tonsDeCinzaModoManual => '手動模式（始終開啟）';
+
+  @override
+  String get tonsDeCinzaModoManualDesc => '始終將所選範圍保持為黑白模式。';
+
+  @override
+  String get tonsDeCinzaAlcance => '作用範圍';
+
+  @override
+  String get tonsDeCinzaAlcanceNavegador => '瀏覽器';
+
+  @override
+  String get tonsDeCinzaAlcancePcInteiro => '整台電腦';
+
+  @override
+  String get tonsDeCinzaAlcanceAmbos => '兩者';
+
+  @override
+  String get tonsDeCinzaPcIndisponivel => '整機模式僅支援執行 Hyprland 的 Linux。';
+
+  @override
+  String get tonsDeCinzaHoraDeDesacelerar => '放鬆時間';
+
+  @override
+  String tonsDeCinzaHoraDeDesacelerarDesc(Object minutes) {
+    return '在設定時間前 $minutes 分鐘內逐漸升至 100%，並保持至 06:00。';
+  }
+
+  @override
+  String get tonsDeCinzaHorarioAlvo => '時間';
+
+  @override
+  String tonsDeCinzaIntensidadeAtual(Object pct) {
+    return '目前強度：$pct%';
+  }
+
+  @override
+  String get tonsDeCinzaDesligado => '已關閉';
+
+  @override
+  String get tonsDeCinzaManualResumo => '手動';
 }

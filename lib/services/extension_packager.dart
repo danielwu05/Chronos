@@ -1,3 +1,4 @@
+import 'package:chronos_app/services/app_locale.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -396,6 +397,65 @@ class ExtensionPackager {
     return false;
   }
 
+  /// Reads `manifest.json` -> `version` from an `.xpi` ZIP package (including
+  /// Mozilla-signed XPIs whose local headers use data descriptors).
+  static String? readXpiManifestVersion(File xpiFile) {
+    if (!xpiFile.existsSync()) return null;
+    try {
+      final bytes = xpiFile.readAsBytesSync();
+      if (bytes.length < 22 || bytes[0] != 0x50 || bytes[1] != 0x4B) return null;
+      final bd = ByteData.sublistView(bytes);
+      final searchStart = bytes.length > 65557 ? bytes.length - 65557 : 0;
+      int eocd = -1;
+      for (int i = bytes.length - 22; i >= searchStart; i--) {
+        if (bytes[i] == 0x50 && bytes[i + 1] == 0x4B && bytes[i + 2] == 0x05 && bytes[i + 3] == 0x06) {
+          eocd = i;
+          break;
+        }
+      }
+      if (eocd < 0) return null;
+      final entries = bd.getUint16(eocd + 10, Endian.little);
+      int p = bd.getUint32(eocd + 16, Endian.little);
+      for (int idx = 0; idx < entries && p + 46 <= bytes.length; idx++) {
+        if (bytes[p] != 0x50 || bytes[p + 1] != 0x4B || bytes[p + 2] != 0x01 || bytes[p + 3] != 0x02) {
+          return null;
+        }
+        final method = bd.getUint16(p + 10, Endian.little);
+        final compSize = bd.getUint32(p + 20, Endian.little);
+        final nameLen = bd.getUint16(p + 28, Endian.little);
+        final extraLen = bd.getUint16(p + 30, Endian.little);
+        final commentLen = bd.getUint16(p + 32, Endian.little);
+        final localOff = bd.getUint32(p + 42, Endian.little);
+        if (p + 46 + nameLen > bytes.length) return null;
+        final name = utf8.decode(bytes.sublist(p + 46, p + 46 + nameLen), allowMalformed: true);
+        if (name == 'manifest.json') {
+          if (localOff + 30 > bytes.length) return null;
+          final lNameLen = bd.getUint16(localOff + 26, Endian.little);
+          final lExtraLen = bd.getUint16(localOff + 28, Endian.little);
+          final dataStart = localOff + 30 + lNameLen + lExtraLen;
+          if (dataStart + compSize > bytes.length) return null;
+          final compressed = bytes.sublist(dataStart, dataStart + compSize);
+          final List<int> raw;
+          if (method == 0) {
+            raw = compressed;
+          } else if (method == 8) {
+            raw = ZLibDecoder(raw: true).convert(compressed);
+          } else {
+            return null;
+          }
+          final decoded = jsonDecode(utf8.decode(raw));
+          if (decoded is Map) {
+            final v = decoded['version']?.toString().trim();
+            if (v != null && v.isNotEmpty) return v;
+          }
+          return null;
+        }
+        p += 46 + nameLen + extraLen + commentLen;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   static File? _findPreSignedFirefoxXpi({
     required String chronosDataPath,
     String? rootDir,
@@ -404,11 +464,21 @@ class ExtensionPackager {
       '$chronosDataPath/chronos-signed.xpi',
       if (rootDir != null && rootDir.isNotEmpty) '$rootDir/chronos_extension_firefox/signed.xpi',
     ];
+    File? best;
+    String? bestVer;
     for (final p in candidates) {
       final f = File(p);
-      if (xpiHasMozillaSignature(f)) return f;
+      if (!xpiHasMozillaSignature(f)) continue;
+      final ver = readXpiManifestVersion(f);
+      if (best == null) {
+        best = f;
+        bestVer = ver;
+      } else if (ver != null && (bestVer == null || compareVersions(ver, bestVer) > 0)) {
+        best = f;
+        bestVer = ver;
+      }
     }
-    return null;
+    return best;
   }
 
   /// Packages signed CRX3, unpacked local Chromium extension, Firefox XPI, CA cert & PAC.
@@ -416,7 +486,9 @@ class ExtensionPackager {
     String? projectRootOverride,
     String? homeDirOverride,
     bool forceRebuild = false,
+    String? appVersionOverride,
   }) async {
+    final effectiveAppVersion = appVersionOverride ?? appVersion;
     final home = homeDirOverride ?? Platform.environment['HOME'] ?? '/tmp';
     final chronosDataDir = Directory('$home/.local/share/chronos');
     await chronosDataDir.create(recursive: true);
@@ -433,7 +505,7 @@ class ExtensionPackager {
         extensionId: defaultChromeExtensionId,
         caCertPath: caPac.caCertPath,
         pacPath: caPac.pacPath,
-        message: 'Fonte chronos_extension não encontrada.',
+        message: tr.fonteExtensaoNaoEncontrada,
       );
     }
 
@@ -466,7 +538,7 @@ class ExtensionPackager {
           extensionId: defaultChromeExtensionId,
           caCertPath: caPac.caCertPath,
           pacPath: caPac.pacPath,
-          message: 'Falha ao gerar chave RSA da extensão: ${genRes.stderr}',
+          message: tr.falhaChaveRsa('${genRes.stderr}'),
         );
       }
       await Process.run('chmod', ['0600', cachedPem.path]);
@@ -490,11 +562,24 @@ class ExtensionPackager {
     final lastFfDigest = (meta['firefoxDigest'] ?? '').toString();
     // Packaging format is part of the digest: changing how packages are built (e.g. adding
     // manifest `update_url`) must also produce a new, higher version for browsers to pick up.
-    final curDigest = '${_computeDirectoryDigest(srcChromeDir)}-f$packagingFormat';
+    var curDigest = '${_computeDirectoryDigest(srcChromeDir)}-f$packagingFormat';
     final srcFirefoxDir = root != null ? Directory('$root/chronos_extension_firefox') : null;
-    final curFfDigest = (srcFirefoxDir != null && srcFirefoxDir.existsSync())
+    var curFfDigest = (srcFirefoxDir != null && srcFirefoxDir.existsSync())
         ? _computeDirectoryDigest(srcFirefoxDir)
         : '';
+    // An older release must never republish its (older) extension code over the package
+    // a newer release built: browsers would "update" to the old code under a higher
+    // version number and stay stuck there (it happened when the installer ran v1.1.1
+    // before updating). Local dev builds (0.0.0-dev) always package their own sources.
+    final builtBy = (meta['appVersion'] ?? '').toString();
+    final olderRelease = !effectiveAppVersion.endsWith('-dev') &&
+        builtBy.isNotEmpty &&
+        !builtBy.endsWith('-dev') &&
+        compareVersions(builtBy, effectiveAppVersion) > 0;
+    if (olderRelease && lastDigest.isNotEmpty) {
+      curDigest = lastDigest;
+      curFfDigest = lastFfDigest;
+    }
 
     String buildVersion = srcVersion;
     if (compareVersions(lastVersion, buildVersion) > 0) {
@@ -563,7 +648,7 @@ class ExtensionPackager {
             extensionId: resolvedId,
             caCertPath: caPac.caCertPath,
             pacPath: caPac.pacPath,
-            message: 'Falha ao compactar extensão Chromium: ${zipRes.stderr}',
+            message: tr.falhaCompactarExtensao('${zipRes.stderr}'),
           );
         }
 
@@ -695,6 +780,7 @@ class ExtensionPackager {
           'version': buildVersion,
           'chromeDigest': curDigest,
           'firefoxDigest': curFfDigest,
+          'appVersion': olderRelease ? builtBy : effectiveAppVersion,
           'extensionId': resolvedId,
           'updatedAt': DateTime.now().toIso8601String(),
         }),

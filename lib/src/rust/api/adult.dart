@@ -25,7 +25,7 @@ List<AdultAttemptDto> getAdultAttempts({required int limit}) =>
 List<DnsProviderDto> getDnsProviders() =>
     RustLib.instance.api.crateApiAdultGetDnsProviders();
 
-/// Incognito/private + guest browsing block (default on).
+/// Incognito/private browsing block (default on).
 bool getPrivateBrowsingBlock() =>
     RustLib.instance.api.crateApiAdultGetPrivateBrowsingBlock();
 
@@ -33,6 +33,15 @@ bool getPrivateBrowsingBlock() =>
 /// applies it system-wide through the guard (`set-incognito`).
 Future<ActionFeedback> setPrivateBrowsingBlock({required bool blocked}) =>
     RustLib.instance.api.crateApiAdultSetPrivateBrowsingBlock(blocked: blocked);
+
+/// Guest mode + new profile block in Chromium browsers (default on).
+bool getGuestModeBlock() =>
+    RustLib.instance.api.crateApiAdultGetGuestModeBlock();
+
+/// Saves the guest mode block choice; turning it off is refused under anti-cheat.
+/// The caller then applies it system-wide through the guard (`set-guest`).
+Future<ActionFeedback> setGuestModeBlock({required bool blocked}) =>
+    RustLib.instance.api.crateApiAdultSetGuestModeBlock(blocked: blocked);
 
 /// Whether the current network's DNS (router/provider) already blocks adult sites.
 Future<bool> networkDnsFiltersAdult() =>
@@ -89,6 +98,18 @@ class AdultFilterDto {
   /// Whole-screen image AI (any app; Hyprland only).
   final bool screenAi;
 
+  /// Whole-screen image AI mode: `"cover"` or `"censor"`.
+  final String screenMode;
+
+  /// Whole-screen image AI sensitivity: `"explicit"`, `"balanced"`, `"strict"`, or `"custom"`.
+  final String screenSensitivity;
+
+  /// Per-category thresholds for whole-screen image AI (0.30..=0.95).
+  final double screenThresholdPorn;
+  final double screenThresholdHentai;
+  final double screenThresholdSexy;
+  final double screenThresholdCombined;
+
   /// Parental mode keeps the filter always on (UI hides the off switch).
   final bool parentalForced;
 
@@ -105,6 +126,12 @@ class AdultFilterDto {
     required this.dnsProvider,
     required this.imageAi,
     required this.screenAi,
+    required this.screenMode,
+    required this.screenSensitivity,
+    required this.screenThresholdPorn,
+    required this.screenThresholdHentai,
+    required this.screenThresholdSexy,
+    required this.screenThresholdCombined,
     required this.parentalForced,
     required this.domainListSize,
   });
@@ -120,6 +147,12 @@ class AdultFilterDto {
       dnsProvider.hashCode ^
       imageAi.hashCode ^
       screenAi.hashCode ^
+      screenMode.hashCode ^
+      screenSensitivity.hashCode ^
+      screenThresholdPorn.hashCode ^
+      screenThresholdHentai.hashCode ^
+      screenThresholdSexy.hashCode ^
+      screenThresholdCombined.hashCode ^
       parentalForced.hashCode ^
       domainListSize.hashCode;
 
@@ -137,6 +170,12 @@ class AdultFilterDto {
           dnsProvider == other.dnsProvider &&
           imageAi == other.imageAi &&
           screenAi == other.screenAi &&
+          screenMode == other.screenMode &&
+          screenSensitivity == other.screenSensitivity &&
+          screenThresholdPorn == other.screenThresholdPorn &&
+          screenThresholdHentai == other.screenThresholdHentai &&
+          screenThresholdSexy == other.screenThresholdSexy &&
+          screenThresholdCombined == other.screenThresholdCombined &&
           parentalForced == other.parentalForced &&
           domainListSize == other.domainListSize;
 }
@@ -211,12 +250,16 @@ class ScreenAlertDto {
   /// For `app`: quota | window | forced | penalty | leisure
   final String reason;
 
+  /// Hyprland window address (for `adult`, e.g. `0x55...`) so the user can close it.
+  final String address;
+
   const ScreenAlertDto({
     required this.seq,
     required this.atMs,
     required this.kind,
     required this.name,
     required this.reason,
+    required this.address,
   });
 
   @override
@@ -225,7 +268,8 @@ class ScreenAlertDto {
       atMs.hashCode ^
       kind.hashCode ^
       name.hashCode ^
-      reason.hashCode;
+      reason.hashCode ^
+      address.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -236,5 +280,6 @@ class ScreenAlertDto {
           atMs == other.atMs &&
           kind == other.kind &&
           name == other.name &&
-          reason == other.reason;
+          reason == other.reason &&
+          address == other.address;
 }

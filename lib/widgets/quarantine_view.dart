@@ -1,5 +1,6 @@
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
+import '../theme/theme_context.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 
 class QuarantineView extends StatefulWidget {
@@ -58,7 +59,7 @@ class _QuarantineViewState extends State<QuarantineView> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(tr.varreduraConcluidaP0ProcessosAuditadosQuarentena(res.length)),
-            backgroundColor: Colors.teal.shade700,
+            backgroundColor: context.tokens.success,
           ),
         );
       }
@@ -73,7 +74,7 @@ class _QuarantineViewState extends State<QuarantineView> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(res.message),
-        backgroundColor: res.success ? Colors.teal.shade700 : Colors.red.shade800,
+        backgroundColor: res.success ? context.tokens.success : context.tokens.danger,
       ),
     );
     await _loadItems();
@@ -82,12 +83,12 @@ class _QuarantineViewState extends State<QuarantineView> {
   Color _getStatusColor(String status) {
     switch (status.toUpperCase()) {
       case 'APPROVED':
-        return Colors.greenAccent;
+        return context.tokens.success;
       case 'REJECTED':
-        return Colors.redAccent;
+        return context.tokens.danger;
       case 'QUARANTINED':
       default:
-        return Colors.orangeAccent;
+        return context.tokens.warning;
     }
   }
 
@@ -102,7 +103,7 @@ class _QuarantineViewState extends State<QuarantineView> {
         children: [
           Row(
             children: [
-              const Icon(Icons.shield_outlined, color: Colors.blueAccent, size: 28),
+              Icon(Icons.shield_outlined, color: context.tokens.info, size: 28),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -114,7 +115,7 @@ class _QuarantineViewState extends State<QuarantineView> {
                     ),
                     Text(
                       tr.protecaoContraBinariosNaoEmpacotadosPelo,
-                      style: TextStyle(color: Colors.white60, fontSize: 12),
+                      style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText),
                     ),
                   ],
                 ),
@@ -124,9 +125,9 @@ class _QuarantineViewState extends State<QuarantineView> {
                     ? const SizedBox(
                         width: 16,
                         height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Icon(Icons.radar, size: 18),
+                    : Icon(Icons.radar, size: 18),
                 label: Text(tr.escanearProcessos),
                 onPressed: _scanning ? null : _scanSystem,
               ),
@@ -141,16 +142,16 @@ class _QuarantineViewState extends State<QuarantineView> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.check_circle_outline, size: 64, color: Colors.teal.shade300),
+                    Icon(Icons.check_circle_outline, size: 64, color: context.tokens.success),
                     const SizedBox(height: 16),
                     Text(
                       tr.nenhumProcessoNaoConfiavelEmQuarentena,
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      style: context.text.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 6),
                     Text(
                       tr.cliqueEmEscanearProcessosParaAuditar,
-                      style: TextStyle(color: Colors.white60),
+                      style: TextStyle(color: context.tokens.mutedText),
                     ),
                   ],
                 ),
@@ -166,9 +167,9 @@ class _QuarantineViewState extends State<QuarantineView> {
                   final statusColor = _getStatusColor(item.status);
 
                   return Card(
-                    color: Colors.grey.shade900,
+                    color: context.tokens.cardBg,
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(context.tokens.radiusMd),
                       side: BorderSide(color: statusColor.withValues(alpha: 0.3)),
                     ),
                     child: Padding(
@@ -186,7 +187,7 @@ class _QuarantineViewState extends State<QuarantineView> {
                                     Flexible(
                                       child: Text(
                                         item.displayName,
-                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                        style: context.text.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
@@ -195,12 +196,12 @@ class _QuarantineViewState extends State<QuarantineView> {
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                       decoration: BoxDecoration(
                                         color: statusColor.withValues(alpha: 0.2),
-                                        borderRadius: BorderRadius.circular(4),
+                                        borderRadius: BorderRadius.circular(context.tokens.radiusSm),
                                         border: Border.all(color: statusColor, width: 0.8),
                                       ),
                                       child: Text(
                                         item.status,
-                                        style: TextStyle(color: statusColor, fontSize: 10, fontWeight: FontWeight.bold),
+                                        style: context.text.bodyMedium?.copyWith(color: statusColor, fontWeight: FontWeight.bold),
                                       ),
                                     ),
                                   ],
@@ -208,11 +209,7 @@ class _QuarantineViewState extends State<QuarantineView> {
                                 const SizedBox(height: 4),
                                 Text(
                                   item.appIdentifier,
-                                  style: const TextStyle(
-                                    color: Colors.white54,
-                                    fontSize: 11,
-                                    fontFamily: 'monospace',
-                                  ),
+                                  style: context.text.labelSmall?.copyWith(color: context.tokens.mutedText, fontFamily: 'monospace'),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ],
@@ -221,12 +218,12 @@ class _QuarantineViewState extends State<QuarantineView> {
                           if (item.status == 'QUARANTINED') ...[
                             IconButton(
                               tooltip: tr.aprovarBinario,
-                              icon: const Icon(Icons.check, color: Colors.greenAccent),
+                              icon: Icon(Icons.check, color: context.tokens.success),
                               onPressed: () => _reviewItem(item.requestId, true),
                             ),
                             IconButton(
                               tooltip: tr.rejeitarBloquear,
-                              icon: const Icon(Icons.close, color: Colors.redAccent),
+                              icon: Icon(Icons.close, color: context.tokens.danger),
                               onPressed: () => _reviewItem(item.requestId, false),
                             ),
                           ],

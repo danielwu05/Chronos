@@ -85,7 +85,8 @@ polkit.addRule(function(action, subject) {
         /^\/usr\/local\/lib\/chronos\/chronos-guard update-crx ${ESCAPED_HOME}\/\.local\/share\/chronos\/guard\/build\/chronos\.crx [0-9.]+$/.test(cmd) ||
         cmd === "/usr/local/lib/chronos/chronos-guard update-ca ${TARGET_HOME}/.local/share/chronos/ca/chronos-proxy-ca.crt ${TARGET_HOME}/.local/share/chronos/proxy.pac" ||
         /^\/usr\/local\/lib\/chronos\/chronos-guard set-dns (adguard|cloudflare|opendns) 1$/.test(cmd) ||
-        cmd === "/usr/local/lib/chronos/chronos-guard set-incognito 1") {
+        cmd === "/usr/local/lib/chronos/chronos-guard set-incognito 1" ||
+        cmd === "/usr/local/lib/chronos/chronos-guard set-guest 1") {
       return polkit.Result.YES;
     }
   }

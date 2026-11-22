@@ -1,7 +1,11 @@
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
+import 'package:chronos_app/src/rust/api/history.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/src/rust/api/youtube.dart';
+import '../theme/chronos_styles.dart';
+import '../theme/chronos_icons.dart';
+import 'chronos_card.dart';
 
 class AnalyticsView extends StatefulWidget {
   const AnalyticsView({super.key});
@@ -15,11 +19,33 @@ class _AnalyticsViewState extends State<AnalyticsView> {
   List<YtExemptTotalDto> _ytExemptToday = const [];
   List<YtExemptTotalDto> _ytExempt7d = const [];
   bool _loading = true;
+  bool _exporting = false;
 
   @override
   void initState() {
     super.initState();
     _loadSummary();
+  }
+
+  Future<void> _handleExportCsv() async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final res = await exportHistoryCsv(days: 30);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          context.feedbackSnackBar(res.message, ok: res.success),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          context.feedbackSnackBar(e.toString(), ok: false),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   Future<void> _loadSummary() async {
@@ -54,40 +80,39 @@ class _AnalyticsViewState extends State<AnalyticsView> {
     }
   }
 
-  IconData _getIconForType(String targetType) {
+  Object _getIconForType(String targetType, ChronosStyleTokens tokens) {
     switch (targetType.toUpperCase()) {
       case 'SITE':
       case 'SITE_GROUP':
-        return Icons.public;
+        return styledPhosphorIcon(PhosphorIcons.globe, tokens.iconWeight);
       case 'GROUP':
-        return Icons.sports_esports;
+        return styledPhosphorIcon(PhosphorIcons.gameController, tokens.iconWeight);
       case 'KEYWORD':
-        return Icons.key;
+        return styledPhosphorIcon(PhosphorIcons.key, tokens.iconWeight);
       case 'APP':
       default:
-        return Icons.apps;
+        return styledPhosphorIcon(PhosphorIcons.appWindow, tokens.iconWeight);
     }
   }
 
-  Color _getColorForType(String targetType) {
+  Color _getColorForType(String targetType, ChronosStyleTokens tokens) {
     switch (targetType.toUpperCase()) {
       case 'SITE':
       case 'SITE_GROUP':
-        return Colors.blueAccent;
+        return tokens.info;
       case 'GROUP':
-        return Colors.purpleAccent;
+        return tokens.accent;
       case 'KEYWORD':
-        return Colors.orangeAccent;
+        return tokens.warning;
       case 'APP':
       default:
-        return Colors.tealAccent;
+        return tokens.primary;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final tokens = context.tokens;
 
     if (_loading && _summary == null) {
       return const Center(child: CircularProgressIndicator());
@@ -97,7 +122,8 @@ class _AnalyticsViewState extends State<AnalyticsView> {
     final totalToday = s?.totalConsumedTodaySeconds ?? 0;
     final total7d = s?.totalConsumed7DSeconds ?? 0;
     final avg7d = s?.dailyAverage7DSeconds ?? 0;
-    final peakLabel = (s?.peakDayLabel.isNotEmpty ?? false) ? s!.peakDayLabel : tr.semDados;
+    final peakLabel =
+        (s?.peakDayLabel.isNotEmpty ?? false) ? s!.peakDayLabel : tr.semDados;
     final peakSeconds = s?.peakDaySeconds ?? 0;
     final compPercent = s?.comparisonVsPrevWeekPercent ?? 0.0;
     final topEntities = s?.topEntities7D ?? [];
@@ -111,7 +137,7 @@ class _AnalyticsViewState extends State<AnalyticsView> {
           onRefresh: _loadSummary,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+            padding: EdgeInsets.all(context.space(4)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -124,28 +150,65 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                       children: [
                         Text(
                           tr.estatisticasDeTempoDeTela,
-                          style: theme.textTheme.headlineSmall?.copyWith(
+                          style: context.text.headlineSmall?.copyWith(
                             fontWeight: FontWeight.bold,
                             letterSpacing: -0.5,
+                            color: tokens.text,
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        SizedBox(height: context.space(1)),
                         Text(
                           tr.consumoConsolidadoTendenciasSemanaisERanking,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: isDark ? Colors.white60 : Colors.black54,
+                          style: context.text.bodyMedium?.copyWith(
+                            color: tokens.mutedText,
                           ),
                         ),
                       ],
                     );
 
+                    final exportButton = OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: context.space(3),
+                          vertical: context.space(2),
+                        ),
+                      ),
+                      icon: _exporting
+                          ? SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: tokens.primary,
+                              ),
+                            )
+                          : const ChronosIcon(ChronosGlyph.arrowDown, size: 16),
+                      label: Text(
+                        tr.exportarCsv,
+                        style: TextStyle(
+                          fontSize: context.text.labelSmall?.fontSize,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      onPressed: _exporting ? null : _handleExportCsv,
+                    );
+
                     final refreshButton = FilledButton.tonalIcon(
                       style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: context.space(3),
+                          vertical: context.space(2),
+                        ),
                       ),
-                      icon: const Icon(Icons.refresh, size: 16),
-                      label: Text(tr.atualizar, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      icon: const ChronosIcon(ChronosGlyph.refresh, size: 16),
+                      label: Text(
+                        tr.atualizar,
+                        // No color here: the button's foreground must win (textTheme styles carry onSurface).
+                        style: TextStyle(
+                          fontSize: context.text.labelSmall?.fontSize,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                       onPressed: _loadSummary,
                     );
 
@@ -154,8 +217,15 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           textColumn,
-                          const SizedBox(height: 12),
-                          refreshButton,
+                          SizedBox(height: context.space(3)),
+                          Wrap(
+                            spacing: context.space(2),
+                            runSpacing: context.space(2),
+                            children: [
+                              exportButton,
+                              refreshButton,
+                            ],
+                          ),
                         ],
                       );
                     }
@@ -164,13 +234,15 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Expanded(child: textColumn),
-                        const SizedBox(width: 14),
+                        SizedBox(width: context.space(3)),
+                        exportButton,
+                        SizedBox(width: context.space(2)),
                         refreshButton,
                       ],
                     );
                   },
                 ),
-                const SizedBox(height: 20),
+                SizedBox(height: context.space(4)),
 
                 // 4 Cards de Métricas Principais (KPIs)
                 if (isWide)
@@ -181,40 +253,46 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                           title: tr.consumoHoje,
                           value: _formatDuration(totalToday),
                           subtitle: tr.tempoEmAppsSitesMonitorados,
-                          icon: Icons.today,
-                          color: Colors.tealAccent,
+                          icon: styledPhosphorIcon(PhosphorIcons.calendar, tokens.iconWeight),
+                          color: tokens.primary,
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      SizedBox(width: context.space(3)),
                       Expanded(
                         child: _MetricCard(
                           title: tr.mediaSemanal,
                           value: '${_formatDuration(avg7d)} / dia',
                           subtitle: tr.baseadoNosUltimos7Dias,
-                          icon: Icons.date_range,
-                          color: Colors.blueAccent,
+                          icon: styledPhosphorIcon(PhosphorIcons.clockCountdown, tokens.iconWeight),
+                          color: tokens.info,
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      SizedBox(width: context.space(3)),
                       Expanded(
                         child: _MetricCard(
                           title: tr.diaDePico,
-                          value: peakSeconds > 0 ? _formatDuration(peakSeconds) : '0m',
+                          value: peakSeconds > 0
+                              ? _formatDuration(peakSeconds)
+                              : '0m',
                           subtitle: peakLabel,
-                          icon: Icons.show_chart,
-                          color: Colors.amberAccent,
+                          icon: styledPhosphorIcon(PhosphorIcons.chartBar, tokens.iconWeight),
+                          color: tokens.warning,
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      SizedBox(width: context.space(3)),
                       Expanded(
                         child: _MetricCard(
                           title: tr.tendenciaVsSemanaAnterior,
                           value: compPercent == 0.0
                               ? tr.estavel
                               : '${compPercent > 0 ? '+' : ''}${compPercent.toStringAsFixed(1)}%',
-                          subtitle: compPercent > 0 ? tr.maisTempoDeTela : tr.menosTempoDeTela,
-                          icon: compPercent > 0 ? Icons.trending_up : Icons.trending_down,
-                          color: compPercent > 0 ? Colors.redAccent : Colors.greenAccent,
+                          subtitle: compPercent > 0
+                              ? tr.maisTempoDeTela
+                              : tr.menosTempoDeTela,
+                          icon: compPercent > 0
+                              ? styledPhosphorIcon(PhosphorIcons.trendUp, tokens.iconWeight)
+                              : styledPhosphorIcon(PhosphorIcons.trendDown, tokens.iconWeight),
+                          color: compPercent > 0 ? tokens.danger : tokens.success,
                         ),
                       ),
                     ],
@@ -229,44 +307,52 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                               title: tr.consumoHoje,
                               value: _formatDuration(totalToday),
                               subtitle: tr.appsSitesMonitorados,
-                              icon: Icons.today,
-                              color: Colors.tealAccent,
+                              icon: styledPhosphorIcon(PhosphorIcons.calendar, tokens.iconWeight),
+                              color: tokens.primary,
                             ),
                           ),
-                          const SizedBox(width: 12),
+                          SizedBox(width: context.space(3)),
                           Expanded(
                             child: _MetricCard(
                               title: tr.mediaDiaria,
                               value: '${_formatDuration(avg7d)}/dia',
                               subtitle: tr.ultimos7Dias,
-                              icon: Icons.date_range,
-                              color: Colors.blueAccent,
+                              icon: styledPhosphorIcon(PhosphorIcons.clockCountdown, tokens.iconWeight),
+                              color: tokens.info,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
+                      SizedBox(height: context.space(3)),
                       Row(
                         children: [
                           Expanded(
                             child: _MetricCard(
                               title: tr.diaDePico,
-                              value: peakSeconds > 0 ? _formatDuration(peakSeconds) : '0m',
+                              value: peakSeconds > 0
+                              ? _formatDuration(peakSeconds)
+                              : '0m',
                               subtitle: peakLabel,
-                              icon: Icons.show_chart,
-                              color: Colors.amberAccent,
+                              icon: styledPhosphorIcon(PhosphorIcons.chartBar, tokens.iconWeight),
+                              color: tokens.warning,
                             ),
                           ),
-                          const SizedBox(width: 12),
+                          SizedBox(width: context.space(3)),
                           Expanded(
                             child: _MetricCard(
                               title: tr.tendencia,
                               value: compPercent == 0.0
                                   ? tr.estavel
                                   : '${compPercent > 0 ? '+' : ''}${compPercent.toStringAsFixed(1)}%',
-                              subtitle: compPercent > 0 ? tr.maisTela : tr.menosTela,
-                              icon: compPercent > 0 ? Icons.trending_up : Icons.trending_down,
-                              color: compPercent > 0 ? Colors.redAccent : Colors.greenAccent,
+                              subtitle: compPercent > 0
+                                  ? tr.maisTela
+                                  : tr.menosTela,
+                              icon: compPercent > 0
+                                  ? styledPhosphorIcon(PhosphorIcons.trendUp, tokens.iconWeight)
+                                  : styledPhosphorIcon(PhosphorIcons.trendDown, tokens.iconWeight),
+                              color: compPercent > 0
+                                  ? tokens.danger
+                                  : tokens.success,
                             ),
                           ),
                         ],
@@ -274,63 +360,96 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                     ],
                   ),
                 if (_ytExemptToday.isNotEmpty || _ytExempt7d.isNotEmpty) ...[
-                  const SizedBox(height: 12),
+                  SizedBox(height: context.space(3)),
                   _MetricCard(
                     title: tr.tempoIsentoNoYoutubeListaBranca,
-                    value: _formatDuration(_ytExemptToday.fold<int>(0, (a, e) => a + e.seconds.toInt())),
+                    value: _formatDuration(_ytExemptToday.fold<int>(
+                        0, (a, e) => a + e.seconds.toInt())),
                     subtitle: [
-                      'Hoje — não descontou do tempo de tela',
-                      for (final e in _ytExempt7d) tr.p0P1Em7Dias(e.label, _formatDuration(e.seconds.toInt())),
+                      tr.hojeNaoDescontou,
+                      for (final e in _ytExempt7d)
+                        tr.p0P1Em7Dias(
+                            e.label, _formatDuration(e.seconds.toInt())),
                     ].join('\n'),
                     icon: Icons.smart_display,
-                    color: Colors.redAccent,
+                    color: tokens.accent,
                   ),
                 ],
-                const SizedBox(height: 24),
+                SizedBox(height: context.space(5)),
 
                 // Gráfico de Barras dos Últimos 7 Dias
-                Card(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(
-                      color: isDark ? Colors.white12 : Colors.black12,
-                      width: 1,
-                    ),
-                  ),
+                ChronosCard(
                   child: Padding(
-                    padding: const EdgeInsets.all(20),
+                    padding: EdgeInsets.all(context.space(4)),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Row(
+                        LayoutBuilder(
+                          builder: (context, headerConstraints) {
+                            final isCompact = headerConstraints.maxWidth < 520;
+                            final titleWidget = Row(
                               children: [
-                                Icon(Icons.bar_chart, color: Colors.tealAccent, size: 22),
-                                SizedBox(width: 8),
-                                Text(
-                                  tr.consumoDiarioNosUltimos7Dias,
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                Icon(
+                                  Icons.bar_chart,
+                                  color: tokens.primary,
+                                  size: 22,
+                                ),
+                                SizedBox(width: context.space(2)),
+                                Expanded(
+                                  child: Text(
+                                    tr.consumoDiarioNosUltimos7Dias,
+                                    style: context.text.titleMedium?.copyWith(
+                                      fontWeight: FontWeight.bold,
+                                      color: tokens.text,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
                               ],
-                            ),
-                            Text(
+                            );
+
+                            final totalBadge = Text(
                               tr.totalP0(_formatDuration(total7d)),
-                              style: TextStyle(
-                                fontSize: 13,
+                              style: context.text.bodyMedium?.copyWith(
                                 fontWeight: FontWeight.bold,
-                                color: isDark ? Colors.tealAccent : Colors.teal.shade800,
+                                color: tokens.primary,
+                                fontFamily: tokens.fontMono,
                               ),
-                            ),
-                          ],
+                            );
+
+                            if (isCompact) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  titleWidget,
+                                  SizedBox(height: context.space(1)),
+                                  totalBadge,
+                                ],
+                              );
+                            }
+
+                            return Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(child: titleWidget),
+                                SizedBox(width: context.space(2)),
+                                totalBadge,
+                              ],
+                            );
+                          },
                         ),
-                        const SizedBox(height: 20),
+                        SizedBox(height: context.space(4)),
                         if (dailyBreakdown.isEmpty)
                           Padding(
-                            padding: EdgeInsets.symmetric(vertical: 32),
+                            padding: EdgeInsets.symmetric(
+                                vertical: context.space(6)),
                             child: Center(
-                              child: Text(tr.nenhumDadoDiarioRegistrado, style: TextStyle(color: Colors.white54)),
+                              child: Text(
+                                tr.nenhumDadoDiarioRegistrado,
+                                style: context.text.bodyMedium?.copyWith(
+                                  color: tokens.mutedText,
+                                ),
+                              ),
                             ),
                           )
                         else
@@ -339,29 +458,37 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: dailyBreakdown.map((item) {
-                                final maxSeconds = peakSeconds > 0 ? peakSeconds : 1;
-                                final fraction = (item.consumedSeconds / maxSeconds).clamp(0.04, 1.0);
+                                final maxSeconds =
+                                    peakSeconds > 0 ? peakSeconds : 1;
+                                final fraction = (item.consumedSeconds /
+                                        maxSeconds)
+                                    .clamp(0.04, 1.0);
 
                                 return Expanded(
                                   child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                                    padding: EdgeInsets.symmetric(
+                                        horizontal: context.space(1)),
                                     child: Column(
-                                      mainAxisAlignment: MainAxisAlignment.end,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.end,
                                       children: [
                                         // Valor em tempo acima da barra
                                         Text(
                                           _formatDuration(item.consumedSeconds),
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: item.isToday ? FontWeight.bold : FontWeight.normal,
+                                          style: context.text.labelSmall
+                                              ?.copyWith(
+                                            fontFamily: tokens.fontMono,
+                                            fontWeight: item.isToday
+                                                ? FontWeight.bold
+                                                : FontWeight.normal,
                                             color: item.isToday
-                                                ? Colors.tealAccent
-                                                : (isDark ? Colors.white60 : Colors.black54),
+                                                ? tokens.primary
+                                                : tokens.mutedText,
                                           ),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                         ),
-                                        const SizedBox(height: 6),
+                                        SizedBox(height: context.space(1)),
 
                                         // Barra estilizada
                                         Flexible(
@@ -369,51 +496,73 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                                             heightFactor: fraction,
                                             child: Container(
                                               decoration: BoxDecoration(
-                                                gradient: LinearGradient(
-                                                  begin: Alignment.bottomCenter,
-                                                  end: Alignment.topCenter,
-                                                  colors: item.isToday
-                                                      ? [Colors.teal.shade900, Colors.tealAccent]
-                                                      : (item.consumedSeconds > 0
-                                                          ? [Colors.teal.shade900.withValues(alpha: 0.7), Colors.teal.shade400]
-                                                          : [Colors.grey.shade800, Colors.grey.shade700]),
+                                                gradient: item.isToday
+                                                    ? LinearGradient(
+                                                        begin: Alignment
+                                                            .bottomCenter,
+                                                        end: Alignment.topCenter,
+                                                        colors: [
+                                                          tokens.primary
+                                                              .withValues(
+                                                                  alpha: 0.5),
+                                                          tokens.primary,
+                                                        ],
+                                                      )
+                                                    : (item.consumedSeconds > 0
+                                                        ? LinearGradient(
+                                                            begin: Alignment
+                                                                .bottomCenter,
+                                                            end: Alignment
+                                                                .topCenter,
+                                                            colors: [
+                                                              tokens.accent
+                                                                  .withValues(
+                                                                      alpha:
+                                                                          0.35),
+                                                              tokens.accent,
+                                                            ],
+                                                          )
+                                                        : null),
+                                                color: item.consumedSeconds == 0
+                                                    ? tokens.mutedBg
+                                                    : null,
+                                                borderRadius:
+                                                    BorderRadius.circular(
+                                                        tokens.radiusSm),
+                                                border: Border.all(
+                                                  color: item.isToday
+                                                      ? tokens.primary
+                                                      : tokens.border,
+                                                  width: item.isToday
+                                                      ? tokens.borderWidth * 1.5
+                                                      : tokens.borderWidth,
                                                 ),
-                                                borderRadius: BorderRadius.circular(6),
-                                                border: item.isToday
-                                                    ? Border.all(color: Colors.tealAccent, width: 1.5)
-                                                    : null,
-                                                boxShadow: item.isToday
-                                                    ? [
-                                                        BoxShadow(
-                                                          color: Colors.tealAccent.withValues(alpha: 0.3),
-                                                          blurRadius: 8,
-                                                          offset: const Offset(0, 2),
-                                                        )
-                                                      ]
-                                                    : null,
                                               ),
                                             ),
                                           ),
                                         ),
-                                        const SizedBox(height: 8),
+                                        SizedBox(height: context.space(2)),
 
                                         // Rótulo do Dia da Semana
                                         Text(
                                           item.dayLabel,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: item.isToday ? FontWeight.bold : FontWeight.w600,
+                                          style: context.text.labelSmall
+                                              ?.copyWith(
+                                            fontWeight: item.isToday
+                                                ? FontWeight.bold
+                                                : FontWeight.w600,
                                             color: item.isToday
-                                                ? Colors.tealAccent
-                                                : (isDark ? Colors.white70 : Colors.black87),
+                                                ? tokens.primary
+                                                : tokens.text,
                                           ),
                                         ),
                                         if (item.dateStr.isNotEmpty)
                                           Text(
                                             item.dateStr,
-                                            style: TextStyle(
-                                              fontSize: 9,
-                                              color: isDark ? Colors.white38 : Colors.black38,
+                                            style: context.text.labelSmall
+                                                ?.copyWith(
+                                              color: tokens.mutedText,
+                                              fontFamily: tokens.fontMono,
                                             ),
                                           ),
                                       ],
@@ -427,42 +576,45 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 24),
+                SizedBox(height: context.space(5)),
 
                 // Top 5 Apps & Sites Mais Consumidos
-                Card(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(
-                      color: isDark ? Colors.white12 : Colors.black12,
-                      width: 1,
-                    ),
-                  ),
+                ChronosCard(
                   child: Padding(
-                    padding: const EdgeInsets.all(20),
+                    padding: EdgeInsets.all(context.space(4)),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            Icon(Icons.leaderboard, color: Colors.purpleAccent, size: 22),
-                            SizedBox(width: 8),
+                            Icon(
+                              Icons.leaderboard,
+                              color: tokens.accent,
+                              size: 22,
+                            ),
+                            SizedBox(width: context.space(2)),
                             Expanded(
                               child: Text(
                                 tr.top5AppsSitesMaisConsumidos,
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                style: context.text.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                  color: tokens.text,
+                                ),
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 16),
+                        SizedBox(height: context.space(3)),
                         if (topEntities.isEmpty)
                           Padding(
-                            padding: EdgeInsets.symmetric(vertical: 24),
+                            padding: EdgeInsets.symmetric(
+                                vertical: context.space(5)),
                             child: Center(
                               child: Text(
                                 tr.nenhumaAtividadeRegistradaNaSemanaAinda,
-                                style: TextStyle(color: Colors.white54, fontSize: 13),
+                                style: context.text.bodyMedium?.copyWith(
+                                  color: tokens.mutedText,
+                                ),
                               ),
                             ),
                           )
@@ -471,21 +623,24 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                             shrinkWrap: true,
                             physics: const NeverScrollableScrollPhysics(),
                             itemCount: topEntities.length,
-                            separatorBuilder: (_, _) => const SizedBox(height: 12),
+                            separatorBuilder: (_, _) =>
+                                SizedBox(height: context.space(3)),
                             itemBuilder: (context, index) {
                               final item = topEntities[index];
-                              final color = _getColorForType(item.targetType);
-                              final icon = _getIconForType(item.targetType);
+                              final color =
+                                  _getColorForType(item.targetType, tokens);
+                              final icon = _getIconForType(item.targetType, tokens);
                               final rank = index + 1;
 
                               return Container(
-                                padding: const EdgeInsets.all(12),
+                                padding: EdgeInsets.all(context.space(3)),
                                 decoration: BoxDecoration(
-                                  color: isDark ? const Color(0xFF16191E) : Colors.grey.shade50,
-                                  borderRadius: BorderRadius.circular(10),
+                                  color: tokens.mutedBg,
+                                  borderRadius: BorderRadius.circular(
+                                      tokens.radiusSm),
                                   border: Border.all(
-                                    color: isDark ? Colors.white10 : Colors.black12,
-                                    width: 1,
+                                    color: tokens.border,
+                                    width: tokens.borderWidth,
                                   ),
                                 ),
                                 child: Column(
@@ -499,80 +654,120 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                                           alignment: Alignment.center,
                                           decoration: BoxDecoration(
                                             color: rank == 1
-                                                ? Colors.amber.shade900.withValues(alpha: 0.5)
-                                                : (isDark ? Colors.white12 : Colors.black12),
+                                                ? tokens.warning.withValues(
+                                                    alpha: 0.2)
+                                                : tokens.cardBg,
                                             shape: BoxShape.circle,
-                                            border: rank == 1
-                                                ? Border.all(color: Colors.amberAccent, width: 1)
-                                                : null,
+                                            border: Border.all(
+                                              color: rank == 1
+                                                  ? tokens.warning
+                                                  : tokens.border,
+                                              width: tokens.borderWidth,
+                                            ),
                                           ),
                                           child: Text(
                                             '$rank',
-                                            style: TextStyle(
-                                              fontSize: 11,
+                                            style: context.text.labelSmall
+                                                ?.copyWith(
                                               fontWeight: FontWeight.bold,
-                                              color: rank == 1 ? Colors.amberAccent : (isDark ? Colors.white70 : Colors.black87),
+                                              fontFamily: tokens.fontMono,
+                                              // Gold stays on border/tint; the digit must stay legible.
+                                              color: tokens.text,
                                             ),
                                           ),
                                         ),
-                                        const SizedBox(width: 10),
+                                        SizedBox(width: context.space(2)),
 
                                         // Ícone
-                                        Icon(icon, size: 20, color: color),
-                                        const SizedBox(width: 10),
+                                        PhosphorIcon(icon, size: 20, color: color),
+                                        SizedBox(width: context.space(2)),
 
                                         // Nome do app/site
                                         Expanded(
                                           child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
                                             children: [
                                               Text(
                                                 item.displayName,
-                                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                                                overflow: TextOverflow.ellipsis,
+                                                style: context.text.bodyMedium
+                                                    ?.copyWith(
+                                                  fontWeight: FontWeight.bold,
+                                                  color: tokens.text,
+                                                ),
+                                                overflow:
+                                                    TextOverflow.ellipsis,
                                               ),
                                               Text(
                                                 item.targetType,
-                                                style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.bold),
+                                                style: context.text.labelSmall
+                                                    ?.copyWith(
+                                                  color: color,
+                                                  fontWeight:
+                                                      FontWeight.bold,
+                                                ),
+                                                overflow:
+                                                    TextOverflow.ellipsis,
                                               ),
                                             ],
                                           ),
                                         ),
+                                        SizedBox(width: context.space(2)),
 
                                         // Tempo e Porcentagem
-                                        Column(
-                                          crossAxisAlignment: CrossAxisAlignment.end,
-                                          children: [
-                                            Text(
-                                              _formatDuration(item.consumedSeconds),
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                fontWeight: FontWeight.bold,
-                                                fontFamily: 'monospace',
-                                                color: isDark ? Colors.white : Colors.black87,
+                                        Flexible(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.end,
+                                            children: [
+                                              FittedBox(
+                                                fit: BoxFit.scaleDown,
+                                                alignment:
+                                                    Alignment.centerRight,
+                                                child: Text(
+                                                  _formatDuration(
+                                                      item.consumedSeconds),
+                                                  style: context.text.bodyMedium
+                                                      ?.copyWith(
+                                                    fontWeight: FontWeight.bold,
+                                                    fontFamily: tokens.fontMono,
+                                                    color: tokens.text,
+                                                  ),
+                                                ),
                                               ),
-                                            ),
-                                            Text(
-                                              tr.p0DoTotal(item.percentage.toStringAsFixed(1)),
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                color: isDark ? Colors.white54 : Colors.black54,
+                                              FittedBox(
+                                                fit: BoxFit.scaleDown,
+                                                alignment:
+                                                    Alignment.centerRight,
+                                                child: Text(
+                                                  tr.p0DoTotal(item.percentage
+                                                      .toStringAsFixed(1)),
+                                                  style: context.text.labelSmall
+                                                      ?.copyWith(
+                                                    color: tokens.mutedText,
+                                                    fontFamily: tokens.fontMono,
+                                                  ),
+                                                ),
                                               ),
-                                            ),
-                                          ],
+                                            ],
+                                          ),
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 8),
+                                    SizedBox(height: context.space(2)),
 
                                     // Barra horizontal de proporção
                                     ClipRRect(
-                                      borderRadius: BorderRadius.circular(4),
+                                      borderRadius: BorderRadius.circular(
+                                          tokens.radiusSm),
                                       child: LinearProgressIndicator(
-                                        value: (item.percentage / 100.0).clamp(0.01, 1.0),
+                                        value: (item.percentage / 100.0)
+                                            .clamp(0.01, 1.0),
                                         minHeight: 6,
-                                        backgroundColor: isDark ? Colors.white10 : Colors.black12,
-                                        valueColor: AlwaysStoppedAnimation<Color>(color),
+                                        backgroundColor: tokens.border,
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                                color),
                                       ),
                                     ),
                                   ],
@@ -597,7 +792,7 @@ class _MetricCard extends StatelessWidget {
   final String title;
   final String value;
   final String subtitle;
-  final IconData icon;
+  final Object icon;
   final Color color;
 
   const _MetricCard({
@@ -610,19 +805,14 @@ class _MetricCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final tokens = context.tokens;
 
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(
-          color: isDark ? Colors.white12 : Colors.black12,
-          width: 1,
-        ),
-      ),
+    return ChronosCard(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        padding: EdgeInsets.symmetric(
+          horizontal: context.space(3),
+          vertical: context.space(3),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -632,41 +822,42 @@ class _MetricCard extends StatelessWidget {
                 Flexible(
                   child: Text(
                     title,
-                    style: TextStyle(
-                      fontSize: 12,
+                    style: context.text.labelMedium?.copyWith(
                       fontWeight: FontWeight.bold,
-                      color: isDark ? Colors.white70 : Colors.black87,
+                      color: tokens.mutedText,
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.all(6),
+                  padding: EdgeInsets.all(context.space(1)),
                   decoration: BoxDecoration(
                     color: color.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(tokens.radiusSm),
                   ),
-                  child: Icon(icon, size: 16, color: color),
+                  child: PhosphorIcon(icon, size: 16, color: color),
                 ),
               ],
             ),
-            const SizedBox(height: 10),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w900,
-                color: color,
-                fontFamily: 'monospace',
-                letterSpacing: 0.5,
+            SizedBox(height: context.space(2)),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                style: context.text.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w900,
+                  color: color,
+                  fontFamily: tokens.fontMono,
+                  letterSpacing: 0.5,
+                ),
               ),
             ),
-            const SizedBox(height: 4),
+            SizedBox(height: context.space(1)),
             Text(
               subtitle,
-              style: TextStyle(
-                fontSize: 11,
-                color: isDark ? Colors.white54 : Colors.black54,
+              style: context.text.labelSmall?.copyWith(
+                color: tokens.mutedText,
               ),
               overflow: TextOverflow.ellipsis,
             ),

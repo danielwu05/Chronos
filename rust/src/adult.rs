@@ -42,6 +42,21 @@ pub struct AdultFilterSettings {
     /// Whole-screen image AI (daemon captures the focused window; any app).
     #[serde(default)]
     pub screen_ai: bool,
+    /// Whole-screen image AI mode: `"cover"` (full-screen cover) or `"censor"` (censor boxes).
+    #[serde(default = "default_screen_mode")]
+    pub screen_mode: String,
+    /// Whole-screen image AI sensitivity preset (`"explicit"`, `"balanced"`, `"strict"`, or `"custom"`).
+    #[serde(default = "default_screen_sensitivity")]
+    pub screen_sensitivity: String,
+    /// Per-category thresholds for whole-screen AI (0.30..=0.95).
+    #[serde(default = "default_threshold_porn")]
+    pub screen_threshold_porn: f64,
+    #[serde(default = "default_threshold_hentai")]
+    pub screen_threshold_hentai: f64,
+    #[serde(default = "default_threshold_sexy")]
+    pub screen_threshold_sexy: f64,
+    #[serde(default = "default_threshold_combined")]
+    pub screen_threshold_combined: f64,
 }
 
 pub const DNS_PROVIDERS: [(&str, &str); 3] = [
@@ -54,12 +69,55 @@ fn default_dns_provider() -> String {
     "adguard".to_string()
 }
 
+fn default_screen_mode() -> String {
+    "cover".to_string()
+}
+
+fn default_screen_sensitivity() -> String {
+    "balanced".to_string()
+}
+
+fn default_threshold_porn() -> f64 {
+    crate::nsfw_net::NsfwThresholds::default().porn
+}
+
+fn default_threshold_hentai() -> f64 {
+    crate::nsfw_net::NsfwThresholds::default().hentai
+}
+
+fn default_threshold_sexy() -> f64 {
+    crate::nsfw_net::NsfwThresholds::default().sexy
+}
+
+fn default_threshold_combined() -> f64 {
+    crate::nsfw_net::NsfwThresholds::default().combined
+}
+
+pub fn normalize_screen_mode(mode: &str) -> String {
+    if mode == "censor" {
+        "censor".to_string()
+    } else {
+        "cover".to_string()
+    }
+}
+
+pub fn normalize_screen_sensitivity(sensitivity: &str) -> String {
+    if sensitivity == "custom" {
+        "custom".to_string()
+    } else {
+        crate::nsfw_net::Sensitivity::from_str_or_default(sensitivity)
+            .as_str()
+            .to_string()
+    }
+}
+
 fn yes() -> bool {
     true
 }
 
 impl Default for AdultFilterSettings {
     fn default() -> Self {
+        let t = crate::nsfw_net::NsfwThresholds::default();
         Self {
             enabled: false,
             use_domain_list: true,
@@ -70,19 +128,74 @@ impl Default for AdultFilterSettings {
             dns_provider: default_dns_provider(),
             image_ai: true,
             screen_ai: false,
+            screen_mode: default_screen_mode(),
+            screen_sensitivity: default_screen_sensitivity(),
+            screen_threshold_porn: t.porn,
+            screen_threshold_hentai: t.hentai,
+            screen_threshold_sexy: t.sexy,
+            screen_threshold_combined: t.combined,
         }
     }
 }
 
-const PRIVATE_BLOCK_KEY: &str = "block_private_browsing";
+impl AdultFilterSettings {
+    pub fn thresholds(&self) -> crate::nsfw_net::NsfwThresholds {
+        crate::nsfw_net::NsfwThresholds {
+            porn: self.screen_threshold_porn,
+            hentai: self.screen_threshold_hentai,
+            sexy: self.screen_threshold_sexy,
+            combined: self.screen_threshold_combined,
+        }
+        .clamped()
+    }
 
-/// Whether incognito/private windows and guest profiles are blocked in browsers
+    pub fn with_thresholds(mut self, thresholds: crate::nsfw_net::NsfwThresholds) -> Self {
+        let t = thresholds.clamped();
+        self.screen_threshold_porn = t.porn;
+        self.screen_threshold_hentai = t.hentai;
+        self.screen_threshold_sexy = t.sexy;
+        self.screen_threshold_combined = t.combined;
+        self.screen_sensitivity = crate::nsfw_net::Sensitivity::matching(t)
+            .map_or("custom", |s| s.as_str())
+            .to_string();
+        self
+    }
+
+    pub fn with_sensitivity(self, sensitivity: crate::nsfw_net::Sensitivity) -> Self {
+        self.with_thresholds(sensitivity.thresholds())
+    }
+}
+
+const PRIVATE_BLOCK_KEY: &str = "block_private_browsing";
+const GUEST_BLOCK_KEY: &str = "block_guest_mode";
+
+/// Whether incognito/private windows are blocked in browsers
 /// (default on). Applied system-wide by the guard (`set-incognito`).
 pub fn private_browsing_blocked() -> bool {
     db::try_get_conn()
         .and_then(|_| db::get_config(PRIVATE_BLOCK_KEY))
         .map(|v| v != "0")
         .unwrap_or(true)
+}
+
+/// Whether browser guest mode and creating new profiles are blocked in Chromium browsers
+/// (default on). Applied system-wide by the guard (`set-guest`).
+pub fn guest_mode_blocked() -> bool {
+    db::try_get_conn()
+        .and_then(|_| db::get_config(GUEST_BLOCK_KEY))
+        .map(|v| v != "0")
+        .unwrap_or(true)
+}
+
+/// Turning the guest mode block off is loosening: refused while anti-cheat is active.
+/// Turning it on is always allowed.
+pub fn set_guest_mode_blocked(blocked: bool, anti_cheat_active: bool) -> Result<(), String> {
+    if !blocked && guest_mode_blocked() && anti_cheat_active {
+        return Err("Anti-Burla ativo: não é possível liberar o modo convidado agora.".to_string());
+    }
+    db::set_config(GUEST_BLOCK_KEY, if blocked { "1" } else { "0" }).map_err(|e| e.to_string())?;
+    let _ = db::bump_state_revision();
+    Ok(())
 }
 
 /// Turning the block off is loosening: refused while anti-cheat is active, and only
@@ -108,6 +221,7 @@ pub fn set_private_browsing_blocked(blocked: bool, anti_cheat_active: bool) -> R
         let _ = db::set_config(PRIVATE_GRACE_KEY, "0");
     }
     db::set_config(PRIVATE_BLOCK_KEY, if blocked { "1" } else { "0" }).map_err(|e| e.to_string())?;
+    let _ = db::bump_state_revision();
     Ok(needs_permission)
 }
 
@@ -224,6 +338,23 @@ pub fn relock_private_browsing() {
     }
 }
 
+/// Turns on the guest mode block (config + guard; `set-guest 1` is passwordless).
+/// Called automatically when Anti-Cheat is activated. If the guard binary is not
+/// installed, only the config is turned on (applied when the guard is installed).
+pub fn relock_guest_mode() {
+    let _ = db::set_config(GUEST_BLOCK_KEY, "1");
+    let _ = db::bump_state_revision();
+    let guard = "/usr/local/lib/chronos/chronos-guard";
+    if std::path::Path::new(guard).exists() {
+        let _ = std::process::Command::new("pkexec")
+            .args([guard, "set-guest", "1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
 pub fn is_parental_mode() -> bool {
     db::try_get_conn().is_some() && db::get_config("app_mode").as_deref() == Some("PARENTAL")
 }
@@ -232,12 +363,30 @@ pub fn is_parental_mode() -> bool {
 pub fn settings() -> AdultFilterSettings {
     let mut s: AdultFilterSettings = db::try_get_conn()
         .and_then(|_| db::get_config(SETTINGS_KEY))
-        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .and_then(|raw| {
+            let mut parsed: AdultFilterSettings = serde_json::from_str(&raw).ok()?;
+            // Legacy pre-threshold JSON with an explicit/strict preset: preserve its thresholds.
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if v.get("screen_threshold_porn").is_none()
+                    && v.get("screen_threshold_hentai").is_none()
+                    && v.get("screen_threshold_sexy").is_none()
+                    && v.get("screen_threshold_combined").is_none()
+                {
+                    if let Some(sens_str) = v.get("screen_sensitivity").and_then(|x| x.as_str()) {
+                        let t = crate::nsfw_net::Sensitivity::from_str_or_default(sens_str).thresholds();
+                        parsed = parsed.with_thresholds(t);
+                    }
+                }
+            }
+            Some(parsed)
+        })
         .unwrap_or_default();
     if is_parental_mode() {
         s.enabled = true;
     }
-    s
+    s.screen_mode = normalize_screen_mode(&s.screen_mode);
+    let t = s.thresholds();
+    s.with_thresholds(t)
 }
 
 fn norm_host(raw: &str) -> String {
@@ -248,7 +397,8 @@ fn norm_host(raw: &str) -> String {
     host.trim_start_matches("www.").trim_end_matches('.').to_string()
 }
 
-/// True when `next` relaxes `cur` (disabling, turning a method off, adding exceptions).
+/// True when `next` relaxes `cur` (disabling, turning a method off, adding exceptions,
+/// switching to censor, or raising any NSFW threshold).
 pub fn is_loosening(cur: &AdultFilterSettings, next: &AdultFilterSettings) -> bool {
     cur.enabled
         && (!next.enabled
@@ -258,6 +408,9 @@ pub fn is_loosening(cur: &AdultFilterSettings, next: &AdultFilterSettings) -> bo
             || (cur.dns_protection && !next.dns_protection)
             || (cur.image_ai && !next.image_ai)
             || (cur.screen_ai && !next.screen_ai)
+            || (normalize_screen_mode(&cur.screen_mode) != "censor"
+                && normalize_screen_mode(&next.screen_mode) == "censor")
+            || next.thresholds().is_loosening_over(cur.thresholds())
             || next.allowlist.iter().any(|a| !cur.allowlist.contains(a)))
 }
 
@@ -276,6 +429,9 @@ pub fn save_settings(next: AdultFilterSettings, anti_cheat_active: bool) -> Resu
     if !DNS_PROVIDERS.iter().any(|(id, _)| *id == next.dns_provider) {
         next.dns_provider = default_dns_provider();
     }
+    next.screen_mode = normalize_screen_mode(&next.screen_mode);
+    let t = next.thresholds();
+    next = next.with_thresholds(t);
     if is_parental_mode() && !next.enabled {
         return Err("No modo parental o filtro de conteúdo adulto fica sempre ligado.".to_string());
     }
@@ -711,6 +867,73 @@ mod tests {
         assert!(save_settings(AdultFilterSettings { dns_protection: false, ..with_dns.clone() }, true).is_err(), "DNS cannot be turned off under anti-cheat");
         assert!(save_settings(AdultFilterSettings { dns_provider: "cloudflare".into(), ..with_dns.clone() }, true).is_ok(), "switching provider is fine");
         let cur = settings();
+        assert_eq!(cur.screen_mode, "cover", "screen_mode defaults to cover");
+        assert_eq!(cur.screen_sensitivity, "balanced", "screen_sensitivity defaults to balanced");
+        assert_eq!(cur.thresholds(), crate::nsfw_net::Sensitivity::Balanced.thresholds());
+        let legacy: AdultFilterSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(legacy.screen_mode, "cover", "missing screen_mode defaults to cover");
+        assert_eq!(legacy.screen_sensitivity, "balanced", "missing screen_sensitivity defaults to balanced");
+        assert_eq!(
+            legacy.thresholds(),
+            crate::nsfw_net::Sensitivity::Balanced.thresholds(),
+            "legacy serde without thresholds defaults to Equilibrado"
+        );
+        assert!(
+            save_settings(AdultFilterSettings { screen_mode: "censor".into(), ..cur.clone() }, true).is_err(),
+            "cover -> censor is loosening under anti-cheat"
+        );
+        save_settings(AdultFilterSettings { screen_mode: "censor".into(), ..cur.clone() }, false).unwrap();
+        assert_eq!(settings().screen_mode, "censor");
+        save_settings(AdultFilterSettings { screen_mode: "cover".into(), ..settings() }, true).unwrap();
+        assert_eq!(settings().screen_mode, "cover", "censor -> cover is tightening and allowed under anti-cheat");
+
+        // Sensitivity shortcuts & per-category thresholds under anti-cheat
+        use crate::nsfw_net::Sensitivity;
+        assert!(
+            save_settings(settings().with_sensitivity(Sensitivity::Explicit), true).is_err(),
+            "balanced -> explicit is loosening under anti-cheat"
+        );
+        save_settings(settings().with_sensitivity(Sensitivity::Strict), true).unwrap();
+        assert_eq!(settings().screen_sensitivity, "strict", "balanced -> strict allowed under anti-cheat");
+        assert_eq!(settings().thresholds(), Sensitivity::Strict.thresholds());
+        assert!(
+            save_settings(settings().with_sensitivity(Sensitivity::Balanced), true).is_err(),
+            "strict -> balanced is loosening under anti-cheat"
+        );
+        assert!(
+            save_settings(settings().with_sensitivity(Sensitivity::Explicit), true).is_err(),
+            "strict -> explicit is loosening under anti-cheat"
+        );
+        save_settings(settings().with_sensitivity(Sensitivity::Explicit), false).unwrap();
+        assert_eq!(settings().screen_sensitivity, "explicit");
+        assert_eq!(settings().thresholds(), Sensitivity::Explicit.thresholds());
+
+        // Reset to Balanced, then test each individual threshold under Anti-Burla
+        save_settings(settings().with_sensitivity(Sensitivity::Balanced), false).unwrap();
+        let bal = settings();
+        assert!(save_settings(AdultFilterSettings { screen_threshold_porn: 0.55, ..bal.clone() }, true).is_err());
+        assert!(save_settings(AdultFilterSettings { screen_threshold_hentai: 0.55, ..bal.clone() }, true).is_err());
+        assert!(save_settings(AdultFilterSettings { screen_threshold_sexy: 0.65, ..bal.clone() }, true).is_err());
+        assert!(save_settings(AdultFilterSettings { screen_threshold_combined: 0.75, ..bal.clone() }, true).is_err());
+
+        // Decreasing any threshold is allowed under Anti-Burla and switches preset label to "custom"
+        save_settings(AdultFilterSettings { screen_threshold_porn: 0.42, ..settings() }, true).unwrap();
+        assert_eq!(settings().screen_sensitivity, "custom");
+        assert!((settings().screen_threshold_porn - 0.42).abs() < 1e-6);
+        save_settings(AdultFilterSettings { screen_threshold_hentai: 0.40, ..settings() }, true).unwrap();
+        save_settings(AdultFilterSettings { screen_threshold_sexy: 0.35, ..settings() }, true).unwrap();
+        save_settings(AdultFilterSettings { screen_threshold_combined: 0.50, ..settings() }, true).unwrap();
+
+        // A shortcut (Strict: porn=0.50) that would raise porn (0.42 -> 0.50) must be refused under Anti-Burla
+        assert!(
+            save_settings(settings().with_sensitivity(Sensitivity::Strict), true).is_err(),
+            "shortcut that raises any threshold must be refused under anti-cheat"
+        );
+        // Restore Balanced when anti-cheat is off
+        save_settings(settings().with_sensitivity(Sensitivity::Balanced), false).unwrap();
+        assert_eq!(settings().screen_sensitivity, "balanced");
+
+        let cur = settings();
         assert!(save_settings(AdultFilterSettings { allowlist: vec!["x.com".into()], ..cur.clone() }, true).is_err());
         assert!(save_settings(cur.clone(), true).is_ok());
 
@@ -768,6 +991,16 @@ mod tests {
         set_private_browsing_blocked(true, true).unwrap();
         assert!(private_browsing_blocked(), "turning it on is always allowed");
         assert!(!in_unlock_grace(now_ms()), "blocking clears the grace window");
+
+        // Guest mode block: on by default (and when block_private_browsing is on); off refused under anti-cheat
+        assert!(guest_mode_blocked());
+        assert!(set_guest_mode_blocked(false, true).is_err());
+        assert!(guest_mode_blocked());
+        set_guest_mode_blocked(false, false).unwrap();
+        assert!(!guest_mode_blocked());
+        assert!(private_browsing_blocked(), "guest mode is independent from incognito");
+        set_guest_mode_blocked(true, true).unwrap();
+        assert!(guest_mode_blocked(), "turning guest block on is always allowed");
 
         let _ = std::fs::remove_file(db_file);
     }

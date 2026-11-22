@@ -1,15 +1,475 @@
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use sysinfo::{ProcessesToUpdate, System};
 
 static LAST_YOUTUBE_SEEN_UTC: AtomicI64 = AtomicI64::new(0);
-static IS_HYPRLAND: OnceLock<bool> = OnceLock::new();
 static WINDOW_INFO_CACHE: parking_lot::Mutex<Option<(i64, Vec<WindowInfo>)>> = parking_lot::Mutex::new(None);
 static BROWSER_HISTORY_CACHE: parking_lot::Mutex<Option<(i64, Vec<(String, String)>)>> = parking_lot::Mutex::new(None);
 static PLAYERCTL_CACHE: parking_lot::Mutex<Option<(i64, Vec<Vec<String>>)>> = parking_lot::Mutex::new(None);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebAppIdentity {
+    /// Host extracted from URL or Chromium-style PWA WMClass (lowercased, without leading `www.`).
+    pub host: Option<String>,
+    /// Explicit StartupWMClass, `--class`, or `--app-id` (`crx_<id>`), lowercased.
+    pub wm_class: Option<String>,
+}
+
+const PWA_WM_PREFIXES: &[&str] = &[
+    "chrome-",
+    "chromium-",
+    "brave-",
+    "msedge-",
+    "vivaldi-",
+    "opera-",
+    "helium-",
+];
+
+const BROWSER_APP_EXECS: &[&str] = &[
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "google-chrome-beta",
+    "google-chrome-unstable",
+    "brave",
+    "brave-browser",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "opera",
+    "vivaldi",
+    "vivaldi-stable",
+    "helium",
+    "com.google.chrome",
+    "org.chromium.chromium",
+    "com.brave.browser",
+    "com.microsoft.edge",
+];
+
+fn normalize_host(raw: &str) -> Option<String> {
+    let h = raw
+        .trim()
+        .to_lowercase()
+        .trim_start_matches("www.")
+        .trim_end_matches('.')
+        .to_string();
+    if h.is_empty()
+        || !h.contains('.')
+        || h.contains([' ', '/', '\\', '?', '#'])
+        || h.starts_with('.')
+    {
+        return None;
+    }
+    Some(h)
+}
+
+pub fn extract_url_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .or_else(|| lower.strip_prefix("webapp://"))?;
+    let host_port = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("");
+    normalize_host(host)
+}
+
+/// Extracts the host from a Chromium-style PWA `StartupWMClass` such as
+/// `chrome-discord.com__channels_@me-Default` or `brave-web.whatsapp.com__-Default`.
+pub fn extract_host_from_pwa_wm_class(wm_class: &str) -> Option<String> {
+    let lower = wm_class.trim().to_lowercase();
+    for prefix in PWA_WM_PREFIXES {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if let Some((host_part, _)) = rest.split_once("__") {
+                return normalize_host(host_part);
+            }
+            if let Some(host_part) = rest
+                .strip_suffix("-default")
+                .or_else(|| rest.rsplit_once("-profile_").map(|(h, _)| h))
+            {
+                return normalize_host(host_part);
+            }
+        }
+    }
+    None
+}
+
+pub fn is_pwa_wm_class(wm_class: &str) -> bool {
+    let lower = wm_class.trim().to_lowercase();
+    (lower.starts_with("crx_") && lower.len() > 4)
+        || (lower.starts_with("ffpwa-") && lower.len() > 6)
+        || extract_host_from_pwa_wm_class(&lower).is_some()
+}
+
+pub fn split_exec_tokens(cmd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                } else if c == q {
+                    quote = None;
+                } else {
+                    cur.push(c);
+                }
+            }
+            None => {
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                } else if c.is_whitespace() {
+                    if !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn format_webapp_url_target(url: &str, wm_class: Option<&str>) -> String {
+    let trimmed = url.trim();
+    let lower = trimmed.to_lowercase();
+    let rest = if let Some(_r) = lower.strip_prefix("https://") {
+        &trimmed["https://".len()..]
+    } else if let Some(_r) = lower.strip_prefix("http://") {
+        &trimmed["http://".len()..]
+    } else {
+        trimmed
+    };
+    let clean_rest = if let Some((h, path)) = rest.split_once('/') {
+        if path.is_empty() {
+            h.to_string()
+        } else {
+            rest.to_string()
+        }
+    } else {
+        rest.to_string()
+    };
+    let base = format!("webapp://{clean_rest}");
+    if let Some(cls) = wm_class.map(str::trim).filter(|c| !c.is_empty()) {
+        let host = extract_url_host(url);
+        let cls_host = extract_host_from_pwa_wm_class(cls);
+        let redundant = host.is_some() && host == cls_host;
+        if !redundant {
+            return format!("{base}#wmclass={cls}");
+        }
+    }
+    base
+}
+
+fn is_generic_browser_wm_class(cls_lower: &str) -> bool {
+    matches!(
+        cls_lower,
+        "chromium"
+            | "chromium-browser"
+            | "google-chrome"
+            | "brave-browser"
+            | "brave"
+            | "microsoft-edge"
+            | "vivaldi-stable"
+            | "opera"
+            | "firefox"
+            | "zen"
+            | "waterfox"
+            | "librewolf"
+    )
+}
+
+/// Resolves a web app `Exec=` command line (Omarchy `omarchy-launch-webapp`, browser `--app=`,
+/// `--app-id=`, `firefoxpwa`) into a canonical `webapp://...` or `webapp:...` target.
+pub fn extract_webapp_from_exec_cmd(cmd: &str) -> Option<String> {
+    let tokens = split_exec_tokens(cmd);
+    if tokens.is_empty() {
+        return None;
+    }
+
+    // Skip env / launcher wrappers to find the underlying command + args.
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        let base = std::path::Path::new(tok)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(tok)
+            .to_lowercase();
+        if base == "env" || base == "chronos-launcher-env" || base == "uwsm-app" || tok == "--" {
+            i += 1;
+            continue;
+        }
+        if tok.contains('=') && !tok.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    let rest = &tokens[i..];
+    if rest.is_empty() {
+        return None;
+    }
+
+    let first_base = std::path::Path::new(&rest[0])
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&rest[0])
+        .to_lowercase();
+
+    let mut class_opt: Option<&str> = None;
+    let mut app_url: Option<&str> = None;
+    let mut app_id: Option<&str> = None;
+
+    let mut idx = 1;
+    while idx < rest.len() {
+        let arg = &rest[idx];
+        let lower = arg.to_lowercase();
+        if let Some(u) = lower.strip_prefix("--app=") {
+            if !u.is_empty() {
+                app_url = Some(&arg["--app=".len()..]);
+            }
+        } else if lower == "--app" {
+            if let Some(next) = rest.get(idx + 1) {
+                app_url = Some(next.as_str());
+                idx += 1;
+            }
+        } else if let Some(id) = lower.strip_prefix("--app-id=") {
+            if !id.is_empty() {
+                app_id = Some(&arg["--app-id=".len()..]);
+            }
+        } else if lower == "--app-id" {
+            if let Some(next) = rest.get(idx + 1) {
+                app_id = Some(next.as_str());
+                idx += 1;
+            }
+        } else if let Some(cls) = lower.strip_prefix("--class=") {
+            if !cls.is_empty() {
+                class_opt = Some(&arg["--class=".len()..]);
+            }
+        } else if lower == "--class" {
+            if let Some(next) = rest.get(idx + 1) {
+                class_opt = Some(next.as_str());
+                idx += 1;
+            }
+        }
+        idx += 1;
+    }
+
+    if first_base == "omarchy-launch-webapp" {
+        let url = rest
+            .iter()
+            .skip(1)
+            .find(|a| {
+                let l = a.to_lowercase();
+                l.starts_with("https://") || l.starts_with("http://")
+            })
+            .map(String::as_str);
+        return Some(match url {
+            Some(u) => format_webapp_url_target(u, class_opt),
+            None => "omarchy-launch-webapp".to_string(),
+        });
+    }
+
+    if first_base == "firefoxpwa" {
+        if rest.len() >= 4 && rest[1].eq_ignore_ascii_case("site") && rest[2].eq_ignore_ascii_case("launch") {
+            let id = rest[3].trim();
+            if !id.is_empty() && !id.starts_with('%') {
+                return Some(format!("webapp:wmclass=FFPWA-{id}"));
+            }
+        }
+    }
+
+    let is_browser_cmd = BROWSER_APP_EXECS.contains(&first_base.as_str())
+        || (first_base == "flatpak"
+            && rest.get(1).is_some_and(|s| s == "run")
+            && rest
+                .get(2)
+                .is_some_and(|id| BROWSER_APP_EXECS.contains(&id.to_lowercase().as_str())));
+
+    if is_browser_cmd || app_url.is_some() || app_id.is_some() {
+        if let Some(u) = app_url {
+            if u.to_lowercase().starts_with("http://") || u.to_lowercase().starts_with("https://") {
+                return Some(format_webapp_url_target(u, class_opt));
+            }
+        }
+        if let Some(id) = app_id {
+            if let Some(cls) = class_opt.filter(|c| !is_generic_browser_wm_class(&c.to_lowercase())) {
+                return Some(format!("webapp:wmclass={cls}"));
+            }
+            return Some(format!("webapp:wmclass=crx_{id}"));
+        }
+    }
+
+    None
+}
+
+/// Combines an already-normalized `.desktop` `Exec=` with an optional `StartupWMClass=`.
+pub fn resolve_desktop_webapp_exec(exec: String, startup_wm_class: Option<&str>) -> String {
+    let wm_raw = startup_wm_class.map(str::trim).filter(|s| !s.is_empty());
+    let Some(wm) = wm_raw else {
+        return exec;
+    };
+    let wm_lower = wm.to_lowercase();
+    if is_generic_browser_wm_class(&wm_lower) {
+        return exec;
+    }
+
+    if let Some(rest) = exec.strip_prefix("webapp://") {
+        if exec.contains("#wmclass=") {
+            return exec;
+        }
+        let url_host = extract_url_host(&format!("webapp://{rest}"));
+        let wm_host = extract_host_from_pwa_wm_class(&wm_lower);
+        if url_host.is_some() && url_host == wm_host {
+            return exec;
+        }
+        return format!("{exec}#wmclass={wm}");
+    }
+    if exec.starts_with("webapp:") {
+        return exec;
+    }
+
+    if let Some(wm_host) = extract_host_from_pwa_wm_class(&wm_lower) {
+        return format!("webapp://{wm_host}");
+    }
+    if is_pwa_wm_class(&wm_lower) {
+        return format!("webapp:wmclass={wm}");
+    }
+
+    let exec_lower = exec.to_lowercase();
+    if exec_lower == "omarchy-launch-webapp" || exec_lower.starts_with("omarchy-webapp-handler-") {
+        return format!("webapp:wmclass={wm}");
+    }
+
+    exec
+}
+
+/// Parses a target string (normalized `webapp://...`, legacy `omarchy-launch-webapp ...`,
+/// `chromium --app=...`, URL, or PWA `StartupWMClass`) into a [`WebAppIdentity`].
+pub fn parse_webapp_identity(raw: &str) -> Option<WebAppIdentity> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+
+    if let Some(rest) = lower.strip_prefix("webapp://") {
+        let (url_part, wm_part) = match rest.split_once("#wmclass=") {
+            Some((u, w)) => (u, Some(w.trim().to_string()).filter(|s| !s.is_empty())),
+            None => (rest, None),
+        };
+        let host = extract_url_host(&format!("webapp://{url_part}"))
+            .or_else(|| wm_part.as_deref().and_then(extract_host_from_pwa_wm_class));
+        return Some(WebAppIdentity {
+            host,
+            wm_class: wm_part,
+        });
+    }
+
+    if let Some(rest) = lower.strip_prefix("webapp:") {
+        let wm = rest.strip_prefix("wmclass=").unwrap_or(rest).trim();
+        let wm_class = (!wm.is_empty()).then(|| wm.to_string());
+        let host = wm_class.as_deref().and_then(extract_host_from_pwa_wm_class);
+        return Some(WebAppIdentity { host, wm_class });
+    }
+
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return Some(WebAppIdentity {
+            host: extract_url_host(&lower),
+            wm_class: None,
+        });
+    }
+
+    if !lower.contains(' ') && is_pwa_wm_class(&lower) {
+        return Some(WebAppIdentity {
+            host: extract_host_from_pwa_wm_class(&lower),
+            wm_class: Some(lower),
+        });
+    }
+
+    if lower == "omarchy-launch-webapp"
+        || lower.starts_with("omarchy-webapp-handler-")
+        || lower.contains("omarchy-launch-webapp")
+        || lower.contains("--app=")
+        || lower.contains("--app ")
+        || lower.contains("--app-id=")
+        || lower.contains("--app-id ")
+    {
+        if let Some(normalized) = extract_webapp_from_exec_cmd(trimmed) {
+            if normalized != trimmed {
+                return parse_webapp_identity(&normalized);
+            }
+        }
+        if lower == "omarchy-launch-webapp" || lower.starts_with("omarchy-webapp-handler-") {
+            return Some(WebAppIdentity {
+                host: None,
+                wm_class: None,
+            });
+        }
+    }
+
+    None
+}
+
+pub fn host_matches_domain(host: &str, domain: &str) -> bool {
+    let h = host.trim().trim_start_matches("www.").trim_end_matches('.');
+    let d = domain.trim().trim_start_matches("www.").trim_end_matches('.');
+    !h.is_empty() && !d.is_empty() && (h == d || h.ends_with(&format!(".{d}")))
+}
+
+impl WebAppIdentity {
+    pub fn matches_window(&self, win: &WindowInfo, app_name: &str) -> bool {
+        let c = win.class.trim().to_lowercase();
+        let ic = win.initial_class.trim().to_lowercase();
+        let name_l = app_name.trim().to_lowercase();
+
+        for cls in [&c, &ic] {
+            if cls.is_empty() {
+                continue;
+            }
+            if let Some(wm) = &self.wm_class {
+                if cls == wm {
+                    return true;
+                }
+            }
+            if let Some(expected_host) = &self.host {
+                if let Some(win_host) = extract_host_from_pwa_wm_class(cls) {
+                    if host_matches_domain(&win_host, expected_host) {
+                        return true;
+                    }
+                }
+            }
+            // Legacy fallback when rule was saved with bare `omarchy-launch-webapp` (no URL/WMClass):
+            // only match genuine PWA window classes, never a normal browser window.
+            if self.host.is_none() && self.wm_class.is_none() && is_pwa_wm_class(cls) {
+                if let Some(win_host) = extract_host_from_pwa_wm_class(cls) {
+                    if crate::proxy::known_domains_for_app(&name_l)
+                        .iter()
+                        .any(|d| host_matches_domain(&win_host, d))
+                    {
+                        return true;
+                    }
+                    if name_l.chars().count() >= 3 && win_host.contains(&name_l) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
 
 pub fn extract_binary_basename(exec_or_name: &str) -> String {
     let s = exec_or_name.trim();
@@ -20,6 +480,7 @@ pub fn extract_binary_basename(exec_or_name: &str) -> String {
     if lower.starts_with("steam://")
         || lower.starts_with("heroic://")
         || lower.starts_with("lutris:")
+        || parse_webapp_identity(s).is_some()
     {
         return String::new();
     }
@@ -118,22 +579,10 @@ pub fn read_process_environ_from_bytes(bytes: &[u8]) -> HashMap<String, String> 
 }
 
 pub fn read_process_environ_map(pid: u32) -> HashMap<String, String> {
-    #[cfg(target_os = "linux")]
-    {
-        if pid == 0 {
-            return HashMap::new();
-        }
-        let path = format!("/proc/{pid}/environ");
-        match std::fs::read(&path) {
-            Ok(bytes) => read_process_environ_from_bytes(&bytes),
-            Err(_) => HashMap::new(),
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        HashMap::new()
-    }
+    crate::platform::current()
+        .process_info()
+        .environ(pid)
+        .unwrap_or_default()
 }
 
 fn parse_numeric_appid_token(raw: &str) -> Option<i64> {
@@ -192,7 +641,11 @@ pub fn extract_game_exec_candidates(exec_hint: &str) -> Vec<(String, String)> {
         return Vec::new();
     }
     let lower = trimmed.to_lowercase();
-    if lower.starts_with("steam://") || lower.starts_with("heroic://") || lower.starts_with("lutris:") {
+    if lower.starts_with("steam://")
+        || lower.starts_with("heroic://")
+        || lower.starts_with("lutris:")
+        || parse_webapp_identity(trimmed).is_some()
+    {
         return Vec::new();
     }
 
@@ -408,6 +861,10 @@ pub struct WindowInfo {
 
 impl WindowInfo {
     pub fn matches_app(&self, app_name: &str, app_exec: &str) -> bool {
+        if let Some(webapp) = parse_webapp_identity(app_exec) {
+            return webapp.matches_window(self, app_name);
+        }
+
         let n = app_name.trim().to_lowercase();
         let e = app_exec.trim().to_lowercase();
         let base_n = extract_binary_basename(&n);
@@ -415,12 +872,14 @@ impl WindowInfo {
         let c = self.class.to_lowercase();
         let ic = self.initial_class.to_lowercase();
         let t = self.title.to_lowercase();
+        let long_n = base_n.chars().count() >= 3;
+        let long_e = base_e.chars().count() >= 3;
 
         if !c.is_empty() {
             if c == n || c == e || (!base_n.is_empty() && c == base_n) || (!base_e.is_empty() && c == base_e) {
                 return true;
             }
-            if (!base_e.is_empty() && c.contains(&base_e)) || (!base_n.is_empty() && c.contains(&base_n)) {
+            if (long_e && c.contains(&base_e)) || (long_n && c.contains(&base_n)) {
                 return true;
             }
         }
@@ -429,7 +888,7 @@ impl WindowInfo {
             if ic == n || ic == e || (!base_n.is_empty() && ic == base_n) || (!base_e.is_empty() && ic == base_e) {
                 return true;
             }
-            if (!base_e.is_empty() && ic.contains(&base_e)) || (!base_n.is_empty() && ic.contains(&base_n)) {
+            if (long_e && ic.contains(&base_e)) || (long_n && ic.contains(&base_n)) {
                 return true;
             }
         }
@@ -438,7 +897,7 @@ impl WindowInfo {
         // never identifies an app; browser tabs are matched by their domain instead
         // (engine::evaluate_app_target_activity).
         if !t.is_empty() && !self.is_browser() {
-            if t == n || (!base_n.is_empty() && t.contains(&base_n)) || (!base_e.is_empty() && t.contains(&base_e)) {
+            if t == n || (long_n && t.contains(&base_n)) || (long_e && t.contains(&base_e)) {
                 return true;
             }
             if !n.is_empty() && (t.starts_with(&format!("{} - ", n)) || t.ends_with(&format!(" - {}", n))) {
@@ -753,7 +1212,9 @@ impl ActivityDetector {
 
         // Fallback pkill para garantir encerramento de binários teimosos e subprocessos
         if !clean_target.is_empty() && clean_target != "chronos" && clean_target != "chronos_app" {
-            let _ = Command::new("pkill").args(["-15", "-f", &clean_target]).output();
+            let _ = crate::platform::current()
+                .process_info()
+                .terminate_by_pattern(&clean_target);
         }
 
         killed
@@ -814,66 +1275,40 @@ impl ActivityDetector {
             .unwrap_or_default()
             .as_secs() as i64;
 
-        let has_hyprland = *IS_HYPRLAND.get_or_init(|| {
-            std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok()
-                || Command::new("which").arg("hyprctl").output().map(|o| o.status.success()).unwrap_or(false)
-        });
+        if let Ok(Some(win)) = crate::platform::current().active_window().focused_window() {
+            let class = win.class.trim().to_lowercase();
+            let initial_class = win.initial_class.trim().to_lowercase();
+            let title = win.title.trim().to_string();
+            let pid = win.pid;
 
-        if has_hyprland {
-            if let Ok(output) = Command::new("hyprctl").args(["activewindow", "-j"]).output() {
-                if output.status.success() {
-                    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
-                        let class = json.get("class").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-                        let initial_class = json.get("initialClass").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-                        let title = json.get("title").and_then(|t| t.as_str()).unwrap_or("").trim().to_string();
-                        let pid = json.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-
-                        if !title.is_empty() && title.to_lowercase().contains("youtube") {
-                            LAST_YOUTUBE_SEEN_UTC.store(now, Ordering::Relaxed);
-                        }
-
-                        let is_browser = class.contains("chrom")
-                            || class.contains("firefox")
-                            || class.contains("brave")
-                            || class.contains("edge")
-                            || class.contains("opera")
-                            || class.contains("vivaldi")
-                            || class.contains("zen")
-                            || class.contains("waterfox")
-                            || class.contains("librewolf")
-                            || initial_class.contains("chrom")
-                            || initial_class.contains("firefox")
-                            || title.to_lowercase().contains("google chrome")
-                            || title.to_lowercase().contains("chromium");
-
-                        return ActiveWindowDetails {
-                            class,
-                            initial_class,
-                            title,
-                            pid,
-                            is_browser,
-                        };
-                    }
-                }
+            if !title.is_empty() && title.to_lowercase().contains("youtube") {
+                LAST_YOUTUBE_SEEN_UTC.store(now, Ordering::Relaxed);
             }
+
+            let is_browser = class.contains("chrom")
+                || class.contains("firefox")
+                || class.contains("brave")
+                || class.contains("edge")
+                || class.contains("opera")
+                || class.contains("vivaldi")
+                || class.contains("zen")
+                || class.contains("waterfox")
+                || class.contains("librewolf")
+                || initial_class.contains("chrom")
+                || initial_class.contains("firefox")
+                || title.to_lowercase().contains("google chrome")
+                || title.to_lowercase().contains("chromium");
+
+            return ActiveWindowDetails {
+                class,
+                initial_class,
+                title,
+                pid,
+                is_browser,
+            };
         }
 
-        // Fallback X11
-        let title = Self::get_active_window_title().unwrap_or_default();
-        let t_lower = title.to_lowercase();
-        let is_browser = t_lower.contains("chrom")
-            || t_lower.contains("firefox")
-            || t_lower.contains("brave")
-            || t_lower.contains("edge")
-            || t_lower.contains("opera");
-
-        ActiveWindowDetails {
-            class: String::new(),
-            initial_class: String::new(),
-            title,
-            pid: 0,
-            is_browser,
-        }
+        ActiveWindowDetails::default()
     }
 
     pub fn get_active_window_title() -> Option<String> {
@@ -902,50 +1337,22 @@ impl ActivityDetector {
 
         let now = now_ms / 1000;
         let mut list = Vec::new();
-        let has_hyprland = *IS_HYPRLAND.get_or_init(|| {
-            std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok()
-                || Command::new("which").arg("hyprctl").output().map(|o| o.status.success()).unwrap_or(false)
-        });
-
-        if has_hyprland {
-            if let Ok(output) = Command::new("hyprctl").args(["clients", "-j"]).output() {
-                if output.status.success() {
-                    if let Ok(arr) = serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout) {
-                        for item in arr {
-                            let address = item.get("address").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                            let class = item.get("class").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-                            let initial_class = item.get("initialClass").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-                            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                            let pid = item.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-
-                            if !title.is_empty() && title.to_lowercase().contains("youtube") {
-                                LAST_YOUTUBE_SEEN_UTC.store(now, Ordering::Relaxed);
-                            }
-
-                            if !class.is_empty() || !title.is_empty() || !address.is_empty() {
-                                list.push(WindowInfo { address, class, initial_class, title, pid });
-                            }
-                        }
-                    }
+        if let Ok(records) = crate::platform::current().active_window().all_windows() {
+            for rec in records {
+                let class = rec.class.trim().to_lowercase();
+                let initial_class = rec.initial_class.trim().to_lowercase();
+                let title = rec.title.trim().to_string();
+                if !title.is_empty() && title.to_lowercase().contains("youtube") {
+                    LAST_YOUTUBE_SEEN_UTC.store(now, Ordering::Relaxed);
                 }
-            }
-        }
-
-        if list.is_empty() {
-            if let Ok(output) = Command::new("wmctrl").arg("-l").output() {
-                if output.status.success() {
-                    for line in String::from_utf8_lossy(&output.stdout).lines() {
-                        let t = line.trim();
-                        if !t.is_empty() {
-                            list.push(WindowInfo {
-                                address: String::new(),
-                                class: String::new(),
-                                initial_class: String::new(),
-                                title: t.to_string(),
-                                pid: 0,
-                            });
-                        }
-                    }
+                if !class.is_empty() || !title.is_empty() || !rec.address.is_empty() {
+                    list.push(WindowInfo {
+                        address: rec.address,
+                        class,
+                        initial_class,
+                        title,
+                        pid: rec.pid,
+                    });
                 }
             }
         }
@@ -1133,26 +1540,32 @@ impl ActivityDetector {
     }
 
     pub fn has_active_audio_sink_for_browser_or(app_name: &str) -> bool {
+        let Some(text) = Self::read_pactl_sink_inputs_lower() else {
+            return false;
+        };
         let app_lower = app_name.to_lowercase();
-        if let Ok(output) = Command::new("pactl").args(["list", "sink-inputs"]).output() {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
-                for block in text.split("sink input #") {
-                    if block.contains("state: running") {
-                        if block.contains("chrome")
-                            || block.contains("firefox")
-                            || block.contains("brave")
-                            || block.contains("chromium")
-                            || block.contains("spotify")
-                            || (!app_lower.is_empty() && block.contains(&app_lower))
-                        {
-                            return true;
-                        }
-                    }
+        for block in text.split("sink input #") {
+            if block.contains("state: running") {
+                if block.contains("chrome")
+                    || block.contains("firefox")
+                    || block.contains("brave")
+                    || block.contains("chromium")
+                    || block.contains("spotify")
+                    || (!app_lower.is_empty() && block.contains(&app_lower))
+                {
+                    return true;
                 }
             }
         }
         false
+    }
+
+    fn read_pactl_sink_inputs_lower() -> Option<String> {
+        let output = Command::new("pactl").args(["list", "sink-inputs"]).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&output.stdout).to_lowercase())
     }
 
     fn read_latest_matching_browser_session_url(active_window_lower: &str) -> Option<String> {
@@ -1291,43 +1704,78 @@ impl ActivityDetector {
         lines
     }
 
-    pub fn is_media_playing_for_patterns(patterns: &[String]) -> (bool, Option<String>) {
+    fn media_pattern_keys(pat: &str) -> Vec<(String, String)> {
+        if let Some(webapp) = parse_webapp_identity(pat) {
+            let mut keys = Vec::new();
+            if let Some(host) = webapp.host {
+                let root = host.split('.').next().unwrap_or("");
+                let domain_root = if root.len() >= 3 { root.to_string() } else { String::new() };
+                keys.push((host, domain_root));
+            }
+            if let Some(wm) = webapp.wm_class {
+                if wm.len() >= 3 {
+                    keys.push((wm, String::new()));
+                }
+            }
+            return keys;
+        }
+        let p_clean = pat
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_start_matches("www.")
+            .trim_end_matches('/')
+            .to_lowercase();
+        if p_clean.chars().count() < 3 {
+            return Vec::new();
+        }
+        let domain_root = if p_clean.contains('.') && !p_clean.contains('/') {
+            let root = p_clean.split('.').next().unwrap_or("");
+            if root.len() >= 3 {
+                root.to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        vec![(p_clean, domain_root)]
+    }
+
+    pub(crate) fn match_media_with_snapshots(
+        patterns: &[String],
+        now_ms: i64,
+        active_tab_json: Option<&str>,
+        playing_lines: &[Vec<String>],
+        all_windows: &[WindowInfo],
+        history_entries: &[(String, String)],
+        pactl_sink_inputs_lower: Option<&str>,
+    ) -> (bool, Option<String>) {
         if patterns.is_empty() {
             return (false, None);
         }
-
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        let now_ms = now * 1000;
+        let now = now_ms / 1000;
+        let parsed_tab = active_tab_json.and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok());
 
         // 1. Verifica se a extensão web detectou uma aba emitindo áudio em segundo plano ou primeiro plano
-        if let Ok(content) = std::fs::read_to_string("/tmp/chronos_active_tab.json") {
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
-                let ts = json.get("audible_timestamp_ms").or_else(|| json.get("timestamp_ms")).and_then(|v| v.as_i64()).unwrap_or(0);
-                if (now_ms - ts).abs() <= crate::youtube::AUDIBLE_TAB_FRESH_MS {
-                    let a_url = json.get("audible_url").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-                    let a_title = json.get("audible_title").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-                    if !a_url.is_empty() || !a_title.is_empty() {
-                        for pat in patterns {
-                            let p_clean = pat
-                                .trim()
-                                .trim_start_matches("https://")
-                                .trim_start_matches("http://")
-                                .trim_start_matches("www.")
-                                .trim_end_matches('/')
-                                .to_lowercase();
-                            if p_clean.is_empty() {
-                                continue;
-                            }
-                            let domain_root = if p_clean.contains('.') && !p_clean.contains('/') {
-                                p_clean.split('.').next().unwrap_or("")
-                            } else {
-                                ""
-                            };
-                            let matches_url = !a_url.is_empty() && (a_url.contains(&p_clean) || (!domain_root.is_empty() && a_url.contains(domain_root)));
-                            let matches_title = !a_title.is_empty() && (a_title.contains(&p_clean) || (!domain_root.is_empty() && a_title.contains(domain_root)));
+        if let Some(ref json) = parsed_tab {
+            let ts = json
+                .get("audible_timestamp_ms")
+                .or_else(|| json.get("timestamp_ms"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            if (now_ms - ts).abs() <= crate::youtube::AUDIBLE_TAB_FRESH_MS {
+                let a_url = json.get("audible_url").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                let a_title = json.get("audible_title").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                if !a_url.is_empty() || !a_title.is_empty() {
+                    for pat in patterns {
+                        for (p_clean, domain_root) in Self::media_pattern_keys(pat) {
+                            let matches_url = !a_url.is_empty()
+                                && (a_url.contains(&p_clean)
+                                    || (!domain_root.is_empty() && a_url.contains(&domain_root)));
+                            let matches_title = !a_title.is_empty()
+                                && (a_title.contains(&p_clean)
+                                    || (!domain_root.is_empty() && a_title.contains(&domain_root)));
                             if matches_url || matches_title {
                                 if p_clean.contains("youtube") || domain_root == "youtube" {
                                     LAST_YOUTUBE_SEEN_UTC.store(now, Ordering::Relaxed);
@@ -1342,40 +1790,33 @@ impl ActivityDetector {
         }
 
         // 2. Consulta instâncias do playerctl (MPRIS2)
-        let playing_lines: Vec<Vec<String>> = {
-            let mut cache = PLAYERCTL_CACHE.lock();
-            if let Some((ts, ref cached)) = *cache {
-                if (now_ms - ts).abs() <= 750 {
-                    cached.clone()
-                } else {
-                    let fresh = Self::fetch_playerctl_playing_lines();
-                    *cache = Some((now_ms, fresh.clone()));
-                    fresh
-                }
-            } else {
-                let fresh = Self::fetch_playerctl_playing_lines();
-                *cache = Some((now_ms, fresh.clone()));
-                fresh
-            }
-        };
-
         if !playing_lines.is_empty() {
-            // Coleta contextos adicionais apenas quando há mídia ativamente em reprodução ("Playing")
-            let all_window_titles = Self::get_all_window_titles_lower();
-            let history_entries = Self::query_recent_browser_history();
+            let browser_window_titles: Vec<String> = all_windows
+                .iter()
+                .filter(|w| w.is_browser())
+                .map(|w| w.title.to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
 
             let mut ext_audible_contexts = Vec::new();
-            if let Ok(content) = std::fs::read_to_string("/tmp/chronos_active_tab.json") {
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
-                    let ts = json.get("audible_timestamp_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(json.get("timestamp_ms").and_then(|v| v.as_i64()).unwrap_or(0));
-                    if (now_ms - ts).abs() <= crate::youtube::AUDIBLE_TAB_FRESH_MS {
-                        for key in &["audible_url", "audible_title", "url", "title"] {
-                            if let Some(val) = json.get(*key).and_then(|v| v.as_str()) {
-                                let lower = val.trim().to_lowercase();
-                                if !lower.is_empty() {
-                                    ext_audible_contexts.push(lower);
-                                }
-                            }
+            if let Some(ref json) = parsed_tab {
+                let audible_ts = json.get("audible_timestamp_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                let focus_ts = json.get("timestamp_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                let has_explicit_audible = ["audible_url", "audible_title"].iter().any(|k| {
+                    json.get(*k).and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty())
+                });
+                let keys: &[&str] = if has_explicit_audible && (now_ms - audible_ts).abs() <= crate::youtube::AUDIBLE_TAB_FRESH_MS {
+                    &["audible_url", "audible_title"]
+                } else if !has_explicit_audible && (now_ms - focus_ts).abs() <= crate::youtube::AUDIBLE_TAB_FRESH_MS {
+                    &["url", "title"]
+                } else {
+                    &[]
+                };
+                for key in keys {
+                    if let Some(val) = json.get(*key).and_then(|v| v.as_str()) {
+                        let lower = val.trim().to_lowercase();
+                        if !lower.is_empty() {
+                            ext_audible_contexts.push(lower);
                         }
                     }
                 }
@@ -1412,14 +1853,14 @@ impl ActivityDetector {
 
                 if title_lower.len() >= 3 && title_lower != "mídia em execução" {
                     let title_prefix: String = title_lower.chars().take(24).collect();
-                    for win_t in &all_window_titles {
+                    for win_t in &browser_window_titles {
                         if win_t.contains(&title_lower)
                             || (title_prefix.len() >= 6 && win_t.contains(&title_prefix))
                         {
                             candidate_texts.push(win_t.clone());
                         }
                     }
-                    for (h_url, h_title) in &history_entries {
+                    for (h_url, h_title) in history_entries {
                         if !h_title.is_empty()
                             && (h_title.contains(&title_lower)
                                 || (h_title.len() >= 4 && title_lower.contains(h_title))
@@ -1438,74 +1879,84 @@ impl ActivityDetector {
                 }
 
                 for pat in patterns {
-                    let p_clean = pat
-                        .trim()
-                        .trim_start_matches("https://")
-                        .trim_start_matches("http://")
-                        .trim_start_matches("www.")
-                        .trim_end_matches('/')
-                        .to_lowercase();
-                    if p_clean.is_empty() {
-                        continue;
-                    }
-
-                    let domain_root = if p_clean.contains('.') && !p_clean.contains('/') {
-                        p_clean.split('.').next().unwrap_or("")
-                    } else {
-                        ""
-                    };
-
-                    // A. Verifica nos contextos enriquecidos da faixa em reprodução
-                    let matched_enriched = candidate_texts.iter().any(|ctx| {
-                        if ctx.is_empty() {
-                            return false;
-                        }
-                        if ctx.contains(&p_clean) {
-                            return true;
-                        }
-                        if domain_root.len() >= 3 && ctx.contains(domain_root) {
-                            return true;
-                        }
-                        false
-                    });
-
-                    if matched_enriched {
-                        if p_clean.contains("youtube") || domain_root == "youtube" {
-                            LAST_YOUTUBE_SEEN_UTC.store(now, Ordering::Relaxed);
-                        }
-                        return (true, Some(title.to_string()));
-                    }
-
-                    // B. Se for um navegador tocando áudio e houver uma janela aberta com o site bloqueado
-                    if is_browser {
-                        let window_has_site = all_window_titles.iter().any(|win_t| {
-                            win_t.contains(&p_clean)
-                                || (domain_root.len() >= 3 && win_t.contains(domain_root))
+                    for (p_clean, domain_root) in Self::media_pattern_keys(pat) {
+                        // A. Verifica nos contextos enriquecidos da faixa em reprodução
+                        let matched_enriched = candidate_texts.iter().any(|ctx| {
+                            if ctx.is_empty() {
+                                return false;
+                            }
+                            if ctx.contains(&p_clean) {
+                                return true;
+                            }
+                            if domain_root.len() >= 3 && ctx.contains(&domain_root) {
+                                return true;
+                            }
+                            false
                         });
-                        if window_has_site {
+
+                        if matched_enriched {
+                            if p_clean.contains("youtube") || domain_root == "youtube" {
+                                LAST_YOUTUBE_SEEN_UTC.store(now, Ordering::Relaxed);
+                            }
                             return (true, Some(title.to_string()));
                         }
 
-                        // C. Verificação de thumbnail/metadados reais do YouTube na faixa atual
-                        if (p_clean.contains("youtube") || domain_root == "youtube")
-                            && (art_url.contains("ytimg") || art_url.contains("googlevideo"))
-                        {
-                            LAST_YOUTUBE_SEEN_UTC.store(now, Ordering::Relaxed);
-                            return (true, Some(title.to_string()));
+                        // B. Se for um navegador tocando áudio e houver uma janela de NAVEGADOR aberta com o site bloqueado
+                        if is_browser {
+                            let window_has_site = browser_window_titles.iter().any(|win_t| {
+                                win_t.contains(&p_clean)
+                                    || (domain_root.len() >= 3 && win_t.contains(&domain_root))
+                            });
+                            if window_has_site {
+                                return (true, Some(title.to_string()));
+                            }
+
+                            // C. Verificação de thumbnail/metadados reais do YouTube na faixa atual
+                            if (p_clean.contains("youtube") || domain_root == "youtube")
+                                && (art_url.contains("ytimg") || art_url.contains("googlevideo"))
+                            {
+                                LAST_YOUTUBE_SEEN_UTC.store(now, Ordering::Relaxed);
+                                return (true, Some(title.to_string()));
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 3. Fallback PulseAudio / PipeWire: verifica se há áudio saindo ativamente de navegador ou app
-        for pat in patterns {
-            let p_clean = pat.trim().to_lowercase();
-            if Self::has_active_audio_sink_for_browser_or(&p_clean) {
-                let all_windows = Self::get_all_window_titles_lower();
-                let matches_open_window = all_windows.iter().any(|w| w.contains(&p_clean));
-                if matches_open_window {
-                    return (true, Some(format!("Áudio em reprodução: {}", pat)));
+        // 3. Fallback PulseAudio / PipeWire: verifica se há áudio saindo ativamente de navegador (com janela de navegador correspondente) ou do próprio app
+        if let Some(sink_text) = pactl_sink_inputs_lower {
+            let browser_window_titles: Vec<String> = all_windows
+                .iter()
+                .filter(|w| w.is_browser())
+                .map(|w| w.title.to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
+
+            for block in sink_text.split("sink input #") {
+                if !block.contains("state: running") {
+                    continue;
+                }
+                let block_is_browser = block.contains("chrome")
+                    || block.contains("firefox")
+                    || block.contains("brave")
+                    || block.contains("chromium");
+
+                for pat in patterns {
+                    for (p_clean, domain_root) in Self::media_pattern_keys(pat) {
+                        if block.contains(&p_clean) {
+                            return (true, Some(format!("Áudio em reprodução: {}", pat)));
+                        }
+                        if block_is_browser {
+                            let matches_browser_win = browser_window_titles.iter().any(|w| {
+                                w.contains(&p_clean)
+                                    || (domain_root.len() >= 3 && w.contains(&domain_root))
+                            });
+                            if matches_browser_win {
+                                return (true, Some(format!("Áudio em reprodução: {}", pat)));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1513,7 +1964,95 @@ impl ActivityDetector {
         (false, None)
     }
 
-    /// Fecha uma janela pelo título, classe ou endereço de forma limpa (Hyprland ou X11/wmctrl)
+    pub fn is_media_playing_for_patterns(patterns: &[String]) -> (bool, Option<String>) {
+        if patterns.is_empty() {
+            return (false, None);
+        }
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let now_ms = now * 1000;
+        let active_tab_json = std::fs::read_to_string("/tmp/chronos_active_tab.json").ok();
+
+        // Short-circuit via extension audible tab before spawning playerctl/pactl.
+        let quick = Self::match_media_with_snapshots(
+            patterns,
+            now_ms,
+            active_tab_json.as_deref(),
+            &[],
+            &[],
+            &[],
+            None,
+        );
+        if quick.0 {
+            return quick;
+        }
+
+        let playing_lines: Vec<Vec<String>> = {
+            let mut cache = PLAYERCTL_CACHE.lock();
+            if let Some((ts, ref cached)) = *cache {
+                if (now_ms - ts).abs() <= 750 {
+                    cached.clone()
+                } else {
+                    let fresh = Self::fetch_playerctl_playing_lines();
+                    *cache = Some((now_ms, fresh.clone()));
+                    fresh
+                }
+            } else {
+                let fresh = Self::fetch_playerctl_playing_lines();
+                *cache = Some((now_ms, fresh.clone()));
+                fresh
+            }
+        };
+
+        let all_windows = if !playing_lines.is_empty() {
+            Self::get_all_windows_info()
+        } else {
+            Vec::new()
+        };
+        let history_entries = if !playing_lines.is_empty() {
+            Self::query_recent_browser_history()
+        } else {
+            Vec::new()
+        };
+
+        let mpris_hit = Self::match_media_with_snapshots(
+            patterns,
+            now_ms,
+            active_tab_json.as_deref(),
+            &playing_lines,
+            &all_windows,
+            &history_entries,
+            None,
+        );
+        if mpris_hit.0 {
+            return mpris_hit;
+        }
+
+        let pactl_text = Self::read_pactl_sink_inputs_lower();
+        if pactl_text.is_some() {
+            let windows_for_pactl = if all_windows.is_empty() {
+                Self::get_all_windows_info()
+            } else {
+                all_windows
+            };
+            return Self::match_media_with_snapshots(
+                patterns,
+                now_ms,
+                None,
+                &[],
+                &windows_for_pactl,
+                &[],
+                pactl_text.as_deref(),
+            );
+        }
+
+        (false, None)
+    }
+
+    /// Fecha uma janela pelo título, classe ou endereço de forma limpa
     pub fn close_window_by_title(title: &str) {
         let t_clean = title.trim();
         if t_clean.is_empty() {
@@ -1521,48 +2060,25 @@ impl ActivityDetector {
         }
 
         let clean_base = extract_binary_basename(t_clean);
+        let aw = crate::platform::current().active_window();
 
-        let has_hyprland = *IS_HYPRLAND.get_or_init(|| {
-            std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok()
-                || Command::new("which").arg("hyprctl").output().map(|o| o.status.success()).unwrap_or(false)
-        });
+        if !clean_base.is_empty() {
+            let _ = aw.close_window_by_class_pattern(&clean_base);
+        }
+        let _ = aw.close_window_by_title(t_clean);
 
-        if has_hyprland {
-            // 1. Fecha por classe no Hyprland (ex: discord, alacritty, code, etc.)
-            if !clean_base.is_empty() {
-                let _ = Command::new("hyprctl")
-                    .args(["dispatch", "closewindow", &format!("class:(?i).*{}.*", clean_base)])
-                    .output();
-            }
-
-            // 2. Fecha por título
-            let _ = Command::new("hyprctl")
-                .args(["dispatch", "closewindow", &format!("title:{}", t_clean)])
-                .output();
-
-            // 3. Fecha cada janela correspondente por endereço exato de janela ou PID
-            for win in Self::get_all_windows_info() {
-                if win.matches_app(t_clean, &clean_base) {
-                    if !win.address.is_empty() {
-                        let _ = Command::new("hyprctl")
-                            .args(["dispatch", "closewindow", &format!("address:{}", win.address)])
-                            .output();
-                    } else if win.pid > 0 {
-                        let _ = Command::new("hyprctl")
-                            .args(["dispatch", "closewindow", &format!("pid:{}", win.pid)])
-                            .output();
-                    }
+        for win in Self::get_all_windows_info() {
+            if win.matches_app(t_clean, &clean_base) {
+                if !win.address.is_empty() {
+                    let _ = aw.close_window_by_address(&win.address);
+                } else if win.pid > 0 {
+                    let _ = aw.close_window_by_pid(win.pid);
                 }
             }
         }
 
-        let _ = Command::new("wmctrl")
-            .args(["-c", t_clean])
-            .output();
         if !clean_base.is_empty() {
-            let _ = Command::new("wmctrl")
-                .args(["-c", &clean_base])
-                .output();
+            let _ = aw.close_window_by_title(&clean_base);
         }
     }
 
@@ -1572,31 +2088,17 @@ impl ActivityDetector {
     }
 
     pub fn close_game_window_only(game_name: &str, steam_app_id: Option<i64>) {
-        let has_hyprland = *IS_HYPRLAND.get_or_init(|| {
-            std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok()
-                || Command::new("which")
-                    .arg("hyprctl")
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false)
-        });
-
+        let aw = crate::platform::current().active_window();
         for win in Self::get_all_windows_info() {
             if !win.matches_game_window(game_name, steam_app_id) {
                 continue;
             }
-            if has_hyprland {
-                if !win.address.is_empty() {
-                    let _ = Command::new("hyprctl")
-                        .args(["dispatch", "closewindow", &format!("address:{}", win.address)])
-                        .output();
-                } else if win.pid > 0 {
-                    let _ = Command::new("hyprctl")
-                        .args(["dispatch", "closewindow", &format!("pid:{}", win.pid)])
-                        .output();
-                }
+            if !win.address.is_empty() {
+                let _ = aw.close_window_by_address(&win.address);
+            } else if win.pid > 0 {
+                let _ = aw.close_window_by_pid(win.pid);
             } else if !win.title.trim().is_empty() {
-                let _ = Command::new("wmctrl").args(["-c", win.title.trim()]).output();
+                let _ = aw.close_window_by_title(win.title.trim());
             }
         }
     }
@@ -1800,5 +2302,142 @@ mod tests {
             ""
         ));
         assert!(!exec_matches_process("/usr/bin/wine64", "wine64", "/usr/bin/wine64", ""));
+    }
+
+    #[test]
+    fn webapp_identity_parsing_and_window_matching() {
+        assert_eq!(extract_binary_basename("webapp://discord.com/channels/@me"), "");
+        assert_eq!(extract_binary_basename("omarchy-launch-webapp https://discord.com/channels/@me"), "");
+        assert_eq!(extract_binary_basename("omarchy-launch-webapp"), "");
+        assert_eq!(extract_binary_basename("/usr/bin/chromium --app=https://discord.com/channels/@me"), "");
+        assert_eq!(extract_binary_basename("google-chrome --app-id=abc123"), "");
+        assert_eq!(extract_binary_basename("chrome-discord.com__channels_@me-Default"), "");
+        assert_eq!(extract_binary_basename("chromium"), "chromium");
+
+        let parsed = parse_webapp_identity("webapp://discord.com/channels/@me").unwrap();
+        assert_eq!(parsed.host.as_deref(), Some("discord.com"));
+        assert_eq!(parsed.wm_class, None);
+
+        let custom = parse_webapp_identity("webapp://custom.chat/#wmclass=WebApp-Discord123").unwrap();
+        assert_eq!(custom.host.as_deref(), Some("custom.chat"));
+        assert_eq!(custom.wm_class.as_deref(), Some("webapp-discord123"));
+
+        let w = |class: &str, title: &str| WindowInfo {
+            class: class.into(),
+            initial_class: class.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+
+        let webapp_exec = "webapp://discord.com/channels/@me";
+        assert!(w("chrome-discord.com__channels_@me-Default", "Discord").matches_app("Discord", webapp_exec));
+        assert!(w("brave-discord.com__channels_@me-Profile_1", "Discord").matches_app("Discord", webapp_exec));
+        assert!(!w("chromium", "New Tab - Chromium").matches_app("Discord", webapp_exec));
+        assert!(!w("google-chrome", "Discord - Google Chrome").matches_app("Discord", webapp_exec));
+        assert!(!w("firefox", "Discord - Mozilla Firefox").matches_app("Discord", webapp_exec));
+        assert!(!w("foot", "nvim discord.rs").matches_app("Discord", webapp_exec));
+        assert!(!w("chrome-youtube.com__-Default", "YouTube").matches_app("Discord", webapp_exec));
+
+        // Legacy un-normalized browser --app / omarchy-launch-webapp targets must also never match a plain browser.
+        assert!(!w("chromium", "Google - Chromium").matches_app("Discord", "/usr/bin/chromium --app=https://discord.com/channels/@me"));
+        assert!(!w("google-chrome", "Google - Google Chrome").matches_app("Discord", "omarchy-launch-webapp"));
+        assert!(w("chrome-discord.com__channels_@me-Default", "Discord").matches_app("Discord", "omarchy-launch-webapp"));
+
+        // Single-char app name ("X") must not substring-match unrelated window classes/titles.
+        assert!(!w("firefox", "index - Mozilla Firefox").matches_app("X", "x"));
+        assert!(!w("Alacritty", "tmux").matches_app("X", "x"));
+    }
+
+    #[test]
+    fn media_without_discord_does_not_falsely_detect_discord() {
+        let now_ms = 1_700_000_000_000i64;
+        let tab_json = serde_json::json!({
+            "timestamp_ms": now_ms,
+            "url": "https://discord.com/channels/@me",
+            "title": "Discord",
+            "audible_timestamp_ms": now_ms,
+            "audible_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "audible_title": "Lofi Beats - YouTube"
+        })
+        .to_string();
+
+        let playing = vec![
+            vec![
+                "Playing".to_string(),
+                "chromium".to_string(),
+                "Lofi Beats".to_string(),
+                "".to_string(),
+                "https://i.ytimg.com/vi/123/hqdefault.jpg".to_string(),
+            ],
+            vec![
+                "Playing".to_string(),
+                "spotify".to_string(),
+                "Night Drive".to_string(),
+                "".to_string(),
+                "".to_string(),
+            ],
+        ];
+        let windows = vec![
+            WindowInfo {
+                class: "chromium".into(),
+                initial_class: "chromium".into(),
+                title: "Lofi Beats - YouTube - Chromium".into(),
+                pid: 100,
+                ..Default::default()
+            },
+            WindowInfo {
+                class: "foot".into(),
+                initial_class: "foot".into(),
+                title: "discord - nvim".into(),
+                pid: 200,
+                ..Default::default()
+            },
+        ];
+        let pactl = "\
+Sink Input #1
+\tState: RUNNING
+\tapplication.name = \"Chromium\"
+Sink Input #2
+\tState: RUNNING
+\tapplication.name = \"Spotify\"
+";
+        let discord_patterns = vec![
+            "Discord".to_string(),
+            "webapp://discord.com/channels/@me".to_string(),
+            "omarchy-launch-webapp".to_string(),
+            "/usr/bin/chromium --app=https://discord.com/channels/@me".to_string(),
+        ];
+
+        assert_eq!(
+            ActivityDetector::match_media_with_snapshots(
+                &discord_patterns,
+                now_ms,
+                Some(&tab_json),
+                &playing,
+                &windows,
+                &[],
+                Some(pactl),
+            ),
+            (false, None),
+            "YouTube/Spotify audio + terminal titled 'discord - nvim' must NOT falsely trigger Discord media"
+        );
+
+        // When Discord actually emits audio in the browser extension report, it IS detected.
+        let discord_audible = serde_json::json!({
+            "audible_timestamp_ms": now_ms,
+            "audible_url": "https://discord.com/channels/@me",
+            "audible_title": "Voice Connected - Discord"
+        })
+        .to_string();
+        let hit = ActivityDetector::match_media_with_snapshots(
+            &["webapp://discord.com/channels/@me".to_string()],
+            now_ms,
+            Some(&discord_audible),
+            &[],
+            &[],
+            &[],
+            None,
+        );
+        assert!(hit.0, "actual Discord audible tab should be detected: {hit:?}");
     }
 }

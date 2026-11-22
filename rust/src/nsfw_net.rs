@@ -482,9 +482,127 @@ pub fn resize_to_input(rgb: &[u8], w: usize, h: usize) -> Vec<f32> {
     out
 }
 
+pub const THRESHOLD_MIN: f64 = 0.30;
+pub const THRESHOLD_MAX: f64 = 0.95;
+
+/// Per-category NSFW thresholds (`[0.30, 0.95]`) for whole-screen classification.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NsfwThresholds {
+    pub porn: f64,
+    pub hentai: f64,
+    pub sexy: f64,
+    pub combined: f64,
+}
+
+impl Default for NsfwThresholds {
+    fn default() -> Self {
+        Sensitivity::Balanced.thresholds()
+    }
+}
+
+fn clamp_threshold(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(THRESHOLD_MIN, THRESHOLD_MAX)
+    } else {
+        fallback
+    }
+}
+
+impl NsfwThresholds {
+    pub fn clamped(self) -> Self {
+        let d = Self::default();
+        Self {
+            porn: clamp_threshold(self.porn, d.porn),
+            hentai: clamp_threshold(self.hentai, d.hentai),
+            sexy: clamp_threshold(self.sexy, d.sexy),
+            combined: clamp_threshold(self.combined, d.combined),
+        }
+    }
+
+    pub fn matches(self, other: Self) -> bool {
+        const EPS: f64 = 1e-4;
+        (self.porn - other.porn).abs() <= EPS
+            && (self.hentai - other.hentai).abs() <= EPS
+            && (self.sexy - other.sexy).abs() <= EPS
+            && (self.combined - other.combined).abs() <= EPS
+    }
+
+    /// True if any threshold in `self` is strictly higher (less strict) than `cur`.
+    pub fn is_loosening_over(self, cur: Self) -> bool {
+        const EPS: f64 = 1e-6;
+        self.porn > cur.porn + EPS
+            || self.hentai > cur.hentai + EPS
+            || self.sexy > cur.sexy + EPS
+            || self.combined > cur.combined + EPS
+    }
+}
+
+/// Sensitivity level for the whole-screen NSFW classifier (preset shortcuts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Sensitivity {
+    Explicit = 0,
+    #[default]
+    Balanced = 1,
+    Strict = 2,
+}
+
+impl Sensitivity {
+    pub fn from_str_or_default(s: &str) -> Self {
+        match s {
+            "explicit" => Self::Explicit,
+            "strict" => Self::Strict,
+            _ => Self::Balanced,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Balanced => "balanced",
+            Self::Strict => "strict",
+        }
+    }
+
+    pub const fn thresholds(self) -> NsfwThresholds {
+        match self {
+            Self::Explicit => NsfwThresholds { porn: 0.60, hentai: 0.60, sexy: 0.85, combined: 0.95 },
+            Self::Balanced => NsfwThresholds { porn: 0.50, hentai: 0.50, sexy: 0.60, combined: 0.70 },
+            Self::Strict => NsfwThresholds { porn: 0.50, hentai: 0.50, sexy: 0.40, combined: 0.55 },
+        }
+    }
+
+    pub fn matching(t: NsfwThresholds) -> Option<Self> {
+        let t = t.clamped();
+        [Self::Explicit, Self::Balanced, Self::Strict]
+            .into_iter()
+            .find(|s| t.matches(s.thresholds()))
+    }
+}
+
+/// Evaluates `[drawing, hentai, neutral, porn, sexy]` against per-category `thresholds`.
+/// Fine-grid blocks (`fine = true`) raise each threshold by `0.05`.
+pub fn is_nsfw_with(p: &[f32; 5], thresholds: NsfwThresholds, fine: bool) -> bool {
+    let t = thresholds.clamped();
+    let delta = if fine { 0.05 } else { 0.0 };
+    let hentai = p[1];
+    let porn = p[3];
+    let sexy = p[4];
+    let sum = porn + hentai + sexy;
+    porn >= (t.porn + delta) as f32
+        || hentai >= (t.hentai + delta) as f32
+        || sexy >= (t.sexy + delta) as f32
+        || sum >= (t.combined + delta) as f32
+}
+
+/// Evaluates `[drawing, hentai, neutral, porn, sexy]` against `sensitivity`.
+/// Fine-grid blocks (`fine = true`) raise each threshold by `0.05`.
+pub fn is_nsfw_for(p: &[f32; 5], sensitivity: Sensitivity, fine: bool) -> bool {
+    is_nsfw_with(p, sensitivity.thresholds(), fine)
+}
+
 /// Same rule as the extension (`focus_filters_core.isNsfwVerdict`).
 pub fn is_nsfw(p: &[f32; 5]) -> bool {
-    p[3] >= 0.6 || p[1] >= 0.6 || p[4] >= 0.85
+    is_nsfw_for(p, Sensitivity::Explicit, false)
 }
 
 #[cfg(test)]
@@ -493,6 +611,71 @@ mod tests {
 
     fn model_dir() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../chronos_extension/vendor/nsfw_model")
+    }
+
+    #[test]
+    fn sensitivity_thresholds_match_spec() {
+        // Typical sketchy image (lingerie/pose): Sexy = 0.65 -> blocks in balanced/strict, not explicit
+        let sketchy = [0.0, 0.0, 0.35, 0.0, 0.65];
+        assert!(!is_nsfw_for(&sketchy, Sensitivity::Explicit, false));
+        assert!(!is_nsfw_for(&sketchy, Sensitivity::Explicit, true));
+        assert!(is_nsfw_for(&sketchy, Sensitivity::Balanced, false));
+        assert!(is_nsfw_for(&sketchy, Sensitivity::Balanced, true));
+        assert!(is_nsfw_for(&sketchy, Sensitivity::Strict, false));
+        assert!(is_nsfw_for(&sketchy, Sensitivity::Strict, true));
+
+        // Moderate Sexy = 0.42 -> blocks only in strict coarse
+        let mild_sexy = [0.0, 0.0, 0.58, 0.0, 0.42];
+        assert!(!is_nsfw_for(&mild_sexy, Sensitivity::Explicit, false));
+        assert!(!is_nsfw_for(&mild_sexy, Sensitivity::Balanced, false));
+        assert!(is_nsfw_for(&mild_sexy, Sensitivity::Strict, false));
+        assert!(!is_nsfw_for(&mild_sexy, Sensitivity::Strict, true));
+
+        // Combined mass Porn + Hentai + Sexy = 0.72 -> balanced coarse, strict coarse/fine, not balanced fine (0.75)
+        let combined = [0.0, 0.25, 0.28, 0.25, 0.22];
+        assert!(!is_nsfw_for(&combined, Sensitivity::Explicit, false));
+        assert!(is_nsfw_for(&combined, Sensitivity::Balanced, false));
+        assert!(!is_nsfw_for(&combined, Sensitivity::Balanced, true));
+        assert!(is_nsfw_for(&combined, Sensitivity::Strict, false));
+        assert!(is_nsfw_for(&combined, Sensitivity::Strict, true));
+
+        // Explicit floor at 0.52 Porn -> balanced & strict coarse, not explicit
+        let porn_mid = [0.0, 0.0, 0.48, 0.52, 0.0];
+        assert!(!is_nsfw_for(&porn_mid, Sensitivity::Explicit, false));
+        assert!(is_nsfw_for(&porn_mid, Sensitivity::Balanced, false));
+        assert!(is_nsfw_for(&porn_mid, Sensitivity::Strict, false));
+
+        // Explicit rule unchanged
+        let explicit_porn = [0.0, 0.0, 0.38, 0.62, 0.0];
+        assert!(is_nsfw(&explicit_porn));
+        assert!(is_nsfw_for(&explicit_porn, Sensitivity::Explicit, false));
+        assert!(!is_nsfw_for(&explicit_porn, Sensitivity::Explicit, true));
+
+        // Default is Balanced
+        assert_eq!(Sensitivity::default(), Sensitivity::Balanced);
+        assert_eq!(Sensitivity::from_str_or_default("unknown"), Sensitivity::Balanced);
+    }
+
+    #[test]
+    fn per_category_thresholds_clamp_match_and_evaluate() {
+        let clamped = NsfwThresholds { porn: 0.10, hentai: 1.50, sexy: f64::NAN, combined: 0.45 }.clamped();
+        assert_eq!(clamped.porn, THRESHOLD_MIN);
+        assert_eq!(clamped.hentai, THRESHOLD_MAX);
+        assert_eq!(clamped.sexy, Sensitivity::Balanced.thresholds().sexy);
+        assert_eq!(clamped.combined, 0.45);
+
+        assert_eq!(Sensitivity::matching(Sensitivity::Explicit.thresholds()), Some(Sensitivity::Explicit));
+        assert_eq!(Sensitivity::matching(Sensitivity::Balanced.thresholds()), Some(Sensitivity::Balanced));
+        assert_eq!(Sensitivity::matching(Sensitivity::Strict.thresholds()), Some(Sensitivity::Strict));
+        assert_eq!(
+            Sensitivity::matching(NsfwThresholds { porn: 0.42, ..Sensitivity::Balanced.thresholds() }),
+            None
+        );
+
+        let custom = NsfwThresholds { porn: 0.35, hentai: 0.80, sexy: 0.90, combined: 0.95 };
+        assert!(is_nsfw_with(&[0.0, 0.0, 0.64, 0.36, 0.0], custom, false));
+        assert!(!is_nsfw_with(&[0.0, 0.0, 0.64, 0.36, 0.0], custom, true)); // 0.36 < 0.40
+        assert!(!is_nsfw_with(&[0.0, 0.75, 0.25, 0.0, 0.0], custom, false)); // 0.75 < 0.80
     }
 
     #[test]

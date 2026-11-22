@@ -4,8 +4,10 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/chronos_guard_service.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
+import 'package:chronos_app/theme/theme_context.dart';
 import 'package:chronos_app/widgets/add_block_dialog.dart';
 import 'package:chronos_app/widgets/browser_protection_panel.dart';
+import 'package:chronos_app/widgets/chronos_card.dart';
 
 class OnboardingScreen extends StatefulWidget {
   final VoidCallback onOnboardingCompleted;
@@ -152,7 +154,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       widget.onOnboardingCompleted();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(res.message), backgroundColor: Colors.red.shade800),
+        context.feedbackSnackBar(res.message, ok: false),
       );
     }
   }
@@ -210,7 +212,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       widget.onOnboardingCompleted();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(res.message), backgroundColor: Colors.red.shade800),
+        context.feedbackSnackBar(res.message, ok: false),
       );
     }
   }
@@ -233,16 +235,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       );
     }
 
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     return Scaffold(
-      backgroundColor: const Color(0xFF101215),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            padding: EdgeInsets.symmetric(
+              horizontal: context.space(6),
+              vertical: context.space(7),
+            ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
               child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 300),
+                duration: disableAnimations ? Duration.zero : const Duration(milliseconds: 300),
                 child: _buildCurrentStepWidget(),
               ),
             ),
@@ -276,17 +281,23 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     ).$1;
     return Align(
       alignment: Alignment.centerRight,
-      child: SizedBox(
-        width: 220,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 220),
         child: DropdownButtonFormField<String>(
           initialValue: current,
           isDense: true,
+          isExpanded: true,
           decoration: const InputDecoration(
             prefixIcon: Icon(Icons.translate_outlined, size: 18),
-            border: OutlineInputBorder(),
             isDense: true,
           ),
-          items: [for (final (code, label) in kAppLanguages) DropdownMenuItem(value: code, child: Text(label))],
+          items: [
+            for (final (code, label) in kAppLanguages)
+              DropdownMenuItem(
+                value: code,
+                child: Text(label, overflow: TextOverflow.ellipsis),
+              ),
+          ],
           onChanged: (code) async {
             if (code == null) return;
             final res = await setPrimaryLanguage(lang: code);
@@ -298,58 +309,56 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Widget _buildStep1ModeSelection() {
+    final tokens = context.tokens;
     return Column(
       key: const ValueKey('step_0_mode'),
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildLanguagePicker(),
-        const SizedBox(height: 8),
+        SizedBox(height: context.space(2)),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              padding: const EdgeInsets.all(12),
+              padding: EdgeInsets.all(context.space(3)),
               decoration: BoxDecoration(
-                color: Colors.teal.shade900.withValues(alpha: 0.5),
+                color: tokens.primary.withValues(alpha: 0.15),
                 shape: BoxShape.circle,
-                border: Border.all(color: Colors.tealAccent, width: 1.5),
+                border: Border.all(color: tokens.primary, width: tokens.borderWidth),
               ),
-              child: const Icon(Icons.hourglass_empty_rounded, color: Colors.tealAccent, size: 36),
+              child: Icon(Icons.hourglass_empty_rounded, color: tokens.primary, size: 36),
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        SizedBox(height: context.space(4)),
         Text(
           tr.bemVindoAoChronos,
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
+          style: context.text.headlineMedium?.copyWith(fontWeight: FontWeight.bold),
           textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: context.space(2)),
         Text(
           tr.seuMotorDeFocoEstritoE,
-          style: TextStyle(color: Colors.white70, fontSize: 15),
+          style: context.text.bodyLarge?.copyWith(color: tokens.mutedText),
           textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 32),
+        SizedBox(height: context.space(7)),
 
         // Opção 1: Controle Pessoal
         _SelectionCard(
           icon: Icons.psychology_outlined,
-          iconColor: Colors.tealAccent,
+          iconColor: tokens.primary,
           title: tr.controlePessoalAutoControle,
           subtitle: tr.paraGerenciarSeuProprioTempoE,
           features: [
-            'Personalização de tempo de tela e bloqueios sob medida para seus hábitos.',
+            tr.onbAutoControleDesc,
             tr.modoCatracaRatchetReducoesSaoImediatas,
             tr.t2TokensMensaisDeEmergencia1h,
             tr.bloqueioAtivoComSobreposicaoDeJanela,
           ],
           buttonText: tr.configurarBloqueiosPessoais,
-          buttonColor: Colors.teal.shade700,
+          buttonColor: tokens.primary,
           onPressed: () {
             setState(() {
               _currentStep = 3; // Vai para a Personalização de Bloqueio
@@ -357,22 +366,22 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           },
         ),
 
-        const SizedBox(height: 18),
+        SizedBox(height: context.space(5)),
 
         // Opção 2: Controle Parental
         _SelectionCard(
           icon: Icons.family_restroom_outlined,
-          iconColor: Colors.purpleAccent,
+          iconColor: tokens.accent,
           title: tr.controleParentalSupervisao,
           subtitle: tr.paraPaisEResponsaveisGerenciaremDispositivos,
           features: [
-            'Autoridade remota: Regras e limites controlados pelo dispositivo do responsável.',
+            tr.onbParentalDesc,
             tr.dispositivoDoDependenteProtegidoContraAlteracoes,
             tr.pareamentoSeguroViaQrCodeOu,
             tr.gestaoDeAprovacaoDeBinariosE,
           ],
           buttonText: tr.configurarControleParental,
-          buttonColor: Colors.purple.shade700,
+          buttonColor: tokens.accent,
           onPressed: () {
             setState(() {
               _currentStep = 1;
@@ -385,6 +394,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   // STEP 3: Personalização de Bloqueio no Modo Pessoal
   Widget _buildStepPersonalBlockCustomization() {
+    final tokens = context.tokens;
     return Column(
       key: const ValueKey('step_3_personal_customization'),
       mainAxisSize: MainAxisSize.min,
@@ -396,262 +406,255 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               icon: const Icon(Icons.arrow_back),
               onPressed: () => setState(() => _currentStep = 0),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: context.space(2)),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     tr.personalizacaoDeBloqueioTempoDeTela,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                    style: context.text.titleLarge?.copyWith(fontWeight: FontWeight.bold),
                   ),
                   Text(
                     tr.ajusteOTempoDeTelaDiario,
-                    style: TextStyle(color: Colors.white60, fontSize: 13),
+                    style: context.text.bodySmall,
                   ),
                 ],
               ),
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        SizedBox(height: context.space(4)),
 
         // Card Obrigatório: Varredura e Instalação em Todos os Navegadores do Dispositivo
         _buildMandatoryBrowserCard(),
 
-        const SizedBox(height: 20),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        SizedBox(height: context.space(5)),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: context.space(2),
+          runSpacing: context.space(2),
           children: [
             Text(
               tr.distracoesABloquear,
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+              style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold),
             ),
             FilledButton.tonalIcon(
               style: FilledButton.styleFrom(
-                backgroundColor: Colors.teal.shade900.withValues(alpha: 0.5),
-                foregroundColor: Colors.tealAccent,
+                backgroundColor: tokens.primary.withValues(alpha: 0.15),
+                foregroundColor: tokens.text,
               ),
               icon: const Icon(Icons.add, size: 18),
-              label: Text(tr.adicionarAppOuSite),
+              label: Text(
+                tr.adicionarAppOuSite,
+                style: TextStyle(
+                  fontSize: context.text.labelLarge?.fontSize,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
               onPressed: _addNewBlockDraft,
             ),
           ],
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: context.space(3)),
 
         // Lista de Aplicativos para Bloqueio / Tempo de Tela
         if (_personalRules.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: const Color(0xFF1B1E23),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.white12),
-            ),
+          ChronosCard(
+            color: tokens.mutedBg,
+            padding: EdgeInsets.all(context.space(5)),
             child: Column(
               children: [
-                Icon(Icons.shield_outlined, color: Colors.tealAccent, size: 32),
-                SizedBox(height: 8),
+                Icon(Icons.shield_outlined, color: tokens.primary, size: 32),
+                SizedBox(height: context.space(2)),
                 Text(
                   tr.nenhumaSessaoPreConfiguradaCliqueEm,
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white60, fontSize: 13),
+                  style: context.text.bodySmall,
                 ),
               ],
             ),
           ),
         ...List.generate(_personalRules.length, (index) {
           final draft = _personalRules[index];
-          return Card(
-            margin: const EdgeInsets.only(bottom: 12),
-            color: draft.isEnabled ? const Color(0xFF1B1E23) : Colors.black26,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(
-                color: draft.isEnabled ? Colors.tealAccent.withValues(alpha: 0.3) : Colors.white10,
-              ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Icon(draft.icon, color: draft.isEnabled ? Colors.tealAccent : Colors.grey, size: 24),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          draft.displayName,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            color: draft.isEnabled ? Colors.white : Colors.white38,
-                          ),
-                        ),
-                      ),
-                      Switch(
-                        value: draft.isEnabled,
-                        activeThumbColor: Colors.tealAccent,
-                        onChanged: (val) {
-                          setState(() => draft.isEnabled = val);
-                        },
-                      ),
-                    ],
-                  ),
-                  if (draft.isEnabled) ...[
-                    const SizedBox(height: 10),
-                    const Divider(color: Colors.white10),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Text(
-                          tr.tempoDeTelaDiario,
-                          style: TextStyle(color: Colors.white70, fontSize: 12),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Wrap(
-                            spacing: 8,
-                            children: [
-                              ChoiceChip(
-                                label: Text(tr.bloqueioTotal),
-                                selected: draft.isCompletelyBlocked,
-                                onSelected: (sel) {
-                                  setState(() {
-                                    draft.isCompletelyBlocked = true;
-                                    draft.quotaMinutes = 0;
-                                  });
-                                },
-                              ),
-                              ChoiceChip(
-                                label: Text(tr.t15Min),
-                                selected: !draft.isCompletelyBlocked && draft.quotaMinutes == 15,
-                                onSelected: (sel) {
-                                  setState(() {
-                                    draft.isCompletelyBlocked = false;
-                                    draft.quotaMinutes = 15;
-                                  });
-                                },
-                              ),
-                              ChoiceChip(
-                                label: Text(tr.t30Min),
-                                selected: !draft.isCompletelyBlocked && draft.quotaMinutes == 30,
-                                onSelected: (sel) {
-                                  setState(() {
-                                    draft.isCompletelyBlocked = false;
-                                    draft.quotaMinutes = 30;
-                                  });
-                                },
-                              ),
-                              ChoiceChip(
-                                label: Text(tr.t1Hora),
-                                selected: !draft.isCompletelyBlocked && draft.quotaMinutes == 60,
-                                onSelected: (sel) {
-                                  setState(() {
-                                    draft.isCompletelyBlocked = false;
-                                    draft.quotaMinutes = 60;
-                                  });
-                                },
-                              ),
-                              ChoiceChip(
-                                label: Text(tr.t2Horas),
-                                selected: !draft.isCompletelyBlocked && draft.quotaMinutes == 120,
-                                onSelected: (sel) {
-                                  setState(() {
-                                    draft.isCompletelyBlocked = false;
-                                    draft.quotaMinutes = 120;
-                                  });
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        }),
-
-        const SizedBox(height: 8),
-
-        // Card de Diretrizes de Enforcement & Catraca
-        Card(
-          color: Colors.teal.shade900.withValues(alpha: 0.15),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: Colors.teal.shade700.withValues(alpha: 0.5)),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
+          return ChronosCard(
+            margin: EdgeInsets.only(bottom: context.space(3)),
+            color: draft.isEnabled ? tokens.cardBg : tokens.mutedBg,
+            padding: EdgeInsets.all(context.space(4)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    Icon(Icons.shield_outlined, color: Colors.tealAccent, size: 20),
-                    SizedBox(width: 8),
-                    Text(
-                      tr.diretrizesDeEnforcementDoChronos,
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    Icon(
+                      draft.icon,
+                      color: draft.isEnabled ? tokens.primary : tokens.mutedText,
+                      size: 24,
+                    ),
+                    SizedBox(width: context.space(3)),
+                    Expanded(
+                      child: Text(
+                        draft.displayName,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.text.titleSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: draft.isEnabled ? tokens.text : tokens.mutedText,
+                        ),
+                      ),
+                    ),
+                    Switch(
+                      value: draft.isEnabled,
+                      onChanged: (val) {
+                        setState(() => draft.isEnabled = val);
+                      },
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(tr.ativarTravaDaCatraca24hIniciais, style: TextStyle(fontSize: 14)),
-                  subtitle: Text(
-                    tr.impedeAumentosDeTempoDeTela,
-                    style: TextStyle(fontSize: 12, color: Colors.white60),
+                if (draft.isEnabled) ...[
+                  SizedBox(height: context.space(2)),
+                  const Divider(),
+                  SizedBox(height: context.space(2)),
+                  Text(
+                    tr.tempoDeTelaDiario,
+                    style: context.text.bodySmall,
                   ),
-                  value: _enableRatchet24h,
-                  activeThumbColor: Colors.tealAccent,
-                  onChanged: (val) => setState(() => _enableRatchet24h = val),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(tr.sequestroVisualDeFocoAlwaysOn, style: TextStyle(fontSize: 14)),
-                  subtitle: Text(
-                    tr.maximizaETravaAJanelaDo,
-                    style: TextStyle(fontSize: 12, color: Colors.white60),
+                  SizedBox(height: context.space(2)),
+                  Wrap(
+                    spacing: context.space(2),
+                    runSpacing: context.space(2),
+                    children: [
+                      ChoiceChip(
+                        label: Text(tr.bloqueioTotal),
+                        selected: draft.isCompletelyBlocked,
+                        onSelected: (sel) {
+                          setState(() {
+                            draft.isCompletelyBlocked = true;
+                            draft.quotaMinutes = 0;
+                          });
+                        },
+                      ),
+                      ChoiceChip(
+                        label: Text(tr.t15Min),
+                        selected: !draft.isCompletelyBlocked && draft.quotaMinutes == 15,
+                        onSelected: (sel) {
+                          setState(() {
+                            draft.isCompletelyBlocked = false;
+                            draft.quotaMinutes = 15;
+                          });
+                        },
+                      ),
+                      ChoiceChip(
+                        label: Text(tr.t30Min),
+                        selected: !draft.isCompletelyBlocked && draft.quotaMinutes == 30,
+                        onSelected: (sel) {
+                          setState(() {
+                            draft.isCompletelyBlocked = false;
+                            draft.quotaMinutes = 30;
+                          });
+                        },
+                      ),
+                      ChoiceChip(
+                        label: Text(tr.t1Hora),
+                        selected: !draft.isCompletelyBlocked && draft.quotaMinutes == 60,
+                        onSelected: (sel) {
+                          setState(() {
+                            draft.isCompletelyBlocked = false;
+                            draft.quotaMinutes = 60;
+                          });
+                        },
+                      ),
+                      ChoiceChip(
+                        label: Text(tr.t2Horas),
+                        selected: !draft.isCompletelyBlocked && draft.quotaMinutes == 120,
+                        onSelected: (sel) {
+                          setState(() {
+                            draft.isCompletelyBlocked = false;
+                            draft.quotaMinutes = 120;
+                          });
+                        },
+                      ),
+                    ],
                   ),
-                  value: _enableOverlay,
-                  activeThumbColor: Colors.tealAccent,
-                  onChanged: (val) => setState(() => _enableOverlay = val),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(tr.pausaAtivaDeMidiaPlayerctlMpris2, style: TextStyle(fontSize: 14)),
-                  subtitle: Text(
-                    tr.interrompeAutomaticamenteVideosEMusicasEm,
-                    style: TextStyle(fontSize: 12, color: Colors.white60),
-                  ),
-                  value: _enableMediaPause,
-                  activeThumbColor: Colors.tealAccent,
-                  onChanged: (val) => setState(() => _enableMediaPause = val),
-                ),
+                ],
               ],
             ),
+          );
+        }),
+
+        SizedBox(height: context.space(2)),
+
+        // Card de Diretrizes de Enforcement & Catraca
+        ChronosCard(
+          color: tokens.primary.withValues(alpha: 0.15),
+          padding: EdgeInsets.all(context.space(4)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.shield_outlined, color: tokens.primary, size: 20),
+                  SizedBox(width: context.space(2)),
+                  Expanded(
+                    child: Text(
+                      tr.diretrizesDeEnforcementDoChronos,
+                      style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: context.space(3)),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr.ativarTravaDaCatraca24hIniciais, style: context.text.bodyLarge),
+                subtitle: Text(
+                  tr.impedeAumentosDeTempoDeTela,
+                  style: context.text.bodySmall,
+                ),
+                value: _enableRatchet24h,
+                onChanged: (val) => setState(() => _enableRatchet24h = val),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr.sequestroVisualDeFocoAlwaysOn, style: context.text.bodyLarge),
+                subtitle: Text(
+                  tr.maximizaETravaAJanelaDo,
+                  style: context.text.bodySmall,
+                ),
+                value: _enableOverlay,
+                onChanged: (val) => setState(() => _enableOverlay = val),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr.pausaAtivaDeMidiaPlayerctlMpris2, style: context.text.bodyLarge),
+                subtitle: Text(
+                  tr.interrompeAutomaticamenteVideosEMusicasEm,
+                  style: context.text.bodySmall,
+                ),
+                value: _enableMediaPause,
+                onChanged: (val) => setState(() => _enableMediaPause = val),
+              ),
+            ],
           ),
         ),
 
-        const SizedBox(height: 24),
+        SizedBox(height: context.space(6)),
 
         FilledButton(
           style: FilledButton.styleFrom(
-            backgroundColor: Colors.teal.shade700,
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            padding: EdgeInsets.symmetric(
+              horizontal: context.space(4),
+              vertical: context.space(4),
+            ),
           ),
           onPressed: _finishSelfControlWithCustomization,
           child: Text(
             tr.salvarBloqueiosEIniciarChronos,
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: context.text.titleMedium?.fontSize,
+              fontWeight: FontWeight.bold,
+            ),
           ),
         ),
       ],
@@ -660,6 +663,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   // STEP 2: Papel no Modo Parental (Pai vs Filho)
   Widget _buildStep2ParentalRoleSelection() {
+    final tokens = context.tokens;
     return Column(
       key: const ValueKey('step_1_parental_role'),
       mainAxisSize: MainAxisSize.min,
@@ -671,33 +675,35 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               icon: const Icon(Icons.arrow_back),
               onPressed: () => setState(() => _currentStep = 0),
             ),
-            const SizedBox(width: 8),
-            Text(
-              tr.controleParental,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+            SizedBox(width: context.space(2)),
+            Expanded(
+              child: Text(
+                tr.controleParental,
+                style: context.text.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+              ),
             ),
           ],
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: context.space(3)),
         Text(
           tr.qualEOPapelDesteComputador,
-          style: TextStyle(color: Colors.white70, fontSize: 16),
+          style: context.text.bodyLarge?.copyWith(color: tokens.mutedText),
         ),
-        const SizedBox(height: 24),
+        SizedBox(height: context.space(6)),
 
         // Dispositivo Pai
         _SelectionCard(
           icon: Icons.admin_panel_settings_outlined,
-          iconColor: Colors.amberAccent,
+          iconColor: tokens.warning,
           title: tr.dispositivoDoResponsavelPaiMae,
           subtitle: tr.esteComputadorTeraAutoridadeParaControlar,
           features: [
-            'Acesso completo para alterar tempo de tela e aprovar tempo adicional.',
+            tr.onbPaiDesc,
             tr.recebeSolicitacoesDeEmergenciaEAprovacoes,
             tr.conectaAoComputadorDoFilhoUsando,
           ],
           buttonText: tr.configurarComoDispositivoPai,
-          buttonColor: Colors.amber.shade800,
+          buttonColor: tokens.warning,
           onPressed: () {
             setState(() {
               _deviceRole = 'PARENT';
@@ -706,21 +712,21 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           },
         ),
 
-        const SizedBox(height: 18),
+        SizedBox(height: context.space(5)),
 
         // Dispositivo Filho
         _SelectionCard(
           icon: Icons.child_care_outlined,
-          iconColor: Colors.blueAccent,
+          iconColor: tokens.info,
           title: tr.dispositivoDoDependenteFilho,
           subtitle: tr.esteComputadorSeraMonitoradoEProtegido,
           features: [
-            'O daemon monitora janelas e mídia em segundo plano.',
+            tr.onbDaemonDesc,
             tr.asAlteracoesDeTempoDeTela,
             tr.exibeQrCodeECodigoPin,
           ],
           buttonText: tr.configurarComoDispositivoFilho,
-          buttonColor: Colors.blue.shade700,
+          buttonColor: tokens.info,
           onPressed: () {
             setState(() {
               _deviceRole = 'CHILD';
@@ -734,9 +740,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   // STEP 3: Pareamento (QR Code ou Senha)
   Widget _buildStep3Pairing() {
+    final tokens = context.tokens;
     final isChild = _deviceRole == 'CHILD';
     final pairCode = _initialState?.pairingCode ?? 'CHR-8492';
     final qrData = _initialState?.pairingPayloadQr ?? 'chronos://pair?code=$pairCode';
+    final pairingStatusColor = _isPairedSuccess ? tokens.success : tokens.danger;
 
     return Column(
       key: const ValueKey('step_2_pairing'),
@@ -749,99 +757,105 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               icon: const Icon(Icons.arrow_back),
               onPressed: () => setState(() => _currentStep = 1),
             ),
-            const SizedBox(width: 8),
-            Text(
-              isChild ? tr.pareamentoDispositivoFilho : tr.pareamentoDispositivoDoResponsavel,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+            SizedBox(width: context.space(2)),
+            Expanded(
+              child: Text(
+                isChild ? tr.pareamentoDispositivoFilho : tr.pareamentoDispositivoDoResponsavel,
+                style: context.text.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+              ),
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: context.space(2)),
         Text(
           isChild
               ? tr.conecteEsteComputadorAoAplicativoDo
               : tr.escaneieOQrCodeOuInsira,
-          style: const TextStyle(color: Colors.white70, fontSize: 14),
+          style: context.text.bodyLarge?.copyWith(color: tokens.mutedText),
         ),
-        const SizedBox(height: 24),
+        SizedBox(height: context.space(6)),
 
-        Card(
-          color: const Color(0xFF1B1E23),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: DefaultTabController(
-              length: 2,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TabBar(
-                    indicatorColor: Colors.purpleAccent,
-                    tabs: [
-                      Tab(icon: Icon(Icons.qr_code_2), text: tr.viaQrCode),
-                      Tab(icon: Icon(Icons.password), text: tr.viaSenhaPin),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  SizedBox(
-                    height: 280,
-                    child: TabBarView(
-                      children: [
-                        // ABA 1: QR CODE
-                        isChild
-                            ? _buildChildQrTab(qrData, pairCode)
-                            : _buildParentQrTab(),
-
-                        // ABA 2: SENHA / PIN
-                        isChild
-                            ? _buildChildPasswordTab(pairCode)
-                            : _buildParentPasswordTab(),
+        ChronosCard(
+          padding: EdgeInsets.all(context.space(6)),
+          child: DefaultTabController(
+            length: 2,
+            child: Builder(
+              builder: (tabContext) {
+                final tabController = DefaultTabController.of(tabContext);
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TabBar(
+                      tabs: [
+                        Tab(icon: const Icon(Icons.qr_code_2), text: tr.viaQrCode),
+                        Tab(icon: const Icon(Icons.password), text: tr.viaSenhaPin),
                       ],
                     ),
-                  ),
-                ],
-              ),
+                    SizedBox(height: context.space(5)),
+                    AnimatedBuilder(
+                      animation: tabController,
+                      builder: (context, _) {
+                        if (tabController.index == 0) {
+                          return isChild
+                              ? _buildChildQrTab(qrData, pairCode)
+                              : _buildParentQrTab();
+                        }
+                        return isChild
+                            ? _buildChildPasswordTab(pairCode)
+                            : _buildParentPasswordTab();
+                      },
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),
 
-        const SizedBox(height: 24),
+        SizedBox(height: context.space(6)),
 
         if (_pairingMessage.isNotEmpty)
           Container(
-            padding: const EdgeInsets.all(12),
-            margin: const EdgeInsets.only(bottom: 16),
+            padding: EdgeInsets.all(context.space(3)),
+            margin: EdgeInsets.only(bottom: context.space(4)),
             decoration: BoxDecoration(
-              color: _isPairedSuccess ? Colors.teal.shade900.withValues(alpha: 0.4) : Colors.red.shade900.withValues(alpha: 0.4),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: _isPairedSuccess ? Colors.tealAccent : Colors.redAccent),
+              color: pairingStatusColor.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              border: Border.all(color: pairingStatusColor, width: tokens.borderWidth),
             ),
             child: Row(
               children: [
                 Icon(
                   _isPairedSuccess ? Icons.check_circle : Icons.error_outline,
-                  color: _isPairedSuccess ? Colors.tealAccent : Colors.redAccent,
+                  color: pairingStatusColor,
                 ),
-                const SizedBox(width: 10),
-                Expanded(child: Text(_pairingMessage)),
+                SizedBox(width: context.space(3)),
+                Expanded(child: Text(_pairingMessage, style: context.text.bodyMedium)),
               ],
             ),
           ),
 
         _buildMandatoryBrowserCard(),
 
-        const SizedBox(height: 20),
+        SizedBox(height: context.space(5)),
 
         FilledButton(
           style: FilledButton.styleFrom(
-            backgroundColor: Colors.purple.shade700,
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            backgroundColor: tokens.accent,
+            foregroundColor: context.onColor(tokens.accent),
+            padding: EdgeInsets.symmetric(
+              horizontal: context.space(4),
+              vertical: context.space(4),
+            ),
           ),
           onPressed: _finishParentalSetup,
           child: Text(
             isChild ? tr.concluirEIniciarProtecao : tr.concluirEAbrirPainelDoResponsavel,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: context.text.titleMedium?.fontSize,
+              fontWeight: FontWeight.bold,
+            ),
           ),
         ),
       ],
@@ -849,169 +863,176 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Widget _buildMandatoryBrowserCard() {
+    final tokens = context.tokens;
     final browsers = _browserInstallResult?.browsers ?? const <DetectedBrowser>[];
 
     void showSnack(String msg, bool ok) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: ok ? Colors.teal.shade700 : Colors.orange.shade800,
-        ),
+        context.feedbackSnackBar(msg, ok: ok),
       );
     }
 
-    return Card(
-      color: const Color(0xFF141F2A),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: Colors.blueAccent.withValues(alpha: 0.5), width: 1.5),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                CircleAvatar(
-                  backgroundColor: Colors.blueAccent,
-                  radius: 20,
-                  child: Icon(Icons.extension, color: Colors.white, size: 22),
-                ),
-                SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        tr.protecaoObrigatoriaEmTodosOsNavegadores,
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                      ),
-                      SizedBox(height: 2),
-                      Text(
-                        tr.configuraTodosOsNavegadoresDoDispositivo,
-                        style: TextStyle(fontSize: 12, color: Colors.white70),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            BrowserSetupFlowStepper(
-              hasPackages: _browserInstallResult?.success == true,
-              guardStatus: _guardStatus,
-              browsers: browsers,
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: Colors.blueAccent.shade700),
-              icon: _scanningBrowsers
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Icon(Icons.security_update_good, size: 17),
-              label: Text(
-                _scanningBrowsers
-                    ? tr.instalandoConfigurando
-                    : tr.instalarAtualizarEmTodosOsNavegadores,
-                style: const TextStyle(fontSize: 12.5),
+    return ChronosCard(
+      color: tokens.info.withValues(alpha: 0.15),
+      padding: EdgeInsets.all(context.space(4)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              CircleAvatar(
+                backgroundColor: tokens.info,
+                radius: 20,
+                child: Icon(Icons.extension, color: context.onColor(tokens.info), size: 22),
               ),
-              onPressed: _scanningBrowsers
-                  ? null
-                  : () async {
-                      setState(() => _scanningBrowsers = true);
-                      try {
-                        await runUnifiedBrowserSetupFlow(
-                          context,
-                          isAntiCheatActive: false,
-                          onRefresh: _checkBrowsers,
-                          onFeedback: showSnack,
-                          onPolkitFallback: () async {
-                            final launched = await ChronosGuardService.launchInstallerInTerminal();
-                            showSnack(
-                              launched
-                                  ? tr.terminalAbertoDigiteSuaSenhaSudo
-                                  : tr.executeManualmenteP0(ChronosGuardService.getInstallCliCommand()),
-                              launched,
-                            );
-                          },
-                        );
-                      } finally {
-                        if (mounted) setState(() => _scanningBrowsers = false);
-                      }
-                    },
-            ),
-            if (_browserInstallResult != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _browserInstallResult!.message,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: _browserInstallResult!.success ? Colors.tealAccent : Colors.orangeAccent,
+              SizedBox(width: context.space(3)),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tr.protecaoObrigatoriaEmTodosOsNavegadores,
+                      style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                    SizedBox(height: context.space(1) / 2),
+                    Text(
+                      tr.configuraTodosOsNavegadoresDoDispositivo,
+                      style: context.text.bodySmall,
+                    ),
+                  ],
                 ),
               ),
             ],
-            if (browsers.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              BrowserStatusChipsWrap(
-                browsers: browsers,
-                onFeedback: showSnack,
-                onRequestRelaunch: (browser) async {
-                  await showConfirmRelaunchBrowsersDialog(
-                    context,
-                    [browser],
-                    onCompleted: _checkBrowsers,
-                    onFeedback: showSnack,
-                  );
-                },
+          ),
+          SizedBox(height: context.space(3)),
+          BrowserSetupFlowStepper(
+            hasPackages: _browserInstallResult?.success == true,
+            guardStatus: _guardStatus,
+            browsers: browsers,
+          ),
+          SizedBox(height: context.space(3)),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.info,
+              foregroundColor: context.onColor(tokens.info),
+            ),
+            icon: _scanningBrowsers
+                ? SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: context.onColor(tokens.info),
+                    ),
+                  )
+                : const Icon(Icons.security_update_good, size: 17),
+            label: Text(
+              _scanningBrowsers
+                  ? tr.instalandoConfigurando
+                  : tr.instalarAtualizarEmTodosOsNavegadores,
+              style: TextStyle(
+                fontSize: context.text.bodySmall?.fontSize,
+                fontWeight: FontWeight.w600,
               ),
-            ],
-            const SizedBox(height: 6),
-            ManualBrowserFallbackTile(
+            ),
+            onPressed: _scanningBrowsers
+                ? null
+                : () async {
+                    setState(() => _scanningBrowsers = true);
+                    try {
+                      await runUnifiedBrowserSetupFlow(
+                        context,
+                        isAntiCheatActive: false,
+                        onRefresh: _checkBrowsers,
+                        onFeedback: showSnack,
+                        onPolkitFallback: () async {
+                          final launched = await ChronosGuardService.launchInstallerInTerminal();
+                          showSnack(
+                            launched
+                                ? tr.terminalAbertoDigiteSuaSenhaSudo
+                                : tr.executeManualmenteP0(ChronosGuardService.getInstallCliCommand()),
+                            launched,
+                          );
+                        },
+                      );
+                    } finally {
+                      if (mounted) setState(() => _scanningBrowsers = false);
+                    }
+                  },
+          ),
+          if (_browserInstallResult != null) ...[
+            SizedBox(height: context.space(3)),
+            Text(
+              _browserInstallResult!.message,
+              style: context.text.bodySmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: _browserInstallResult!.success ? tokens.success : tokens.warning,
+              ),
+            ),
+          ],
+          if (browsers.isNotEmpty) ...[
+            SizedBox(height: context.space(3)),
+            BrowserStatusChipsWrap(
               browsers: browsers,
               onFeedback: showSnack,
-              onShowGuardTerminal: () async {
-                final launched = await ChronosGuardService.launchInstallerInTerminal();
-                showSnack(
-                  launched
-                      ? tr.terminalAbertoDigiteSuaSenhaSudo2
-                      : tr.executeNoTerminalP0(ChronosGuardService.getInstallCliCommand()),
-                  launched,
+              onRequestRelaunch: (browser) async {
+                await showConfirmRelaunchBrowsersDialog(
+                  context,
+                  [browser],
+                  onCompleted: _checkBrowsers,
+                  onFeedback: showSnack,
                 );
               },
             ),
           ],
-        ),
+          SizedBox(height: context.space(2)),
+          ManualBrowserFallbackTile(
+            browsers: browsers,
+            onFeedback: showSnack,
+            onShowGuardTerminal: () async {
+              final launched = await ChronosGuardService.launchInstallerInTerminal();
+              showSnack(
+                launched
+                    ? tr.terminalAbertoDigiteSuaSenhaSudo2
+                    : tr.executeNoTerminalP0(ChronosGuardService.getInstallCliCommand()),
+                launched,
+              );
+            },
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildChildQrTab(String qrData, String pairCode) {
+    final tokens = context.tokens;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final qrBg = isDark ? tokens.text : tokens.cardBg;
+    final qrFg = isDark ? tokens.background : tokens.text;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Container(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.all(context.space(3)),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
+            color: qrBg,
+            borderRadius: BorderRadius.circular(tokens.radiusMd),
+            border: Border.all(color: tokens.border, width: tokens.borderWidth),
           ),
           child: QrImageView(
             data: qrData,
             version: QrVersions.auto,
             size: 160,
-            backgroundColor: Colors.white,
+            backgroundColor: qrBg,
+            eyeStyle: QrEyeStyle(eyeShape: QrEyeShape.square, color: qrFg),
+            dataModuleStyle: QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: qrFg),
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: context.space(3)),
         Text(
           tr.aponteODispositivoDoResponsavelPara,
-          style: TextStyle(color: Colors.white70, fontSize: 13),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
           textAlign: TextAlign.center,
         ),
       ],
@@ -1019,17 +1040,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Widget _buildParentQrTab() {
+    final tokens = context.tokens;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        const Icon(Icons.qr_code_scanner, size: 64, color: Colors.purpleAccent),
-        const SizedBox(height: 12),
+        Icon(Icons.qr_code_scanner, size: 64, color: tokens.accent),
+        SizedBox(height: context.space(3)),
         Text(
           tr.seEstiverUsandoAVersaoMobile,
-          style: TextStyle(color: Colors.white70, fontSize: 13),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
           textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 16),
+        SizedBox(height: context.space(4)),
         TextField(
           controller: _codeInputController,
           decoration: InputDecoration(
@@ -1046,40 +1068,46 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Widget _buildChildPasswordTab(String pairCode) {
+    final tokens = context.tokens;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Text(
           tr.codigoPinDePareamentoDesteDispositivo,
-          style: TextStyle(color: Colors.white70, fontSize: 13),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+          textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 10),
+        SizedBox(height: context.space(3)),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+          padding: EdgeInsets.symmetric(
+            horizontal: context.space(6),
+            vertical: context.space(3),
+          ),
           decoration: BoxDecoration(
-            color: Colors.black45,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Colors.purpleAccent.withValues(alpha: 0.5)),
+            color: tokens.mutedBg,
+            borderRadius: BorderRadius.circular(tokens.radiusSm),
+            border: Border.all(
+              color: tokens.accent.withValues(alpha: 0.5),
+              width: tokens.borderWidth,
+            ),
           ),
           child: Text(
             pairCode,
-            style: const TextStyle(
-              fontSize: 28,
+            style: context.text.headlineLarge?.copyWith(
               fontWeight: FontWeight.bold,
               letterSpacing: 4,
-              color: Colors.purpleAccent,
-              fontFamily: 'monospace',
+              color: tokens.accent,
+              fontFamily: tokens.fontMono,
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        SizedBox(height: context.space(4)),
         TextField(
           controller: _passwordController,
           obscureText: true,
           decoration: InputDecoration(
             labelText: tr.definirSenhaMestraDeDesbloqueioLocal,
             hintText: tr.digiteUmaSenhaParaAlterarTempo,
-            border: OutlineInputBorder(),
           ),
         ),
       ],
@@ -1087,27 +1115,37 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Widget _buildParentPasswordTab() {
+    final tokens = context.tokens;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Text(
           tr.digiteOCodigoPinOuSenha,
-          style: TextStyle(color: Colors.white70, fontSize: 13),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+          textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 16),
+        SizedBox(height: context.space(4)),
         TextField(
           controller: _codeInputController,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 22, letterSpacing: 3, fontFamily: 'monospace'),
+          style: context.text.headlineSmall?.copyWith(
+            letterSpacing: 3,
+            fontFamily: tokens.fontMono,
+          ),
           decoration: InputDecoration(
             hintText: tr.chrXxxxOuSenha,
-            border: OutlineInputBorder(),
           ),
         ),
-        const SizedBox(height: 16),
-        ElevatedButton.icon(
+        SizedBox(height: context.space(4)),
+        FilledButton.icon(
           icon: const Icon(Icons.link),
-          label: Text(tr.validarEParear),
+          label: Text(
+            tr.validarEParear,
+            style: TextStyle(
+              fontSize: context.text.labelLarge?.fontSize,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
           onPressed: () => _tryPairCode(_codeInputController.text),
         ),
       ],
@@ -1138,74 +1176,79 @@ class _SelectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      color: const Color(0xFF1B1E23),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: iconColor.withValues(alpha: 0.25), width: 1),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: iconColor, size: 30),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                      ),
-                      Text(
-                        subtitle,
-                        style: const TextStyle(color: Colors.white60, fontSize: 13),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            const Divider(color: Colors.white10),
-            const SizedBox(height: 10),
-            ...features.map(
-              (f) => Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
+    final tokens = context.tokens;
+    final fg = buttonColor == tokens.primary ? tokens.onPrimary : context.onColor(buttonColor);
+    return ChronosCard(
+      padding: EdgeInsets.all(context.space(5)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: iconColor, size: 30),
+              SizedBox(width: context.space(3)),
+              Expanded(
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.check, size: 16, color: iconColor),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        f,
-                        style: const TextStyle(fontSize: 13, color: Colors.white70),
-                      ),
+                    Text(
+                      title,
+                      style: context.text.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      subtitle,
+                      style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
                     ),
                   ],
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: buttonColor,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                ),
-                onPressed: onPressed,
-                child: Text(buttonText, style: const TextStyle(fontWeight: FontWeight.bold)),
+            ],
+          ),
+          SizedBox(height: context.space(4)),
+          const Divider(),
+          SizedBox(height: context.space(3)),
+          ...features.map(
+            (f) => Padding(
+              padding: EdgeInsets.only(bottom: context.space(2)),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.check, size: 16, color: iconColor),
+                  SizedBox(width: context.space(2)),
+                  Expanded(
+                    child: Text(
+                      f,
+                      style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+          SizedBox(height: context.space(4)),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: buttonColor,
+                foregroundColor: fg,
+                padding: EdgeInsets.symmetric(
+                  horizontal: context.space(4),
+                  vertical: context.space(3),
+                ),
+              ),
+              onPressed: onPressed,
+              child: Text(
+                buttonText,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: context.text.labelLarge?.fontSize,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

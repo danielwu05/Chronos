@@ -31,6 +31,10 @@ flate2 = "1.1"
 # Ed25519 verification + SHA-256 for signed self-updates (already pulled in by rustls).
 ring = "0.17"
 httparse = "1.8"
+# Desktop pill (Wayland layer-shell overlay drawn by the daemon).
+smithay-client-toolkit = { version = "0.19", default-features = false, features = ["xkbcommon"] }
+fontdue = "0.9"
+libc = "0.2"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

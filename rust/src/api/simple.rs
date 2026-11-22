@@ -6,7 +6,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-fn trigger_daemon_nudge() {
+pub(crate) fn trigger_daemon_nudge() {
     crate::local_api::notify_state_changed();
     thread::spawn(|| {
         let addr: SocketAddr = crate::profile::api_host().parse().unwrap();
@@ -49,6 +49,13 @@ pub fn setup_database(app_data_dir: String) -> bool {
     let db_path = format!("{}/{}", app_data_dir, db_name);
     let ok = db::init_db(&db_path).is_ok();
     if ok {
+        // The desktop pill runs in the installed daemon, away from the app bundle: record where
+        // the bundle is so the pill can load the style fonts from its flutter_assets.
+        if let Some(bundle) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+            if bundle.join("data/flutter_assets/assets/fonts").is_dir() {
+                let _ = db::set_config("app_bundle_dir", &bundle.to_string_lossy());
+            }
+        }
         crate::proxy::ensure_proxy_running();
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(900));
@@ -159,61 +166,175 @@ pub struct LiveEngineTick {
     pub active_sessions_json: String,
 }
 
-static TRACKING_STREAM_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+struct TrackingState {
+    generation: u64,
+}
+
+struct TrackingCoordinator {
+    state: std::sync::Mutex<TrackingState>,
+    wake: std::sync::Condvar,
+    tick_lock: std::sync::Mutex<()>,
+}
+
+impl TrackingCoordinator {
+    const fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(TrackingState { generation: 0 }),
+            wake: std::sync::Condvar::new(),
+            tick_lock: std::sync::Mutex::new(()),
+        }
+    }
+
+    fn next_generation(&self) -> u64 {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.generation = guard.generation.wrapping_add(1).max(1);
+        let gen = guard.generation;
+        self.wake.notify_all();
+        gen
+    }
+
+    fn is_current(&self, gen: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+            == gen
+    }
+
+    /// Sleeps until `target_unix_ms` (capped per wait so backward clock jumps cannot hang),
+    /// waking immediately if a newer stream generation supersedes `gen`.
+    fn wait_until_ms<N>(&self, gen: u64, target_unix_ms: u128, now_ms_fn: &N) -> bool
+    where
+        N: Fn() -> u128,
+    {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if guard.generation != gen {
+                return false;
+            }
+            let now_ms = now_ms_fn();
+            if now_ms >= target_unix_ms {
+                return true;
+            }
+            let wait_ms = (target_unix_ms - now_ms).min(1100) as u64;
+            let (next_guard, _) = self
+                .wake
+                .wait_timeout(guard, Duration::from_millis(wait_ms))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+        }
+    }
+}
+
+static TRACKING_COORDINATOR: TrackingCoordinator = TrackingCoordinator::new();
+
+fn system_now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// Targets `start_sec + 1` (+20 ms) instead of `(end_sec + 1)` so a tick that finishes
+/// just after `.000` does not skip an entire wall-clock second. If stalled by > 1 s,
+/// advances cleanly to `end_sec + 1` without a catch-up burst.
+fn compute_next_tick_target_ms(tick_start_ms: u128, tick_end_ms: u128) -> u128 {
+    let start_sec = tick_start_ms / 1000;
+    let end_sec = tick_end_ms / 1000;
+    let target_sec = if end_sec > start_sec + 1 {
+        end_sec + 1
+    } else {
+        start_sec + 1
+    };
+    target_sec * 1000 + 20
+}
+
+fn to_live_engine_tick(tick: engine::TickState) -> LiveEngineTick {
+    LiveEngineTick {
+        entity_id: tick.entity_id,
+        display_name: crate::i18n::tr_msg(&tick.display_name),
+        remaining_seconds: tick.remaining_seconds,
+        daily_quota_seconds: tick.daily_quota_seconds,
+        consumed_seconds: tick.consumed_seconds,
+        is_active_now: tick.is_active_now,
+        is_background_playback: tick.is_background_playback,
+        is_blocked: tick.is_blocked,
+        detected_activity_label: crate::i18n::tr_msg(&tick.detected_activity_label),
+        ratchet_locked_until_utc: tick.ratchet_locked_until_utc,
+        emergency_tokens_remaining: tick.emergency_tokens_remaining,
+        leisure_locked_until_utc: tick.leisure_locked_until_utc,
+        target_type: tick.target_type,
+        is_weekend: tick.is_weekend,
+        weekend_quota_seconds: tick.weekend_quota_seconds,
+        active_sessions_json: tick.active_sessions_json,
+    }
+}
+
+fn run_tracking_loop<N, F, E>(
+    coord: &TrackingCoordinator,
+    current_id: u64,
+    now_ms_fn: N,
+    mut tick_fn: F,
+    mut emit_fn: E,
+) where
+    N: Fn() -> u128,
+    F: FnMut() -> Option<engine::TickState>,
+    E: FnMut(LiveEngineTick) -> bool,
+{
+    while coord.is_current(current_id) {
+        let tick_start_ms = now_ms_fn();
+        let maybe_tick = {
+            let _tick_guard = coord.tick_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !coord.is_current(current_id) {
+                break;
+            }
+            tick_fn()
+        };
+
+        if !coord.is_current(current_id) {
+            break;
+        }
+
+        if let Some(tick) = maybe_tick {
+            if !emit_fn(to_live_engine_tick(tick)) {
+                break;
+            }
+        }
+
+        let target_ms = compute_next_tick_target_ms(tick_start_ms, now_ms_fn());
+        if !coord.wait_until_ms(current_id, target_ms, &now_ms_fn) {
+            break;
+        }
+    }
+}
 
 pub fn start_tracking_stream(sink: StreamSink<LiveEngineTick>, entity_id: String) {
-    let current_id = TRACKING_STREAM_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let current_id = TRACKING_COORDINATOR.next_generation();
     thread::spawn(move || {
-        while TRACKING_STREAM_ID.load(std::sync::atomic::Ordering::SeqCst) == current_id {
-            let ent_id = entity_id.clone();
-            let tick_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if ent_id.is_empty() || ent_id == "auto" {
-                    engine::tick_auto()
-                } else {
-                    engine::tick_entity(&ent_id).or_else(|| engine::tick_auto())
-                }
-            }));
+        run_tracking_loop(
+            &TRACKING_COORDINATOR,
+            current_id,
+            system_now_ms,
+            || {
+                let ent_id = entity_id.clone();
+                let tick_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if ent_id.is_empty() || ent_id == "auto" {
+                        engine::tick_auto()
+                    } else {
+                        engine::tick_entity(&ent_id).or_else(|| engine::tick_auto())
+                    }
+                }));
 
-            let maybe_tick = match tick_res {
-                Ok(opt) => opt,
-                Err(err) => {
-                    eprintln!("Chronos tracking loop transient panic caught: {:?}", err);
-                    None
+                match tick_res {
+                    Ok(opt) => opt,
+                    Err(err) => {
+                        eprintln!("Chronos tracking loop transient panic caught: {:?}", err);
+                        None
+                    }
                 }
-            };
-
-            if let Some(tick) = maybe_tick {
-                let event = LiveEngineTick {
-                    entity_id: tick.entity_id,
-                    display_name: crate::i18n::tr_msg(&tick.display_name),
-                    remaining_seconds: tick.remaining_seconds,
-                    daily_quota_seconds: tick.daily_quota_seconds,
-                    consumed_seconds: tick.consumed_seconds,
-                    is_active_now: tick.is_active_now,
-                    is_background_playback: tick.is_background_playback,
-                    is_blocked: tick.is_blocked,
-                    detected_activity_label: crate::i18n::tr_msg(&tick.detected_activity_label),
-                    ratchet_locked_until_utc: tick.ratchet_locked_until_utc,
-                    emergency_tokens_remaining: tick.emergency_tokens_remaining,
-                    leisure_locked_until_utc: tick.leisure_locked_until_utc,
-                    target_type: tick.target_type,
-                    is_weekend: tick.is_weekend,
-                    weekend_quota_seconds: tick.weekend_quota_seconds,
-                    active_sessions_json: tick.active_sessions_json,
-                };
-
-                if sink.add(event).is_err() {
-                    break;
-                }
-            }
-            // Align to the next wall-clock second so each tick sees exactly +1 s
-            // (a plain 1 s sleep drifts and the countdown occasionally drops by 2).
-            let ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_millis() as u64)
-                .unwrap_or(0);
-            thread::sleep(Duration::from_millis(1000 - ms + 20));
-        }
+            },
+            |event| sink.add(event).is_ok(),
+        );
     });
 }
 
@@ -446,6 +567,8 @@ pub struct RuleItemDto {
     pub pattern: String,
     pub weekend_quota_seconds: Option<i64>,
     pub schedule_json: Option<String>,
+    pub reason: Option<String>,
+    pub icon: Option<String>,
 }
 
 pub struct SiteStatusDto {
@@ -477,6 +600,8 @@ pub fn get_all_rules() -> Vec<RuleItemDto> {
             pattern: r.pattern,
             weekend_quota_seconds: r.weekend_quota_seconds,
             schedule_json: r.schedule_json,
+            reason: r.reason,
+            icon: r.icon,
         })
         .collect()
 }
@@ -546,6 +671,22 @@ pub fn delete_rule(entity_id: String) -> ActionFeedback {
         Err(e) => ActionFeedback {
             success: false,
             message: crate::i18n::tr_msg(&(format!("Erro ao remover regra: {}", e))),
+        },
+    }
+}
+
+pub fn restore_deleted_rule(entity_id: String) -> ActionFeedback {
+    match engine::restore_deleted_rule(&entity_id) {
+        Ok(_) => {
+            trigger_daemon_nudge();
+            ActionFeedback {
+                success: true,
+                message: crate::i18n::tr_msg(&("Exclusão desfeita! Regra restaurada.".to_string())),
+            }
+        }
+        Err(e) => ActionFeedback {
+            success: false,
+            message: crate::i18n::tr_msg(&(format!("Não foi possível desfazer: {}", e))),
         },
     }
 }
@@ -686,6 +827,22 @@ pub fn delete_whitelist_group(group_id: String) -> ActionFeedback {
     }
 }
 
+pub fn restore_deleted_whitelist_group(group_id: String) -> ActionFeedback {
+    match engine::restore_deleted_whitelist_group(&group_id) {
+        Ok(_) => {
+            trigger_daemon_nudge();
+            ActionFeedback {
+                success: true,
+                message: crate::i18n::tr_msg(&("Exclusão desfeita! Grupo de Lista Branca restaurado.".to_string())),
+            }
+        }
+        Err(e) => ActionFeedback {
+            success: false,
+            message: crate::i18n::tr_msg(&(format!("Não foi possível desfazer: {}", e))),
+        },
+    }
+}
+
 pub fn review_quarantine_item(request_id: String, approved: bool) -> ActionFeedback {
     match engine::review_quarantine(&request_id, approved) {
         Ok(_) => ActionFeedback {
@@ -795,6 +952,8 @@ pub fn get_theme_mode() -> String {
 
 pub fn set_theme_mode(mode: String) -> ActionFeedback {
     if db::set_theme_mode(&mode) {
+        let _ = db::bump_state_revision();
+        trigger_daemon_nudge();
         ActionFeedback {
             success: true,
             message: crate::i18n::tr_msg(&(format!("Tema alterado para '{}'.", mode))),
@@ -803,6 +962,26 @@ pub fn set_theme_mode(mode: String) -> ActionFeedback {
         ActionFeedback {
             success: false,
             message: crate::i18n::tr_msg(&("Falha ao salvar preferência de tema no banco.".to_string())),
+        }
+    }
+}
+
+pub fn get_ui_style() -> String {
+    db::get_ui_style()
+}
+
+pub fn set_ui_style(style: String) -> ActionFeedback {
+    if db::set_ui_style(&style) {
+        let _ = db::bump_state_revision();
+        trigger_daemon_nudge();
+        ActionFeedback {
+            success: true,
+            message: crate::i18n::tr_msg(&(format!("Estilo alterado para '{}'.", style))),
+        }
+    } else {
+        ActionFeedback {
+            success: false,
+            message: crate::i18n::tr_msg(&("Falha ao salvar preferência de estilo no banco.".to_string())),
         }
     }
 }
@@ -818,6 +997,7 @@ pub struct FocusFiltersDto {
 
     // YouTube
     pub yt_block_shorts: bool,
+    pub yt_block_playables: bool,
     pub yt_educational_mode: bool,
     pub yt_block_sidebar: bool,
     pub yt_block_comments: bool,
@@ -871,6 +1051,7 @@ pub fn get_focus_filters() -> FocusFiltersDto {
         block_notifications: f.block_notifications,
 
         yt_block_shorts: f.yt_block_shorts,
+        yt_block_playables: f.yt_block_playables,
         yt_educational_mode: f.yt_educational_mode,
         yt_block_sidebar: f.yt_block_sidebar,
         yt_block_comments: f.yt_block_comments,
@@ -916,6 +1097,7 @@ pub fn set_focus_filters(filters: FocusFiltersDto) -> ActionFeedback {
         block_notifications: filters.block_notifications,
 
         yt_block_shorts: filters.yt_block_shorts,
+        yt_block_playables: filters.yt_block_playables,
         yt_educational_mode: filters.yt_educational_mode,
         yt_block_sidebar: filters.yt_block_sidebar,
         yt_block_comments: filters.yt_block_comments,
@@ -1224,4 +1406,241 @@ pub fn get_extension_reports() -> Vec<ExtensionReportDto> {
         .into_iter()
         .map(|(browser, version, age_ms)| ExtensionReportDto { browser, version, age_seconds: age_ms / 1000 })
         .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct TimeLeftDto {
+    pub name: String,
+    pub remaining_seconds: i64,
+    /// Short label for the tray icon ("23", "2h").
+    pub label: String,
+    /// 0 = plenty, 1 = under 10 min, 2 = under 2 min
+    pub urgency: u8,
+}
+
+/// What is being counted now with the least time left (None = nothing counting).
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_time_left_now() -> Option<TimeLeftDto> {
+    let (name, rem) = crate::desktop_pill::counting_now()?;
+    let urgency = crate::desktop_pill::content_for(&[(name.clone(), rem)]).map_or(0, |c| c.urgency);
+    Some(TimeLeftDto { label: crate::desktop_pill::tray_label(rem), name, remaining_seconds: rem, urgency })
+}
+
+/// PNG of the tray icon showing `label` (None when no font is available).
+#[flutter_rust_bridge::frb(sync)]
+pub fn render_tray_icon(label: String, urgency: u8) -> Option<Vec<u8>> {
+    crate::desktop_pill::render_tray_icon(&label, urgency)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_desktop_pill_enabled() -> bool {
+    crate::desktop_pill::enabled()
+}
+
+pub fn set_desktop_pill_enabled(enabled: bool) -> ActionFeedback {
+    match crate::desktop_pill::set_enabled(enabled) {
+        Ok(()) => {
+            trigger_daemon_nudge();
+            ActionFeedback { success: true, message: String::new() }
+        }
+        Err(message) => ActionFeedback { success: false, message },
+    }
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_desktop_pill_autohide() -> bool {
+    crate::desktop_pill::autohide()
+}
+
+/// Hide the desktop pill while nothing is being counted.
+pub fn set_desktop_pill_autohide(enabled: bool) -> ActionFeedback {
+    match crate::desktop_pill::set_autohide(enabled) {
+        Ok(()) => {
+            trigger_daemon_nudge();
+            ActionFeedback { success: true, message: String::new() }
+        }
+        Err(message) => ActionFeedback { success: false, message },
+    }
+}
+
+/// Puts the desktop pill back in the bottom-right corner.
+pub fn reset_desktop_pill_position() -> ActionFeedback {
+    match crate::desktop_pill::reset_position() {
+        Ok(()) => {
+            let _ = db::bump_state_revision();
+            trigger_daemon_nudge();
+            ActionFeedback { success: true, message: String::new() }
+        }
+        Err(message) => ActionFeedback { success: false, message },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+    fn recv_within<T>(rx: &mpsc::Receiver<T>, label: &str) -> T {
+        rx.recv_timeout(TEST_TIMEOUT)
+            .unwrap_or_else(|e| panic!("timed out waiting for {label} after {TEST_TIMEOUT:?}: {e}"))
+    }
+
+    #[test]
+    fn next_tick_target_never_skips_second_on_boundary_crossing() {
+        // Normal fast tick at 100.020 -> 100.035 targets 101.020
+        assert_eq!(compute_next_tick_target_ms(100_020, 100_035), 101_020);
+        // Tick started at 100.985, crossed .000 and ended at 101.005 -> still targets 101.020 (no skip!)
+        assert_eq!(compute_next_tick_target_ms(100_985, 101_005), 101_020);
+        // Tick took 990 ms (100.020 -> 101.010) -> still targets 101.020 (no skip!)
+        assert_eq!(compute_next_tick_target_ms(100_020, 101_010), 101_020);
+        // Long stall > 1 s (100.020 -> 105.300) -> resumes cleanly at 106.020 (no burst)
+        assert_eq!(compute_next_tick_target_ms(100_020, 105_300), 106_020);
+    }
+
+    #[test]
+    fn superseded_tracking_loop_wakes_and_exits_immediately_without_concurrent_ticks() {
+        let coord = Arc::new(TrackingCoordinator::new());
+        let active_ticks = Arc::new(AtomicUsize::new(0));
+        let max_concurrent = Arc::new(AtomicUsize::new(0));
+        let old_tick_count = Arc::new(AtomicUsize::new(0));
+        let new_tick_count = Arc::new(AtomicUsize::new(0));
+
+        let (h1_entered_tx, h1_entered_rx) = mpsc::channel();
+        let (h1_done_tx, h1_done_rx) = mpsc::channel();
+        let (h2_done_tx, h2_done_rx) = mpsc::channel();
+
+        let g1 = coord.next_generation();
+        let h1 = {
+            let coord = Arc::clone(&coord);
+            let active = Arc::clone(&active_ticks);
+            let max_c = Arc::clone(&max_concurrent);
+            let count = Arc::clone(&old_tick_count);
+            thread::spawn(move || {
+                run_tracking_loop(
+                    &coord,
+                    g1,
+                    system_now_ms,
+                    || {
+                        let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_c.fetch_max(cur, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                        let _ = h1_entered_tx.send(());
+                        thread::sleep(Duration::from_millis(60));
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        None
+                    },
+                    |_| true,
+                );
+                let _ = h1_done_tx.send(());
+            })
+        };
+
+        // Wait until g1 is inside its first tick, then supersede it with g2.
+        recv_within(&h1_entered_rx, "g1 first tick entry");
+
+        let start = std::time::Instant::now();
+        let g2 = coord.next_generation();
+        let h2 = {
+            let coord = Arc::clone(&coord);
+            let active = Arc::clone(&active_ticks);
+            let max_c = Arc::clone(&max_concurrent);
+            let count = Arc::clone(&new_tick_count);
+            thread::spawn(move || {
+                run_tracking_loop(
+                    &coord,
+                    g2,
+                    system_now_ms,
+                    || {
+                        let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_c.fetch_max(cur, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        // Stop g2 cleanly after 1 tick (note: emit_fn is only called when Some is returned).
+                        coord.next_generation();
+                        None
+                    },
+                    |_| true,
+                );
+                let _ = h2_done_tx.send(());
+            })
+        };
+
+        // h1 must exit right after its in-flight tick finishes (well under 1000 ms sleep).
+        recv_within(&h1_done_rx, "g1 exit after supersession");
+        recv_within(&h2_done_rx, "g2 exit after 1 tick");
+        h1.join().unwrap();
+        h2.join().unwrap();
+        assert!(start.elapsed() < Duration::from_millis(300));
+        assert_eq!(max_concurrent.load(Ordering::SeqCst), 1, "ticks must never overlap concurrently");
+        assert_eq!(old_tick_count.load(Ordering::SeqCst), 1);
+        assert_eq!(new_tick_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sleeping_old_tracking_loop_terminates_immediately_on_restart() {
+        let coord = Arc::new(TrackingCoordinator::new());
+        let g1 = coord.next_generation();
+        let ticks_1 = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let h1 = {
+            let coord = Arc::clone(&coord);
+            let ticks_1 = Arc::clone(&ticks_1);
+            thread::spawn(move || {
+                run_tracking_loop(
+                    &coord,
+                    g1,
+                    system_now_ms,
+                    || {
+                        ticks_1.fetch_add(1, Ordering::SeqCst);
+                        let _ = entered_tx.send(());
+                        None
+                    },
+                    |_| true,
+                );
+                let _ = done_tx.send(());
+            })
+        };
+
+        recv_within(&entered_rx, "g1 first tick");
+        // Let h1 enter wait_until_ms sleep, then bump generation.
+        thread::sleep(Duration::from_millis(15));
+        let t0 = std::time::Instant::now();
+        let _g2 = coord.next_generation();
+        recv_within(&done_rx, "sleeping g1 exit after next_generation");
+        h1.join().unwrap();
+        assert!(t0.elapsed() < Duration::from_millis(150), "sleeping loop must wake immediately");
+        assert_eq!(ticks_1.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn wait_until_ms_returns_false_immediately_when_superseded_before_wait() {
+        let coord = TrackingCoordinator::new();
+        let g1 = coord.next_generation();
+        let _g2 = coord.next_generation();
+        let t0 = std::time::Instant::now();
+        assert!(!coord.wait_until_ms(g1, u128::MAX, &system_now_ms));
+        assert!(t0.elapsed() < Duration::from_millis(50));
+    }
+}
+
+
+/// Saves the optional "why" of a rule (allowed with Anti-Burla active: it never loosens anything).
+pub fn set_rule_reason(entity_id: String, reason: String) -> ActionFeedback {
+    match engine::set_rule_reason(&entity_id, &reason) {
+        Ok(()) => ActionFeedback { success: true, message: String::new() },
+        Err(e) => ActionFeedback { success: false, message: crate::i18n::tr_msg(&e) },
+    }
+}
+
+/// Saves the optional Material icon name of a rule (allowed with Anti-Burla active: it never loosens anything).
+pub fn set_rule_icon(entity_id: String, icon: Option<String>) -> ActionFeedback {
+    match engine::set_rule_icon(&entity_id, icon.as_deref()) {
+        Ok(()) => ActionFeedback { success: true, message: String::new() },
+        Err(e) => ActionFeedback { success: false, message: crate::i18n::tr_msg(&e) },
+    }
 }

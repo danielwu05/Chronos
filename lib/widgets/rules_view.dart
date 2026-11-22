@@ -1,16 +1,22 @@
-import 'package:chronos_app/services/app_locale.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/chronos_guard_service.dart';
 import 'package:chronos_app/services/web_block_server.dart';
+import 'package:chronos_app/services/whitelist_service.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/src/rust/api/holidays.dart';
-import 'package:chronos_app/src/rust/api/youtube.dart' show getYoutubeContentTypes;
 import 'package:chronos_app/widgets/add_block_dialog.dart';
 import 'package:chronos_app/widgets/anti_cheat_dialog.dart';
 import 'package:chronos_app/widgets/browser_protection_panel.dart';
+import 'package:chronos_app/widgets/rule_icons.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
+
+import '../theme/chronos_tokens.dart';
+import '../theme/theme_context.dart';
+import 'chronos_card.dart';
 
 class RuleAppItem {
   final dynamic raw;
@@ -39,7 +45,6 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
   List<RuleItemDto> _rules = [];
   List<WhitelistGroupDto> _whitelistGroups = [];
   final Set<String> _expandedRuleIds = {};
-  final Set<String> _expandedWhitelistIds = {};
   bool _loading = true;
 
   @override
@@ -59,7 +64,8 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     setState(() => _loading = true);
     try {
       final rules = await getAllRules().timeout(const Duration(seconds: 4), onTimeout: () => _rules);
-      final wl = await getAllWhitelistGroups().timeout(const Duration(seconds: 4), onTimeout: () => _whitelistGroups);
+      final rawWl = await getAllWhitelistGroups().timeout(const Duration(seconds: 4), onTimeout: () => _whitelistGroups);
+      final wl = await WhitelistService.migrateIfNeeded(rawWl);
       if (mounted) {
         setState(() {
           _rules = rules;
@@ -72,12 +78,46 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     }
   }
 
+  ParsedWhitelist get _parsedWhitelist => WhitelistService.parseAllGroups(_whitelistGroups);
+
   void _showFeedback(ActionFeedback fb) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(fb.message),
-        backgroundColor: fb.success ? Colors.teal.shade700 : Colors.red.shade800,
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        context.feedbackSnackBar(fb.message, ok: fb.success),
+      );
+  }
+
+  void _showUndoableDeleteSnackBar(
+    String message, {
+    required Future<ActionFeedback> Function() onUndo,
+  }) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final fg = context.onColor(context.tokens.success);
+    final undoneSnack = context.feedbackSnackBar(tr.exclusaoDesfeita, ok: true);
+    final failedSnack = context.feedbackSnackBar(tr.naoFoiPossivelDesfazer, ok: false);
+
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      context.feedbackSnackBar(
+        message,
+        ok: true,
+        duration: const Duration(seconds: 10),
+        action: SnackBarAction(
+          label: tr.desfazer,
+          textColor: fg,
+          onPressed: () async {
+            final restoreRes = await onUndo();
+            messenger.hideCurrentSnackBar();
+            messenger.showSnackBar(restoreRes.success ? undoneSnack : failedSnack);
+            if (restoreRes.success && mounted) {
+              await _loadAll();
+              widget.onRulesUpdated();
+            }
+          },
+        ),
       ),
     );
   }
@@ -86,25 +126,30 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     final state = await getAntiCheatState();
     if (state.isActive) {
       if (!mounted) return false;
+      final tokens = context.tokens;
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF1E222D),
           title: Row(
             children: [
               Icon(
                 state.mode == 'NUKE' ? Icons.warning_amber_rounded : Icons.shield_rounded,
-                color: state.mode == 'NUKE' ? Colors.deepOrange : Colors.amber,
+                color: state.mode == 'NUKE' ? tokens.danger : tokens.warning,
               ),
               const SizedBox(width: 8),
-              Text(tr.modoAntiCheatAtivo),
+              Expanded(
+                child: Text(
+                  tr.modoAntiCheatAtivo,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
           content: Text(
             state.mode == 'NUKE'
                 ? tr.oChronosEstaNoModoNuke(state.nukeRemainingSeconds ~/ 60, actionName)
                 : tr.naoEPermitidoP0EnquantoO(actionName),
-            style: const TextStyle(color: Colors.white70),
+            style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
           ),
           actions: [
             TextButton(
@@ -113,7 +158,10 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
             ),
             if (state.mode == 'CHALLENGE')
               FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: Colors.amber.shade700),
+                style: FilledButton.styleFrom(
+                  backgroundColor: tokens.warning,
+                  foregroundColor: tokens.text,
+                ),
                 icon: const Icon(Icons.lock_open, size: 16),
                 label: Text(tr.resolverDesafio),
                 onPressed: () {
@@ -152,19 +200,28 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     final allowed = await _ensureAntiCheatAllowed(tr.removerRegrasDeBloqueio);
     if (!allowed) return;
     final res = await deleteRule(entityId: entityId);
-    _showFeedback(res);
+    if (!mounted) return;
+    if (res.success) {
+      _showUndoableDeleteSnackBar(
+        res.message,
+        onUndo: () => restoreDeletedRule(entityId: entityId),
+      );
+    } else {
+      _showFeedback(res);
+    }
     await _loadAll();
     widget.onRulesUpdated();
   }
 
-  Future<void> _editRuleTime(RuleItemDto rule) async {
-    final allowed = await _ensureAntiCheatAllowed(tr.editarTempoDeBloqueioEAgendamento);
-    if (!allowed || !mounted) return;
+  String _editarGrupoLabel(BuildContext context) {
+    final loc = Localizations.of<AppLocalizations>(context, AppLocalizations) ?? tr;
+    return loc.editarGrupo;
+  }
 
+  Future<void> _editRule(RuleItemDto rule) async {
     final result = await AddBlockDialog.show(
       context,
       initialRule: rule,
-      dialogMode: BlockDialogMode.timeOnly,
     );
     if (result == null) return;
 
@@ -178,12 +235,22 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
       weekendQuotaSeconds: result.weekendQuotaSeconds,
       scheduleJson: result.scheduleJson,
     );
+    // Motivo e ícone são sempre permitidos mesmo com Anti-Burla ativo.
+    await _saveReason(result);
+    await _saveIcon(result);
 
-    if (result.isCompletelyBlocked) {
-      await toggleEntityBlock(entityId: result.entityId, blocked: true);
+    var finalFb = res;
+    if (res.success && result.isCompletelyBlocked != rule.isBlockedCompletely) {
+      final toggleRes = await toggleEntityBlock(
+        entityId: result.entityId,
+        blocked: result.isCompletelyBlocked,
+      );
+      if (!toggleRes.success) {
+        finalFb = toggleRes;
+      }
     }
 
-    _showFeedback(await _applyHolidayQuota(res, result));
+    _showFeedback(await _applyHolidayQuota(finalFb, result));
     await _loadAll();
     widget.onRulesUpdated();
   }
@@ -207,80 +274,27 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     return tr.tempoDeTelaP0P1P2(_formatSeconds(rule.dailyQuotaSeconds), extra, _formatPatternSummary(rule.pattern, rule.entityId));
   }
 
-  /// Holiday quota lives beside the rule (holiday > weekend > weekday). Saved only
-  /// after the rule itself saved; anti-cheat refusals are reported like rule errors.
   Future<ActionFeedback> _applyHolidayQuota(ActionFeedback ruleRes, BlockConfigResult result) async {
     if (!ruleRes.success) return ruleRes;
     final hq = await setHolidayQuota(entityId: result.entityId, seconds: result.holidayQuotaSeconds);
     return hq.success ? ruleRes : hq;
   }
 
-  /// Renaming is the only group change allowed while anti-cheat is active.
-  Future<void> _renameRule(RuleItemDto rule) async {
-    final ctl = TextEditingController(text: rule.displayName);
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(tr.renomear),
-        content: TextField(
-          controller: ctl,
-          autofocus: true,
-          decoration: InputDecoration(labelText: tr.nome),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr.cancelar)),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: Text(tr.salvar)),
-        ],
-      ),
-    );
-    ctl.dispose();
-    final clean = name?.trim() ?? '';
-    if (clean.isEmpty || clean == rule.displayName) return;
-    final res = await saveRule(
-      entityId: rule.entityId,
-      displayName: clean,
-      dailyQuotaSeconds: rule.dailyQuotaSeconds,
-      mode: rule.mode,
-      targetType: rule.targetType,
-      pattern: rule.pattern,
-      weekendQuotaSeconds: rule.weekendQuotaSeconds,
-      scheduleJson: rule.scheduleJson,
-    );
-    _showFeedback(res);
-    await _loadAll();
-    widget.onRulesUpdated();
+  /// The "why" is stored separately (allowed under Anti-Burla: it never loosens a rule).
+  Future<void> _saveReason(BlockConfigResult result) async {
+    final reason = result.reason;
+    if (reason == null) return;
+    try {
+      await setRuleReason(entityId: result.entityId, reason: reason);
+    } catch (_) {}
   }
 
-  Future<void> _addAppsToRule(RuleItemDto rule) async {
-    // Anti-cheat: groups can only be renamed.
-    final allowed = await _ensureAntiCheatAllowed(tr.adicionarAppsOuSitesAoGrupo);
-    if (!allowed || !mounted) return;
-    final result = await AddBlockDialog.show(
-      context,
-      initialRule: rule,
-      dialogMode: BlockDialogMode.appsOnly,
-    );
-    if (result == null) return;
-
-    final res = await saveRule(
-      entityId: result.entityId,
-      displayName: result.displayName,
-      dailyQuotaSeconds: result.dailyQuotaSeconds,
-      mode: result.mode,
-      targetType: result.targetType,
-      pattern: result.pattern,
-      weekendQuotaSeconds: result.weekendQuotaSeconds,
-      scheduleJson: result.scheduleJson,
-    );
-
-    if (result.isCompletelyBlocked) {
-      await toggleEntityBlock(entityId: result.entityId, blocked: true);
-    }
-
-    _showFeedback(res);
-    await _loadAll();
-    widget.onRulesUpdated();
+  /// Rule icon is stored separately (allowed under Anti-Burla: it never loosens a rule).
+  Future<void> _saveIcon(BlockConfigResult result) async {
+    final icon = result.icon;
+    try {
+      await setRuleIcon(entityId: result.entityId, icon: icon);
+    } catch (_) {}
   }
 
   Future<void> _openAddRuleDialog() async {
@@ -297,6 +311,8 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
       weekendQuotaSeconds: result.weekendQuotaSeconds,
       scheduleJson: result.scheduleJson,
     );
+    await _saveReason(result);
+    await _saveIcon(result);
 
     if (result.isCompletelyBlocked) {
       await toggleEntityBlock(entityId: result.entityId, blocked: true);
@@ -307,9 +323,9 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     widget.onRulesUpdated();
   }
 
-  Future<void> _openAddWhitelistDialog([WhitelistGroupDto? initial]) async {
+  Future<void> _openAddWhitelistDialog() async {
     final allowed = await _ensureAntiCheatAllowed(
-      initial != null ? tr.editarGruposDeListaBranca : tr.adicionarGruposDeListaBranca,
+      tr.adicionarItensAListaBranca,
     );
     if (!allowed) return;
 
@@ -317,7 +333,6 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     final res = await AddBlockDialog.show(
       context,
       isWhitelist: true,
-      initialWhitelistGroup: initial,
     );
     if (res != null) {
       await _loadAll();
@@ -325,13 +340,23 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     }
   }
 
-  Future<void> _deleteWhitelist(String groupId) async {
+  WhitelistGroupDto? _getWhitelistMainGroup() {
+    if (_whitelistGroups.isEmpty) return null;
+    return _whitelistGroups.firstWhere(
+      (g) => g.groupId == kWhitelistMainGroupId,
+      orElse: () => _whitelistGroups.first,
+    );
+  }
+
+  Future<void> _removeAppFromWhitelist(RuleAppItem appItem) async {
+    final tokens = context.tokens;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(tr.removerGrupoDeListaBranca),
+        title: Text(tr.removerDaListaBranca),
         content: Text(
-          tr.desejaRealmenteRemoverEsteGrupoDe,
+          tr.desejaRemoverP0DestaListaBranca(appItem.name),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
         ),
         actions: [
           TextButton(
@@ -339,7 +364,10 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
             child: Text(tr.cancelar),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.danger,
+              foregroundColor: tokens.onDanger,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(tr.remover),
           ),
@@ -348,9 +376,233 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     );
     if (confirm != true) return;
 
-    final res = await deleteWhitelistGroup(groupId: groupId);
-    _showFeedback(res);
-    _loadAll();
+    final group = _getWhitelistMainGroup();
+    if (group == null) return;
+
+    final backupItems = group.items;
+    final updatedJson = WhitelistService.removeItemFromJson(
+      group.items,
+      type: WhitelistItemType.app,
+      identifier: appItem.raw,
+      displayName: appItem.name,
+    );
+
+    final res = await saveWhitelistGroup(
+      groupId: group.groupId,
+      displayName: group.displayName,
+      items: updatedJson,
+    );
+
+    if (!res.success) {
+      _showFeedback(res);
+      return;
+    }
+
+    await _loadAll();
+    widget.onRulesUpdated();
+
+    _showUndoableDeleteSnackBar(
+      tr.removerP0DaListaBranca(appItem.name),
+      onUndo: () async {
+        return await saveWhitelistGroup(
+          groupId: group.groupId,
+          displayName: group.displayName,
+          items: backupItems,
+        );
+      },
+    );
+  }
+
+  Future<void> _removeSiteFromWhitelist(String site) async {
+    final tokens = context.tokens;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr.removerDaListaBranca),
+        content: Text(
+          tr.desejaRemoverP0DestaListaBranca(site),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(tr.cancelar),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.danger,
+              foregroundColor: tokens.onDanger,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(tr.remover),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final group = _getWhitelistMainGroup();
+    if (group == null) return;
+
+    final backupItems = group.items;
+    final updatedJson = WhitelistService.removeItemFromJson(
+      group.items,
+      type: WhitelistItemType.site,
+      identifier: site,
+    );
+
+    final res = await saveWhitelistGroup(
+      groupId: group.groupId,
+      displayName: group.displayName,
+      items: updatedJson,
+    );
+
+    if (!res.success) {
+      _showFeedback(res);
+      return;
+    }
+
+    await _loadAll();
+    widget.onRulesUpdated();
+
+    _showUndoableDeleteSnackBar(
+      tr.removerP0DaListaBranca(site),
+      onUndo: () async {
+        return await saveWhitelistGroup(
+          groupId: group.groupId,
+          displayName: group.displayName,
+          items: backupItems,
+        );
+      },
+    );
+  }
+
+  Future<void> _removeKeywordFromWhitelist(String keyword) async {
+    final tokens = context.tokens;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr.removerDaListaBranca),
+        content: Text(
+          tr.desejaRemoverP0DestaListaBranca(keyword),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(tr.cancelar),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.danger,
+              foregroundColor: tokens.onDanger,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(tr.remover),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final group = _getWhitelistMainGroup();
+    if (group == null) return;
+
+    final backupItems = group.items;
+    final updatedJson = WhitelistService.removeItemFromJson(
+      group.items,
+      type: WhitelistItemType.keyword,
+      identifier: keyword,
+    );
+
+    final res = await saveWhitelistGroup(
+      groupId: group.groupId,
+      displayName: group.displayName,
+      items: updatedJson,
+    );
+
+    if (!res.success) {
+      _showFeedback(res);
+      return;
+    }
+
+    await _loadAll();
+    widget.onRulesUpdated();
+
+    _showUndoableDeleteSnackBar(
+      tr.removerP0DaListaBranca(keyword),
+      onUndo: () async {
+        return await saveWhitelistGroup(
+          groupId: group.groupId,
+          displayName: group.displayName,
+          items: backupItems,
+        );
+      },
+    );
+  }
+
+  Future<void> _removeYtTypeFromWhitelist(String type, String label) async {
+    final tokens = context.tokens;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr.removerDaListaBranca),
+        content: Text(
+          tr.desejaRemoverP0DestaListaBranca(label),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(tr.cancelar),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.danger,
+              foregroundColor: tokens.onDanger,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(tr.remover),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final group = _getWhitelistMainGroup();
+    if (group == null) return;
+
+    final backupItems = group.items;
+    final updatedJson = WhitelistService.removeItemFromJson(
+      group.items,
+      type: WhitelistItemType.ytType,
+      identifier: type,
+    );
+
+    final res = await saveWhitelistGroup(
+      groupId: group.groupId,
+      displayName: group.displayName,
+      items: updatedJson,
+    );
+
+    if (!res.success) {
+      _showFeedback(res);
+      return;
+    }
+
+    await _loadAll();
+    widget.onRulesUpdated();
+
+    _showUndoableDeleteSnackBar(
+      tr.removerP0DaListaBranca(label),
+      onUndo: () async {
+        return await saveWhitelistGroup(
+          groupId: group.groupId,
+          displayName: group.displayName,
+          items: backupItems,
+        );
+      },
+    );
   }
 
   String _cleanAppName(dynamic item) {
@@ -394,18 +646,25 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     if (!allowed) return;
 
     if (!mounted) return;
+    final tokens = context.tokens;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(tr.removerDoGrupoDeBloqueio),
-        content: Text(tr.desejaRealmenteRemoverP0DesteGrupo(appDisplayName)),
+        content: Text(
+          tr.desejaRealmenteRemoverP0DesteGrupo(appDisplayName),
+          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
             child: Text(tr.cancelar),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.danger,
+              foregroundColor: tokens.onDanger,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(tr.remover),
           ),
@@ -420,7 +679,7 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
       if (pattern.startsWith('{')) {
         patternMap = Map<String, dynamic>.from(jsonDecode(pattern) as Map);
       } else {
-        patternMap = {'apps': pattern.split(',').map((e) => e.trim()).toList(), 'sites': []};
+        patternMap = {'apps': pattern.split(RegExp(r'[\n\r,]+')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList(), 'sites': []};
       }
 
       final appsList = (patternMap['apps'] as List?)?.toList() ?? [];
@@ -450,69 +709,19 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(tr.erroAoRemoverAplicativoP0(e)), backgroundColor: Colors.redAccent),
+          SnackBar(
+            content: Text(
+              tr.erroAoRemoverAplicativoP0(e),
+              style: TextStyle(color: tokens.onDanger),
+            ),
+            backgroundColor: tokens.danger,
+          ),
         );
       }
     }
   }
 
-  Future<void> _removeAppFromWhitelist(WhitelistGroupDto group, dynamic rawAppItem, String appDisplayName) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(tr.removerDaListaBranca),
-        content: Text(tr.desejaRemoverP0DestaListaBranca(appDisplayName)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(tr.cancelar),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(tr.remover),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true) return;
 
-    try {
-      final items = group.items.trim();
-      Map<String, dynamic> itemsMap = {};
-      if (items.startsWith('{')) {
-        itemsMap = Map<String, dynamic>.from(jsonDecode(items) as Map);
-      } else {
-        itemsMap = {'apps': items.split(',').map((e) => e.trim()).toList(), 'sites': []};
-      }
-
-      final appsList = (itemsMap['apps'] as List?)?.toList() ?? [];
-      appsList.removeWhere((item) {
-        if (item == rawAppItem) return true;
-        if (_cleanAppName(item) == appDisplayName) return true;
-        if (item is Map && rawAppItem is Map && item['exec'] == rawAppItem['exec']) return true;
-        return false;
-      });
-      itemsMap['apps'] = appsList;
-      final newItems = jsonEncode(itemsMap);
-
-      final res = await saveWhitelistGroup(
-        groupId: group.groupId,
-        displayName: group.displayName,
-        items: newItems,
-      );
-
-      _showFeedback(res);
-      await _loadAll();
-      widget.onRulesUpdated();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(tr.erroAoRemoverDaListaBranca(e)), backgroundColor: Colors.redAccent),
-        );
-      }
-    }
-  }
 
   String _formatSeconds(int s) {
     if (s <= 0) return tr.t0mBloqueioTotal;
@@ -542,7 +751,7 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
       } catch (_) {}
     }
 
-    final items = pattern.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+    final items = pattern.split(RegExp(r'[\n\r,]+')).map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
     final t = rule.targetType.toUpperCase();
     if (t == 'SITE' || t == 'SITE_GROUP' || t == 'KEYWORD') {
       return (<RuleAppItem>[], items);
@@ -551,69 +760,7 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     return (appItems, <String>[]);
   }
 
-  /// Labels of the YouTube content types allowed by a whitelist group ("Educacional", ...).
-  List<String> _whitelistYoutubeTypeLabels(WhitelistGroupDto group) {
-    final items = group.items.trim();
-    if (!items.startsWith('{')) return const [];
-    Map<String, String> labels = const {};
-    try {
-      labels = {for (final t in getYoutubeContentTypes()) t.id: t.label};
-    } catch (_) {}
-    try {
-      final decoded = jsonDecode(items);
-      if (decoded is Map && decoded['yt_types'] is List) {
-        return [
-          for (final t in decoded['yt_types'] as List)
-            if ((t is Map ? t['type'] : t)?.toString().trim().isNotEmpty == true)
-              labels[(t is Map ? t['type'] : t).toString()] ?? (t is Map ? t['type'] : t).toString(),
-        ];
-      }
-    } catch (_) {}
-    return const [];
-  }
 
-  int _whitelistYoutubeTypeCount(WhitelistGroupDto group) {
-    final items = group.items.trim();
-    if (!items.startsWith('{')) return 0;
-    try {
-      final decoded = jsonDecode(items);
-      if (decoded is Map && decoded['yt_types'] is List) return (decoded['yt_types'] as List).length;
-    } catch (_) {}
-    return 0;
-  }
-
-  (List<RuleAppItem>, List<String>) _parseWhitelistAppsAndSites(WhitelistGroupDto group) {
-    final items = group.items.trim();
-    if (items.startsWith('{')) {
-      try {
-        final decoded = jsonDecode(items);
-        if (decoded is Map) {
-          final rawApps = decoded['apps'] as List? ?? [];
-          final apps = <RuleAppItem>[];
-          for (final a in rawApps) {
-            final clean = _cleanAppName(a);
-            if (clean.isNotEmpty) {
-              apps.add(RuleAppItem(a, clean));
-            }
-          }
-          final sites = (decoded['sites'] as List?)?.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList() ?? <String>[];
-          return (apps, sites);
-        }
-      } catch (_) {}
-    }
-
-    final list = items.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
-    final apps = <RuleAppItem>[];
-    final sites = <String>[];
-    for (final clean in list) {
-      if (clean.contains('.') && !clean.endsWith('.exe')) {
-        sites.add(clean);
-      } else {
-        apps.add(RuleAppItem(clean, _cleanAppName(clean)));
-      }
-    }
-    return (apps, sites);
-  }
 
   String _formatPatternSummary(String pattern, String entityId) {
     if (pattern.trim().startsWith('{')) {
@@ -646,33 +793,18 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     return null;
   }
 
-  IconData _getIconForType(String targetType) {
+  Color _getColorForType(String targetType, ChronosStyleTokens tokens) {
     switch (targetType.toUpperCase()) {
       case 'GROUP':
-        return Icons.sports_esports;
+        return tokens.accent;
       case 'SITE_GROUP':
       case 'SITE':
-        return Icons.public;
+        return tokens.info;
       case 'KEYWORD':
-        return Icons.key;
+        return tokens.warning;
       case 'APP':
       default:
-        return Icons.apps;
-    }
-  }
-
-  Color _getColorForType(String targetType) {
-    switch (targetType.toUpperCase()) {
-      case 'GROUP':
-        return Colors.purpleAccent;
-      case 'SITE_GROUP':
-      case 'SITE':
-        return Colors.blueAccent;
-      case 'KEYWORD':
-        return Colors.orangeAccent;
-      case 'APP':
-      default:
-        return Colors.tealAccent;
+        return tokens.primary;
     }
   }
 
@@ -681,12 +813,17 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     var guardStatus = await ChronosGuardService.checkStatus();
     if (!mounted) return;
 
+    final tokens = context.tokens;
+
     void showSnack(String msg, bool ok) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(msg),
-          backgroundColor: ok ? Colors.teal.shade700 : Colors.red.shade800,
+          content: Text(
+            msg,
+            style: TextStyle(color: ok ? tokens.onPrimary : tokens.onDanger),
+          ),
+          backgroundColor: ok ? tokens.success : tokens.danger,
         ),
       );
     }
@@ -711,9 +848,14 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
           return AlertDialog(
             title: Row(
               children: [
-                Icon(Icons.extension, color: Colors.blueAccent),
-                SizedBox(width: 8),
-                Text(tr.extensaoProtecaoDosNavegadores),
+                Icon(Icons.extension, color: tokens.info),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    tr.extensaoProtecaoDosNavegadores,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
             content: ConstrainedBox(
@@ -725,7 +867,7 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                   children: [
                     Text(
                       tr.oChronosAplicaAExtensaoEm,
-                      style: TextStyle(fontSize: 13, color: Colors.white70),
+                      style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
                     ),
                     const SizedBox(height: 12),
                     BrowserSetupFlowStepper(
@@ -736,10 +878,9 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                     const SizedBox(height: 14),
                     Text(
                       tr.navegadoresInstaladosDetectadosP0(browsers.length),
-                      style: const TextStyle(
+                      style: context.text.bodyMedium?.copyWith(
                         fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                        color: Colors.tealAccent,
+                        color: tokens.primary,
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -758,11 +899,14 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                     const SizedBox(height: 14),
                     Row(
                       children: [
-                        const Icon(Icons.check_circle, color: Colors.tealAccent, size: 16),
+                        Icon(Icons.check_circle, color: tokens.success, size: 16),
                         const SizedBox(width: 6),
-                        Text(
-                          tr.servidorLocalAtivoNaPortaP0(WebBlockServer.port),
-                          style: const TextStyle(fontSize: 12, color: Colors.tealAccent),
+                        Expanded(
+                          child: Text(
+                            tr.servidorLocalAtivoNaPortaP0(WebBlockServer.port),
+                            style: context.text.bodySmall?.copyWith(color: tokens.success),
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ],
                     ),
@@ -807,12 +951,18 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                 child: Text(tr.fechar),
               ),
               FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: Colors.blueAccent.shade700),
+                style: FilledButton.styleFrom(
+                  backgroundColor: tokens.primary,
+                  foregroundColor: tokens.onPrimary,
+                ),
                 icon: installing
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 16,
                         height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: tokens.onPrimary,
+                        ),
                       )
                     : const Icon(Icons.security_update_good, size: 16),
                 label: Text(
@@ -859,11 +1009,13 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
       return const Center(child: CircularProgressIndicator());
     }
 
+    final tokens = context.tokens;
+
     return Column(
       children: [
         TabBar(
           controller: _tabController,
-          indicatorColor: Colors.tealAccent,
+          indicatorColor: tokens.primary,
           tabs: [
             Tab(
               icon: const Icon(Icons.lock_clock),
@@ -871,7 +1023,7 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
             ),
             Tab(
               icon: const Icon(Icons.verified_user),
-              text: tr.listaBrancaWhitelistP0(_whitelistGroups.length),
+              text: tr.listaBrancaWhitelistP0(_parsedWhitelist.totalCount),
             ),
           ],
         ),
@@ -889,8 +1041,6 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     );
   }
 
-  /// Existing conflicts (whitelist x block, two whitelists, overlapping blocks, YouTube
-  /// "show only"). New ones are refused on save; these were there before.
   Widget _buildConflictsBanner() {
     List<ConflictDto> conflicts;
     try {
@@ -899,90 +1049,96 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
       conflicts = const [];
     }
     if (conflicts.isEmpty) return const SizedBox.shrink();
+
+    final tokens = context.tokens;
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-      padding: const EdgeInsets.all(10),
+      margin: EdgeInsets.fromLTRB(context.space(4), context.space(2) + 2, context.space(4), 0),
+      padding: EdgeInsets.all(context.space(2) + 2),
       decoration: BoxDecoration(
-        color: Colors.amber.shade900.withValues(alpha: 0.18),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.amber.withValues(alpha: 0.4)),
+        color: tokens.warning.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(tokens.radiusSm),
+        border: Border.all(color: tokens.warning.withValues(alpha: 0.4)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 18),
+              Icon(Icons.warning_amber_rounded, color: tokens.warning, size: 18),
               const SizedBox(width: 8),
-              Text(tr.conflitosEncontradosP0(conflicts.length),
-                  style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.amberAccent)),
+              Expanded(
+                child: Text(
+                  tr.conflitosEncontradosP0(conflicts.length),
+                  style: context.text.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: tokens.warning,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 4),
           for (final c in conflicts.take(6))
-            Text('• ${c.message}', style: const TextStyle(fontSize: 12, color: Colors.white70)),
+            Text(
+              '• ${c.message}',
+              style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+            ),
           if (conflicts.length > 6)
-            Text(tr.eMaisP0(conflicts.length - 6), style: const TextStyle(fontSize: 12, color: Colors.white54)),
+            Text(
+              tr.eMaisP0(conflicts.length - 6),
+              style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+            ),
         ],
       ),
     );
   }
 
   Widget _buildRulesList() {
+    final tokens = context.tokens;
+
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final isNarrow = constraints.maxWidth < 640;
-              final buttons = Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.extension, size: 16, color: Colors.blueAccent),
-                    label: Text(tr.extensaoWeb, style: TextStyle(color: Colors.blueAccent)),
-                    onPressed: _showExtensionDialog,
+          padding: EdgeInsets.symmetric(horizontal: context.space(4), vertical: context.space(3)),
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: context.space(3),
+              runSpacing: context.space(2),
+              children: [
+                Text(
+                  tr.sessoesConfiguradasP0(_rules.length),
+                  style: context.text.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: tokens.text,
                   ),
-                  FilledButton.icon(
-                    icon: const Icon(Icons.add, size: 18),
-                    label: Text(tr.novaSessaoDeBloqueio),
-                    onPressed: _openAddRuleDialog,
-                  ),
-                ],
-              );
-
-              if (isNarrow) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                ),
+                Wrap(
+                  spacing: context.space(2),
+                  runSpacing: context.space(2),
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(
-                      tr.sessoesConfiguradasP0(_rules.length),
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                    OutlinedButton.icon(
+                      icon: Icon(Icons.extension, size: 16, color: tokens.info),
+                      label: Text(
+                        tr.extensaoWeb,
+                        style: context.text.labelLarge?.copyWith(color: tokens.info),
+                      ),
+                      onPressed: _showExtensionDialog,
                     ),
-                    const SizedBox(height: 8),
-                    buttons,
+                    FilledButton.icon(
+                      icon: const Icon(Icons.add, size: 18),
+                      label: Text(tr.novaSessaoDeBloqueio),
+                      onPressed: _openAddRuleDialog,
+                    ),
                   ],
-                );
-              }
-
-              return Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      tr.sessoesConfiguradasP0(_rules.length),
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  buttons,
-                ],
-              );
-            },
+                ),
+              ],
+            ),
           ),
         ),
         Expanded(
@@ -991,13 +1147,13 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                   child: Text(
                     tr.nenhumaSessaoCriadaAindaCliqueEm,
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white54),
+                    style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
                   ),
                 )
               : ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  padding: EdgeInsets.symmetric(horizontal: context.space(4), vertical: context.space(2)),
                   itemCount: _rules.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  separatorBuilder: (_, _) => SizedBox(height: context.space(2)),
                   itemBuilder: (context, index) {
                     final rule = _rules[index];
                     final isSelected = rule.entityId == widget.activeEntityId;
@@ -1005,22 +1161,22 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                     final isRatchetActive = rule.ratchetLockedUntilUtc != null &&
                         rule.ratchetLockedUntilUtc! >
                             DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
-                    final typeColor = _getColorForType(rule.targetType);
+                    final typeColor = _getColorForType(rule.targetType, tokens);
                     final (appsList, sitesList) = _parseRuleAppsAndSites(rule);
                     final twBadge = _extractTimeWindowBadge(rule.scheduleJson);
 
-                    return Card(
-                      elevation: isSelected ? 3 : 1,
+                    return ChronosCard(
+                      key: ValueKey('rule_card_${rule.entityId}'),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(tokens.radiusMd),
                         side: BorderSide(
-                          color: isSelected ? Colors.tealAccent : Colors.white12,
-                          width: isSelected ? 1.5 : 1,
+                          color: isSelected ? tokens.primary : tokens.border,
+                          width: isSelected ? (tokens.borderWidth * 1.5) : tokens.borderWidth,
                         ),
                       ),
-                      color: isSelected ? Colors.teal.shade900.withValues(alpha: 0.25) : Colors.grey.shade900,
+                      color: isSelected ? tokens.primary.withValues(alpha: 0.12) : tokens.cardBg,
                       child: Padding(
-                        padding: const EdgeInsets.all(14),
+                        padding: EdgeInsets.all(context.space(3) + 2),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -1028,7 +1184,7 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                               children: [
                                 Expanded(
                                   child: InkWell(
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(tokens.radiusMd),
                                     onTap: () {
                                       setState(() {
                                         if (isExpanded) {
@@ -1042,11 +1198,18 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                       children: [
                                         CircleAvatar(
                                           backgroundColor: rule.isBlockedCompletely
-                                              ? Colors.red.shade900
-                                              : (isSelected ? Colors.teal.shade800 : Colors.grey.shade800),
-                                          child: Icon(
-                                            rule.isBlockedCompletely ? Icons.block : _getIconForType(rule.targetType),
-                                            color: Colors.white,
+                                              ? tokens.danger
+                                              : (isSelected ? tokens.primary : tokens.mutedBg),
+                                          child: PhosphorIcon(
+                                            resolveRuleIcon(
+                                              rule.icon,
+                                              targetType: rule.targetType,
+                                              isBlocked: rule.isBlockedCompletely,
+                                              style: tokens.iconWeight,
+                                            ),
+                                            color: rule.isBlockedCompletely
+                                                ? tokens.onDanger
+                                                : (isSelected ? tokens.onPrimary : tokens.text),
                                           ),
                                         ),
                                         const SizedBox(width: 14),
@@ -1061,492 +1224,93 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                                 children: [
                                                   Text(
                                                     rule.displayName,
-                                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                                    style: context.text.titleMedium?.copyWith(
+                                                      fontWeight: FontWeight.bold,
+                                                      color: tokens.text,
+                                                    ),
                                                   ),
                                                   Container(
                                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                                     decoration: BoxDecoration(
                                                       color: typeColor.withValues(alpha: 0.15),
-                                                      borderRadius: BorderRadius.circular(4),
-                                                      border: Border.all(color: typeColor, width: 0.8),
+                                                      borderRadius: BorderRadius.circular(tokens.radiusSm),
+                                                      border: Border.all(color: typeColor, width: tokens.borderWidth),
                                                     ),
                                                     child: Text(
                                                       rule.targetType,
-                                                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: typeColor),
+                                                      style: context.text.labelSmall?.copyWith(
+                                                        fontWeight: FontWeight.bold,
+                                                        // Type color stays on border/tint; text must stay legible.
+                                                        color: tokens.text,
+                                                      ),
                                                     ),
                                                   ),
                                                   if (twBadge != null)
                                                     Container(
                                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                                       decoration: BoxDecoration(
-                                                        color: Colors.orange.withValues(alpha: 0.15),
-                                                        borderRadius: BorderRadius.circular(4),
-                                                        border: Border.all(color: Colors.orangeAccent, width: 0.8),
+                                                        color: tokens.warning.withValues(alpha: 0.15),
+                                                        borderRadius: BorderRadius.circular(tokens.radiusSm),
+                                                        border: Border.all(color: tokens.warning, width: tokens.borderWidth),
                                                       ),
                                                       child: Text(
                                                         twBadge,
-                                                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.orangeAccent),
+                                                        style: context.text.labelSmall?.copyWith(
+                                                          fontWeight: FontWeight.bold,
+                                                          color: tokens.warning,
+                                                        ),
                                                       ),
                                                     ),
                                                   if (isSelected)
                                                     Container(
                                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                                       decoration: BoxDecoration(
-                                                        color: Colors.teal.shade700,
-                                                        borderRadius: BorderRadius.circular(4),
+                                                        color: tokens.primary,
+                                                        borderRadius: BorderRadius.circular(tokens.radiusSm),
                                                       ),
-                                                      child: const Text('MONITORANDO',
-                                                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+                                                      child: Text(
+                                                        'MONITORANDO',
+                                                        style: context.text.labelSmall?.copyWith(
+                                                          fontWeight: FontWeight.bold,
+                                                          color: tokens.onPrimary,
+                                                        ),
+                                                      ),
                                                     ),
                                                 ],
                                               ),
+                                              if ((rule.reason ?? '').trim().isNotEmpty)
+                                                Padding(
+                                                  padding: EdgeInsets.only(top: context.space(1)),
+                                                  child: Text(
+                                                    '“${rule.reason!.trim()}”',
+                                                    maxLines: 2,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: context.text.bodySmall?.copyWith(
+                                                      fontStyle: FontStyle.italic,
+                                                      color: tokens.mutedText,
+                                                    ),
+                                                  ),
+                                                ),
                                               const SizedBox(height: 4),
                                               Text(
                                                 _ruleQuotaSummary(rule),
-                                                style: const TextStyle(color: Colors.white60, fontSize: 12),
+                                                style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
                                               ),
                                               if (isRatchetActive)
                                                 Padding(
                                                   padding: const EdgeInsets.only(top: 4),
                                                   child: Row(
                                                     children: [
-                                                      Icon(Icons.lock_clock, size: 14, color: Colors.amber.shade300),
+                                                      Icon(Icons.lock_clock, size: 14, color: tokens.warning),
                                                       const SizedBox(width: 4),
-                                                      Text(
-                                                        tr.catracaTravadaAumentosProibidos,
-                                                        style: TextStyle(fontSize: 11, color: Colors.amber.shade300),
+                                                      Expanded(
+                                                        child: Text(
+                                                          tr.catracaTravadaAumentosProibidos,
+                                                          style: context.text.labelSmall?.copyWith(color: tokens.warning),
+                                                          overflow: TextOverflow.ellipsis,
+                                                        ),
                                                       ),
                                                     ],
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                LayoutBuilder(
-                                    builder: (context, constraints) {
-                                      final screenWidth = MediaQuery.of(context).size.width;
-                                      final isCompact = screenWidth < 800;
-
-                                      if (isCompact) {
-                                        return Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            IconButton(
-                                              tooltip: isExpanded ? tr.recolher : tr.expandir,
-                                              icon: Icon(
-                                                isExpanded ? Icons.expand_less : Icons.expand_more,
-                                                color: Colors.tealAccent,
-                                                size: 20,
-                                              ),
-                                              onPressed: () {
-                                                setState(() {
-                                                  if (isExpanded) {
-                                                    _expandedRuleIds.remove(rule.entityId);
-                                                  } else {
-                                                    _expandedRuleIds.add(rule.entityId);
-                                                  }
-                                                });
-                                              },
-                                            ),
-                                            IconButton(
-                                              tooltip: tr.editarTempoDeBloqueio,
-                                              icon: const Icon(Icons.timer_outlined, color: Colors.amberAccent, size: 20),
-                                              onPressed: () => _editRuleTime(rule),
-                                            ),
-                                            IconButton(
-                                              tooltip: tr.adicionarAppsSitesAoGrupo,
-                                              icon: const Icon(Icons.library_add_outlined, color: Colors.cyanAccent, size: 20),
-                                              onPressed: () => _addAppsToRule(rule),
-                                            ),
-                                            PopupMenuButton<String>(
-                                              icon: const Icon(Icons.more_vert, color: Colors.white70, size: 20),
-                                              onSelected: (val) {
-                                                if (val == 'rename') {
-                                                  _renameRule(rule);
-                                                } else if (val == 'time') {
-                                                  _editRuleTime(rule);
-                                                } else if (val == 'apps') {
-                                                  _addAppsToRule(rule);
-                                                } else if (val == 'select') {
-                                                  widget.onSelectEntity(rule.entityId);
-                                                } else if (val == 'block') {
-                                                  _toggleBlock(rule.entityId, rule.isBlockedCompletely);
-                                                } else if (val == 'delete') {
-                                                  _deleteRule(rule.entityId);
-                                                }
-                                              },
-                                              itemBuilder: (ctx) => [
-                                                PopupMenuItem(
-                                                  value: 'rename',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(Icons.drive_file_rename_outline, color: Colors.white70, size: 16),
-                                                      SizedBox(width: 8),
-                                                      Text(tr.renomear),
-                                                    ],
-                                                  ),
-                                                ),
-                                                PopupMenuItem(
-                                                  value: 'time',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(Icons.timer_outlined, color: Colors.amberAccent, size: 16),
-                                                      SizedBox(width: 8),
-                                                      Text(tr.editarTempoDeBloqueio),
-                                                    ],
-                                                  ),
-                                                ),
-                                                PopupMenuItem(
-                                                  value: 'apps',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(Icons.library_add_outlined, color: Colors.cyanAccent, size: 16),
-                                                      SizedBox(width: 8),
-                                                      Text(tr.adicionarAppsSitesAoGrupo),
-                                                    ],
-                                                  ),
-                                                ),
-                                                PopupMenuItem(
-                                                  value: 'select',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: Colors.tealAccent, size: 16),
-                                                      const SizedBox(width: 8),
-                                                      Text(tr.focarNoDashboard),
-                                                    ],
-                                                  ),
-                                                ),
-                                                PopupMenuItem(
-                                                  value: 'block',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(rule.isBlockedCompletely ? Icons.lock_open : Icons.lock, color: rule.isBlockedCompletely ? Colors.greenAccent : Colors.redAccent, size: 16),
-                                                      const SizedBox(width: 8),
-                                                      Text(rule.isBlockedCompletely ? tr.desbloquear : tr.bloquearCompletamente),
-                                                    ],
-                                                  ),
-                                                ),
-                                                PopupMenuItem(
-                                                  value: 'delete',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(Icons.delete_outline, color: Colors.redAccent, size: 16),
-                                                      SizedBox(width: 8),
-                                                      Text(tr.removerSessao),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ],
-                                        );
-                                      }
-
-                                      return Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          IconButton(
-                                            tooltip: isExpanded ? tr.recolherItensDaSessao : tr.expandirParaVerTodosOsApps,
-                                            icon: Icon(
-                                              isExpanded ? Icons.expand_less : Icons.expand_more,
-                                              color: Colors.tealAccent,
-                                            ),
-                                            onPressed: () {
-                                              setState(() {
-                                                if (isExpanded) {
-                                                  _expandedRuleIds.remove(rule.entityId);
-                                                } else {
-                                                  _expandedRuleIds.add(rule.entityId);
-                                                }
-                                              });
-                                            },
-                                          ),
-                                          IconButton(
-                                            tooltip: tr.editarTempoDeBloqueio,
-                                            icon: const Icon(Icons.timer_outlined, color: Colors.amberAccent),
-                                            onPressed: () => _editRuleTime(rule),
-                                          ),
-                                          IconButton(
-                                            tooltip: tr.adicionarAplicativosSitesPermitidoNoAnti,
-                                            icon: const Icon(Icons.library_add_outlined, color: Colors.cyanAccent),
-                                            onPressed: () => _addAppsToRule(rule),
-                                          ),
-                                          IconButton(
-                                            tooltip: isSelected ? tr.sessaoSelecionada : tr.focarNoDashboard,
-                                            icon: Icon(
-                                              isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-                                              color: isSelected ? Colors.tealAccent : Colors.grey,
-                                            ),
-                                            onPressed: () => widget.onSelectEntity(rule.entityId),
-                                          ),
-                                          IconButton(
-                                            tooltip: rule.isBlockedCompletely ? tr.desbloquear : tr.bloquearCompletamente,
-                                            icon: Icon(
-                                              rule.isBlockedCompletely ? Icons.lock : Icons.lock_open,
-                                              color: rule.isBlockedCompletely ? Colors.redAccent : Colors.greenAccent,
-                                            ),
-                                            onPressed: () => _toggleBlock(rule.entityId, rule.isBlockedCompletely),
-                                          ),
-                                          IconButton(
-                                            tooltip: tr.removerSessao,
-                                            icon: const Icon(Icons.delete_outline, color: Colors.white38),
-                                            onPressed: () => _deleteRule(rule.entityId),
-                                          ),
-                                        ],
-                                      );
-                                    },
-                                  ),
-                                ],
-                              ),
-                              if (isExpanded) ...[
-                                const SizedBox(height: 10),
-                                const Divider(color: Colors.white12, height: 1),
-                                const SizedBox(height: 10),
-                                if (appsList.isNotEmpty) ...[
-                                  Text(
-                                    tr.aplicativosBloqueadosP0(appsList.length),
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.purpleAccent,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: appsList.map((appItem) {
-                                      return Container(
-                                        margin: const EdgeInsets.only(bottom: 6),
-                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                        decoration: BoxDecoration(
-                                          color: Colors.purple.shade900.withValues(alpha: 0.25),
-                                          borderRadius: BorderRadius.circular(8),
-                                          border: Border.all(color: Colors.purpleAccent.withValues(alpha: 0.3)),
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            const Icon(Icons.apps, size: 16, color: Colors.purpleAccent),
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Text(
-                                                appItem.name,
-                                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                            IconButton(
-                                              tooltip: tr.removerP0DoGrupoAntiCheat(appItem.name),
-                                              icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
-                                              onPressed: () => _removeAppFromRule(rule, appItem.raw, appItem.name),
-                                            ),
-                                          ],
-                                        ),
-                                      );
-                                    }).toList(),
-                                  ),
-                                  const SizedBox(height: 10),
-                                ],
-                                if (sitesList.isNotEmpty) ...[
-                                  Text(
-                                    tr.sitesEPalavrasChaveBloqueadosP0(sitesList.length),
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.lightBlueAccent,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 6,
-                                    children: sitesList.map((site) {
-                                      return Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                        decoration: BoxDecoration(
-                                          color: Colors.blue.withValues(alpha: 0.18),
-                                          borderRadius: BorderRadius.circular(8),
-                                          border: Border.all(color: Colors.lightBlueAccent.withValues(alpha: 0.4)),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            const Icon(Icons.public, size: 13, color: Colors.lightBlueAccent),
-                                            const SizedBox(width: 5),
-                                            Text(site, style: const TextStyle(fontSize: 12, color: Colors.white)),
-                                          ],
-                                        ),
-                                      );
-                                    }).toList(),
-                                  ),
-                                ],
-                                if (appsList.isEmpty && sitesList.isEmpty)
-                                  Text(
-                                    tr.nenhumAplicativoOuSiteListadoNesta,
-                                    style: TextStyle(fontSize: 12, color: Colors.white54),
-                                  ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildWhitelistList() {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                tr.gruposDeListaBrancaP0(_whitelistGroups.length),
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
-                icon: const Icon(Icons.verified_user, size: 18),
-                label: Text(tr.novoGrupoDeListaBranca),
-                onPressed: _openAddWhitelistDialog,
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: _whitelistGroups.isEmpty
-              ? Center(
-                  child: Text(
-                    tr.nenhumGrupoDeListaBrancaCriado,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white54),
-                  ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  itemCount: _whitelistGroups.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final group = _whitelistGroups[index];
-                    final isExpanded = _expandedWhitelistIds.contains(group.groupId);
-                    final (appsList, sitesList) = _parseWhitelistAppsAndSites(group);
-
-                    return Card(
-                      elevation: 1,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        side: const BorderSide(color: Colors.teal, width: 1),
-                      ),
-                      color: Colors.teal.shade900.withValues(alpha: 0.15),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(8),
-                                    onTap: () {
-                                      setState(() {
-                                        if (isExpanded) {
-                                          _expandedWhitelistIds.remove(group.groupId);
-                                        } else {
-                                          _expandedWhitelistIds.add(group.groupId);
-                                        }
-                                      });
-                                    },
-                                    child: Row(
-                                      children: [
-                                        const CircleAvatar(
-                                          backgroundColor: Colors.teal,
-                                          child: Icon(Icons.shield, color: Colors.white, size: 20),
-                                        ),
-                                        const SizedBox(width: 14),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Wrap(
-                                                spacing: 6,
-                                                runSpacing: 4,
-                                                crossAxisAlignment: WrapCrossAlignment.center,
-                                                children: [
-                                                  Text(
-                                                    group.displayName,
-                                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                                  ),
-                                                  Container(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                    decoration: BoxDecoration(
-                                                      color: Colors.teal.withValues(alpha: 0.2),
-                                                      borderRadius: BorderRadius.circular(4),
-                                                      border: Border.all(color: Colors.tealAccent, width: 0.8),
-                                                    ),
-                                                    child: Text(
-                                                      tr.protecaoTotal,
-                                                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.tealAccent),
-                                                    ),
-                                                  ),
-                                                  if (appsList.isNotEmpty)
-                                                    Container(
-                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                      decoration: BoxDecoration(
-                                                        color: Colors.purple.withValues(alpha: 0.15),
-                                                        borderRadius: BorderRadius.circular(4),
-                                                      ),
-                                                      child: Text(
-                                                        '${appsList.length} apps',
-                                                        style: const TextStyle(fontSize: 10, color: Colors.purpleAccent, fontWeight: FontWeight.bold),
-                                                      ),
-                                                    ),
-                                                  if (sitesList.isNotEmpty)
-                                                    Container(
-                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                      decoration: BoxDecoration(
-                                                        color: Colors.blue.withValues(alpha: 0.15),
-                                                        borderRadius: BorderRadius.circular(4),
-                                                      ),
-                                                      child: Text(
-                                                        '${sitesList.length} sites',
-                                                        style: const TextStyle(fontSize: 10, color: Colors.lightBlueAccent, fontWeight: FontWeight.bold),
-                                                      ),
-                                                    ),
-                                                  if (_whitelistYoutubeTypeCount(group) > 0)
-                                                    Container(
-                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                      decoration: BoxDecoration(
-                                                        color: Colors.red.withValues(alpha: 0.15),
-                                                        borderRadius: BorderRadius.circular(4),
-                                                      ),
-                                                      child: Text(
-                                                        tr.p0TiposYoutube(_whitelistYoutubeTypeCount(group)),
-                                                        style: const TextStyle(fontSize: 10, color: Colors.redAccent, fontWeight: FontWeight.bold),
-                                                      ),
-                                                    ),
-                                                ],
-                                              ),
-                                              const SizedBox(height: 4),
-                                              Text(
-                                                tr.itensProtegidosContraContagemDeTempo,
-                                                style: TextStyle(color: Colors.white60, fontSize: 12),
-                                              ),
-                                              if (_whitelistYoutubeTypeLabels(group).isNotEmpty)
-                                                Padding(
-                                                  padding: const EdgeInsets.only(top: 4),
-                                                  child: Text(
-                                                    tr.youtubePermitidoP0(_whitelistYoutubeTypeLabels(group).join(', ')),
-                                                    style: const TextStyle(color: Colors.redAccent, fontSize: 12),
                                                   ),
                                                 ),
                                             ],
@@ -1567,37 +1331,92 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           IconButton(
-                                            visualDensity: VisualDensity.compact,
-                                            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                                            tooltip: isExpanded ? tr.recolherItens : tr.expandirItens,
+                                            key: ValueKey('rule_expand_${rule.entityId}'),
+                                            tooltip: isExpanded ? tr.recolher : tr.expandir,
                                             icon: Icon(
                                               isExpanded ? Icons.expand_less : Icons.expand_more,
-                                              color: Colors.tealAccent,
+                                              color: tokens.primary,
                                               size: 20,
                                             ),
                                             onPressed: () {
                                               setState(() {
                                                 if (isExpanded) {
-                                                  _expandedWhitelistIds.remove(group.groupId);
+                                                  _expandedRuleIds.remove(rule.entityId);
                                                 } else {
-                                                  _expandedWhitelistIds.add(group.groupId);
+                                                  _expandedRuleIds.add(rule.entityId);
                                                 }
                                               });
                                             },
                                           ),
                                           IconButton(
-                                            visualDensity: VisualDensity.compact,
-                                            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                                            tooltip: tr.editarGrupo,
-                                            icon: const Icon(Icons.edit_outlined, color: Colors.cyanAccent, size: 20),
-                                            onPressed: () => _openAddWhitelistDialog(group),
+                                            key: ValueKey('rule_edit_${rule.entityId}'),
+                                            tooltip: _editarGrupoLabel(context),
+                                            icon: Icon(Icons.edit_outlined, color: tokens.primary, size: 20),
+                                            onPressed: () => _editRule(rule),
                                           ),
-                                          IconButton(
-                                            visualDensity: VisualDensity.compact,
-                                            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                                            tooltip: tr.removerGrupo,
-                                            icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
-                                            onPressed: () => _deleteWhitelist(group.groupId),
+                                          PopupMenuButton<String>(
+                                            icon: Icon(Icons.more_vert, color: tokens.mutedText, size: 20),
+                                            onSelected: (val) {
+                                              if (val == 'edit') {
+                                                _editRule(rule);
+                                              } else if (val == 'select') {
+                                                widget.onSelectEntity(rule.entityId);
+                                              } else if (val == 'block') {
+                                                _toggleBlock(rule.entityId, rule.isBlockedCompletely);
+                                              } else if (val == 'delete') {
+                                                _deleteRule(rule.entityId);
+                                              }
+                                            },
+                                            itemBuilder: (ctx) => [
+                                              PopupMenuItem(
+                                                value: 'edit',
+                                                child: Row(
+                                                  children: [
+                                                    Icon(Icons.edit_outlined, color: tokens.primary, size: 16),
+                                                    const SizedBox(width: 8),
+                                                    Text(_editarGrupoLabel(context)),
+                                                  ],
+                                                ),
+                                              ),
+                                              PopupMenuItem(
+                                                value: 'select',
+                                                child: Row(
+                                                  children: [
+                                                    Icon(
+                                                      isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                                                      color: tokens.primary,
+                                                      size: 16,
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Text(tr.focarNoDashboard),
+                                                  ],
+                                                ),
+                                              ),
+                                              PopupMenuItem(
+                                                value: 'block',
+                                                child: Row(
+                                                  children: [
+                                                    Icon(
+                                                      rule.isBlockedCompletely ? Icons.lock_open : Icons.lock,
+                                                      color: rule.isBlockedCompletely ? tokens.success : tokens.danger,
+                                                      size: 16,
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Text(rule.isBlockedCompletely ? tr.desbloquear : tr.bloquearCompletamente),
+                                                  ],
+                                                ),
+                                              ),
+                                              PopupMenuItem(
+                                                value: 'delete',
+                                                child: Row(
+                                                  children: [
+                                                    Icon(Icons.delete_outline, color: tokens.danger, size: 16),
+                                                    const SizedBox(width: 8),
+                                                    Text(tr.removerSessao),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ],
                                       );
@@ -1607,130 +1426,367 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         IconButton(
-                                          visualDensity: VisualDensity.compact,
-                                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                                          tooltip: isExpanded ? tr.recolherItens : tr.expandirItens,
+                                          key: ValueKey('rule_expand_${rule.entityId}'),
+                                          tooltip: isExpanded ? tr.recolherItensDaSessao : tr.expandirParaVerTodosOsApps,
                                           icon: Icon(
                                             isExpanded ? Icons.expand_less : Icons.expand_more,
-                                            color: Colors.tealAccent,
+                                            color: tokens.primary,
                                           ),
                                           onPressed: () {
                                             setState(() {
                                               if (isExpanded) {
-                                                _expandedWhitelistIds.remove(group.groupId);
+                                                _expandedRuleIds.remove(rule.entityId);
                                               } else {
-                                                _expandedWhitelistIds.add(group.groupId);
+                                                _expandedRuleIds.add(rule.entityId);
                                               }
                                             });
                                           },
                                         ),
                                         IconButton(
-                                          visualDensity: VisualDensity.compact,
-                                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                                          tooltip: tr.editarGrupoDeListaBranca,
-                                          icon: const Icon(Icons.edit_outlined, color: Colors.cyanAccent),
-                                          onPressed: () => _openAddWhitelistDialog(group),
+                                          key: ValueKey('rule_edit_${rule.entityId}'),
+                                          tooltip: _editarGrupoLabel(context),
+                                          icon: Icon(Icons.edit_outlined, color: tokens.primary),
+                                          onPressed: () => _editRule(rule),
                                         ),
                                         IconButton(
-                                          visualDensity: VisualDensity.compact,
-                                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                                          tooltip: tr.removerGrupoDeListaBranca,
-                                          icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                                          onPressed: () => _deleteWhitelist(group.groupId),
+                                          tooltip: isSelected ? tr.sessaoSelecionada : tr.focarNoDashboard,
+                                          icon: Icon(
+                                            isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                                            color: isSelected ? tokens.primary : tokens.mutedText,
+                                          ),
+                                          onPressed: () => widget.onSelectEntity(rule.entityId),
+                                        ),
+                                        IconButton(
+                                          tooltip: rule.isBlockedCompletely ? tr.desbloquear : tr.bloquearCompletamente,
+                                          icon: Icon(
+                                            rule.isBlockedCompletely ? Icons.lock : Icons.lock_open,
+                                            color: rule.isBlockedCompletely ? tokens.danger : tokens.success,
+                                          ),
+                                          onPressed: () => _toggleBlock(rule.entityId, rule.isBlockedCompletely),
+                                        ),
+                                        IconButton(
+                                          tooltip: tr.removerSessao,
+                                          icon: Icon(Icons.delete_outline, color: tokens.mutedText),
+                                          onPressed: () => _deleteRule(rule.entityId),
                                         ),
                                       ],
                                     );
                                   },
                                 ),
-                                ],
-                              ),
-                              if (isExpanded) ...[
-                                const SizedBox(height: 10),
-                                const Divider(color: Colors.white12, height: 1),
-                                const SizedBox(height: 10),
-                                if (appsList.isNotEmpty) ...[
-                                  Text(
-                                    tr.aplicativosProtegidosP0(appsList.length),
-                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.purpleAccent),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: appsList.map((appItem) {
-                                      return Container(
-                                        margin: const EdgeInsets.only(bottom: 6),
-                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                        decoration: BoxDecoration(
-                                          color: Colors.teal.shade900.withValues(alpha: 0.25),
-                                          borderRadius: BorderRadius.circular(8),
-                                          border: Border.all(color: Colors.tealAccent.withValues(alpha: 0.3)),
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            const Icon(Icons.shield, size: 16, color: Colors.tealAccent),
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Text(
-                                                appItem.name,
-                                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                            IconButton(
-                                              tooltip: tr.removerP0DaListaBranca(appItem.name),
-                                              icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
-                                              onPressed: () => _removeAppFromWhitelist(group, appItem.raw, appItem.name),
-                                            ),
-                                          ],
-                                        ),
-                                      );
-                                    }).toList(),
-                                  ),
-                                  const SizedBox(height: 8),
-                                ],
-                                if (sitesList.isNotEmpty) ...[
-                                  Text(
-                                    tr.sitesEPalavrasProtegidosP0(sitesList.length),
-                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.lightBlueAccent),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 6,
-                                    children: sitesList.map((site) {
-                                      return Chip(
-                                        backgroundColor: Colors.blue.shade900.withValues(alpha: 0.4),
-                                        avatar: const Icon(Icons.public, size: 14, color: Colors.lightBlueAccent),
-                                        label: Text(site, style: const TextStyle(fontSize: 12, color: Colors.white)),
-                                      );
-                                    }).toList(),
-                                  ),
-                                ],
-                                if (_whitelistYoutubeTypeLabels(group).isNotEmpty) ...[
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    tr.tiposDoYoutubePermitidosP0(_whitelistYoutubeTypeLabels(group).length),
-                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.redAccent),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 6,
-                                    children: _whitelistYoutubeTypeLabels(group).map((label) {
-                                      return Chip(
-                                        backgroundColor: Colors.red.shade900.withValues(alpha: 0.35),
-                                        avatar: const Icon(Icons.play_circle_outline, size: 14, color: Colors.redAccent),
-                                        label: Text(label, style: const TextStyle(fontSize: 12, color: Colors.white)),
-                                      );
-                                    }).toList(),
-                                  ),
-                                ],
                               ],
+                            ),
+                            if (isExpanded) ...[
+                              const SizedBox(height: 10),
+                              Divider(color: tokens.border, height: 1),
+                              const SizedBox(height: 10),
+                              if (appsList.isNotEmpty) ...[
+                                Text(
+                                  tr.aplicativosBloqueadosP0(appsList.length),
+                                  style: context.text.labelMedium?.copyWith(
+                                    fontWeight: FontWeight.bold,
+                                    color: tokens.accent,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: appsList.map((appItem) {
+                                    return Container(
+                                      margin: const EdgeInsets.only(bottom: 6),
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                      decoration: BoxDecoration(
+                                        color: tokens.accent.withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(tokens.radiusSm),
+                                        border: Border.all(color: tokens.accent.withValues(alpha: 0.3)),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Icon(Icons.apps, size: 16, color: tokens.accent),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Text(
+                                              appItem.name,
+                                              style: context.text.bodyMedium?.copyWith(
+                                                fontWeight: FontWeight.w600,
+                                                color: tokens.text,
+                                              ),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: tr.removerP0DoGrupoAntiCheat(appItem.name),
+                                            icon: Icon(Icons.delete_outline, size: 18, color: tokens.danger),
+                                            onPressed: () => _removeAppFromRule(rule, appItem.raw, appItem.name),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                                const SizedBox(height: 10),
+                              ],
+                              if (sitesList.isNotEmpty) ...[
+                                Text(
+                                  tr.sitesEPalavrasChaveBloqueadosP0(sitesList.length),
+                                  style: context.text.labelMedium?.copyWith(
+                                    fontWeight: FontWeight.bold,
+                                    color: tokens.info,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: sitesList.map((site) {
+                                    return Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: tokens.info.withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(tokens.radiusSm),
+                                        border: Border.all(color: tokens.info.withValues(alpha: 0.4)),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.public, size: 13, color: tokens.info),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            site,
+                                            style: context.text.bodySmall?.copyWith(color: tokens.text),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+                              if (appsList.isEmpty && sitesList.isEmpty)
+                                Text(
+                                  tr.nenhumAplicativoOuSiteListadoNesta,
+                                  style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                                ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWhitelistList() {
+    final tokens = context.tokens;
+    final parsed = _parsedWhitelist;
+
+    return Column(
+      children: [
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: context.space(4), vertical: context.space(3)),
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: context.space(3),
+              runSpacing: context.space(2),
+              children: [
+                Text(
+                  parsed.totalCount > 0 ? '${tr.listaBranca} (${parsed.totalCount})' : tr.listaBranca,
+                  style: context.text.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: tokens.text,
+                  ),
+                ),
+                FilledButton.icon(
+                  key: const ValueKey('add_whitelist_items_button'),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: Text(tr.adicionarItensAListaBranca),
+                  onPressed: _openAddWhitelistDialog,
+                ),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: parsed.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(context.space(4)),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.shield_outlined, size: 48, color: tokens.mutedText),
+                        const SizedBox(height: 12),
+                        Text(
+                          tr.nenhumItemNaListaBranca,
+                          textAlign: TextAlign.center,
+                          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView(
+                  padding: EdgeInsets.symmetric(horizontal: context.space(4), vertical: context.space(2)),
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: tokens.primary.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(tokens.radiusSm),
+                        border: Border.all(color: tokens.primary.withValues(alpha: 0.3)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.shield, color: tokens.primary, size: 20),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              tr.itensProtegidosContraContagemDeTempo,
+                              style: context.text.bodySmall?.copyWith(color: tokens.text),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (parsed.apps.isNotEmpty) ...[
+                      Text(
+                        tr.aplicativosProtegidosP0(parsed.apps.length),
+                        style: context.text.labelMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: tokens.accent,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      ...parsed.apps.map((appItem) {
+                        return Container(
+                          key: ValueKey('whitelist_app_${appItem.raw}'),
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: tokens.accent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(tokens.radiusSm),
+                            border: Border.all(color: tokens.accent.withValues(alpha: 0.3)),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.shield, size: 16, color: tokens.accent),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  appItem.name,
+                                  style: context.text.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: tokens.text,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: tr.removerP0DaListaBranca(appItem.name),
+                                icon: Icon(Icons.delete_outline, size: 18, color: tokens.danger),
+                                onPressed: () => _removeAppFromWhitelist(appItem),
+                              ),
                             ],
                           ),
+                        );
+                      }),
+                      const SizedBox(height: 12),
+                    ],
+                    if (parsed.sites.isNotEmpty) ...[
+                      Text(
+                        tr.sitesEPalavrasProtegidosP0(parsed.sites.length),
+                        style: context.text.labelMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: tokens.info,
                         ),
-                      );
-                    },
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: parsed.sites.map<Widget>((site) {
+                          return Chip(
+                            key: ValueKey('whitelist_site_$site'),
+                            backgroundColor: tokens.info.withValues(alpha: 0.15),
+                            side: BorderSide(color: tokens.info.withValues(alpha: 0.3)),
+                            avatar: Icon(Icons.public, size: 14, color: tokens.info),
+                            label: Text(
+                              site,
+                              style: context.text.bodySmall?.copyWith(color: tokens.text),
+                            ),
+                            deleteIcon: Icon(Icons.close, size: 16, color: tokens.danger),
+                            deleteButtonTooltipMessage: tr.removerP0DaListaBranca(site),
+                            onDeleted: () => _removeSiteFromWhitelist(site),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (parsed.keywords.isNotEmpty) ...[
+                      Text(
+                        'Palavras-chave (${parsed.keywords.length})',
+                        style: context.text.labelMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: tokens.warning,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: parsed.keywords.map<Widget>((kw) {
+                          return Chip(
+                            key: ValueKey('whitelist_kw_$kw'),
+                            backgroundColor: tokens.warning.withValues(alpha: 0.15),
+                            side: BorderSide(color: tokens.warning.withValues(alpha: 0.3)),
+                            avatar: Icon(Icons.vpn_key_outlined, size: 14, color: tokens.warning),
+                            label: Text(
+                              kw,
+                              style: context.text.bodySmall?.copyWith(color: tokens.text),
+                            ),
+                            deleteIcon: Icon(Icons.close, size: 16, color: tokens.danger),
+                            deleteButtonTooltipMessage: tr.removerP0DaListaBranca(kw),
+                            onDeleted: () => _removeKeywordFromWhitelist(kw),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (parsed.ytTypes.isNotEmpty) ...[
+                      Text(
+                        tr.tiposDoYoutubePermitidosP0(parsed.ytTypes.length),
+                        style: context.text.labelMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: tokens.danger,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: parsed.ytTypes.map<Widget>((t) {
+                          return Chip(
+                            key: ValueKey('whitelist_yt_${t.type}'),
+                            backgroundColor: tokens.danger.withValues(alpha: 0.15),
+                            side: BorderSide(color: tokens.danger.withValues(alpha: 0.3)),
+                            avatar: Icon(Icons.play_circle_outline, size: 14, color: tokens.danger),
+                            label: Text(
+                              t.label,
+                              style: context.text.bodySmall?.copyWith(color: tokens.text),
+                            ),
+                            deleteIcon: Icon(Icons.close, size: 16, color: tokens.danger),
+                            deleteButtonTooltipMessage: tr.removerP0DaListaBranca(t.label),
+                            onDeleted: () => _removeYtTypeFromWhitelist(t.type, t.label),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ],
                 ),
         ),
       ],

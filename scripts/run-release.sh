@@ -14,8 +14,8 @@ if ! (cd rust && cargo build --release --bin chronos_proxy --bin chronos_vault);
   exit 1
 fi
 
-echo "==> flutter build linux --release"
-if ! flutter build linux --release; then
+echo "==> flutter build linux --no-tree-shake-icons --release"
+if ! flutter build linux --no-tree-shake-icons --release; then
   echo "Falha no build (veja o erro acima). O app não foi reiniciado." >&2
   exit 1
 fi

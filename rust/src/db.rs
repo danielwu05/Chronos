@@ -57,7 +57,9 @@ pub fn init_db(db_path: &str) -> Result<()> {
             ratchet_locked_until_utc INTEGER,
             updated_at_utc INTEGER NOT NULL,
             target_type TEXT NOT NULL DEFAULT 'APP', -- 'APP', 'SITE', 'KEYWORD'
-            pattern TEXT
+            pattern TEXT,
+            reason TEXT,
+            icon TEXT
         );
 
         -- Intervalos consumidos (Modelo União de Intervalos / Deltas)
@@ -147,6 +149,15 @@ pub fn init_db(db_path: &str) -> Result<()> {
             ended_at_utc INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_yt_exempt_type_time ON yt_exempt_intervals (yt_type, started_at_utc);
+
+        -- Lixeira temporária para desfazer exclusão de regras e grupos da lista branca
+        CREATE TABLE IF NOT EXISTS deleted_trash (
+            kind TEXT NOT NULL,
+            id TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            deleted_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (kind, id)
+        );
         "
     )?;
 
@@ -155,6 +166,8 @@ pub fn init_db(db_path: &str) -> Result<()> {
     let _ = conn.execute("ALTER TABLE rules ADD COLUMN pattern TEXT", []);
     let _ = conn.execute("ALTER TABLE rules ADD COLUMN weekend_quota_seconds INTEGER", []);
     let _ = conn.execute("ALTER TABLE rules ADD COLUMN schedule_json TEXT", []);
+    let _ = conn.execute("ALTER TABLE rules ADD COLUMN reason TEXT", []);
+    let _ = conn.execute("ALTER TABLE rules ADD COLUMN icon TEXT", []);
     let _ = conn.execute("ALTER TABLE yt_video_meta ADD COLUMN title TEXT NOT NULL DEFAULT ''", []);
 
     // Remove presets antigos inseridos automaticamente em versões anteriores
@@ -529,10 +542,306 @@ pub fn save_whitelist_group(group_id: &str, display_name: &str, items: &str) -> 
     Ok(())
 }
 
-pub fn delete_whitelist_group(group_id: &str) -> Result<()> {
+pub const TRASH_KIND_RULE: &str = "rule";
+pub const TRASH_KIND_WHITELIST_GROUP: &str = "whitelist_group";
+pub const UNDO_WINDOW_SECS: i64 = 10;
+const TRASH_RETENTION_SECS: i64 = 3600;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct TrashRuleRow {
+    entity_id: String,
+    display_name: String,
+    daily_quota_seconds: i64,
+    is_blocked_completely: i32,
+    mode: String,
+    ratchet_locked_until_utc: Option<i64>,
+    updated_at_utc: i64,
+    target_type: String,
+    pattern: Option<String>,
+    weekend_quota_seconds: Option<i64>,
+    schedule_json: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct TrashUsageIntervalRow {
+    interval_id: String,
+    entity_id: String,
+    device_id: String,
+    started_at_utc: i64,
+    ended_at_utc: i64,
+    synced: i32,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct TrashRulePayload {
+    rule: TrashRuleRow,
+    intervals: Vec<TrashUsageIntervalRow>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct TrashWhitelistGroupPayload {
+    group_id: String,
+    display_name: String,
+    items: String,
+    created_at_utc: i64,
+}
+
+pub fn delete_rule_with_trash(entity_id: &str) -> std::result::Result<(), String> {
+    use rusqlite::OptionalExtension;
+    let now = crate::trusted_time::now_secs();
     {
         let conn = get_conn().lock();
-        conn.execute("DELETE FROM whitelist_groups WHERE group_id = ?1", [group_id])?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM deleted_trash WHERE deleted_at_utc < ?1",
+            [now - TRASH_RETENTION_SECS],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let rule_opt: Option<TrashRuleRow> = tx
+            .query_row(
+                "SELECT entity_id, display_name, daily_quota_seconds, is_blocked_completely,
+                        mode, ratchet_locked_until_utc, updated_at_utc,
+                        COALESCE(target_type, 'APP'), pattern, weekend_quota_seconds, schedule_json,
+                        reason, icon
+                 FROM rules WHERE entity_id = ?1",
+                [entity_id],
+                |row| {
+                    Ok(TrashRuleRow {
+                        entity_id: row.get(0)?,
+                        display_name: row.get(1)?,
+                        daily_quota_seconds: row.get(2)?,
+                        is_blocked_completely: row.get(3)?,
+                        mode: row.get(4)?,
+                        ratchet_locked_until_utc: row.get(5)?,
+                        updated_at_utc: row.get(6)?,
+                        target_type: row.get(7)?,
+                        pattern: row.get(8)?,
+                        weekend_quota_seconds: row.get(9)?,
+                        schedule_json: row.get(10)?,
+                        reason: row.get(11)?,
+                        icon: row.get(12)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if let Some(rule) = rule_opt {
+            let intervals: Vec<TrashUsageIntervalRow> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT interval_id, entity_id, device_id, started_at_utc, ended_at_utc, synced
+                         FROM usage_intervals WHERE entity_id = ?1",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let mapped = stmt
+                    .query_map([entity_id], |row| {
+                        Ok(TrashUsageIntervalRow {
+                            interval_id: row.get(0)?,
+                            entity_id: row.get(1)?,
+                            device_id: row.get(2)?,
+                            started_at_utc: row.get(3)?,
+                            ended_at_utc: row.get(4)?,
+                            synced: row.get(5)?,
+                        })
+                    })
+                    .map_err(|e| e.to_string())?;
+                mapped
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?
+            };
+
+            let payload = TrashRulePayload { rule, intervals };
+            let payload_json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO deleted_trash (kind, id, payload_json, deleted_at_utc)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(kind, id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    deleted_at_utc = excluded.deleted_at_utc",
+                rusqlite::params![TRASH_KIND_RULE, entity_id, payload_json, now],
+            )
+            .map_err(|e| e.to_string())?;
+
+            tx.execute("DELETE FROM usage_intervals WHERE entity_id = ?1", [entity_id])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM rules WHERE entity_id = ?1", [entity_id])
+                .map_err(|e| e.to_string())?;
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    let _ = bump_state_revision();
+    Ok(())
+}
+
+pub fn delete_whitelist_group(group_id: &str) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let now = crate::trusted_time::now_secs();
+    {
+        let conn = get_conn().lock();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM deleted_trash WHERE deleted_at_utc < ?1",
+            [now - TRASH_RETENTION_SECS],
+        )?;
+
+        let group_opt: Option<TrashWhitelistGroupPayload> = tx
+            .query_row(
+                "SELECT group_id, display_name, items, created_at_utc
+                 FROM whitelist_groups WHERE group_id = ?1",
+                [group_id],
+                |row| {
+                    Ok(TrashWhitelistGroupPayload {
+                        group_id: row.get(0)?,
+                        display_name: row.get(1)?,
+                        items: row.get(2)?,
+                        created_at_utc: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        if let Some(group) = group_opt {
+            let payload_json = serde_json::to_string(&group)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            tx.execute(
+                "INSERT INTO deleted_trash (kind, id, payload_json, deleted_at_utc)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(kind, id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    deleted_at_utc = excluded.deleted_at_utc",
+                rusqlite::params![TRASH_KIND_WHITELIST_GROUP, group_id, payload_json, now],
+            )?;
+            tx.execute("DELETE FROM whitelist_groups WHERE group_id = ?1", [group_id])?;
+        }
+
+        tx.commit()?;
+    }
+    let _ = bump_state_revision();
+    Ok(())
+}
+
+pub fn restore_deleted(kind: &str, id: &str) -> std::result::Result<(), String> {
+    use rusqlite::OptionalExtension;
+    let now = crate::trusted_time::now_secs();
+    {
+        let conn = get_conn().lock();
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+
+        let entry: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT payload_json, deleted_at_utc FROM deleted_trash WHERE kind = ?1 AND id = ?2",
+                [kind, id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let (payload_json, deleted_at_utc) = entry
+            .ok_or_else(|| "Item excluído não encontrado para restaurar.".to_string())?;
+
+        if now - deleted_at_utc > UNDO_WINDOW_SECS {
+            return Err("O prazo de 10 segundos para desfazer expirou.".to_string());
+        }
+
+        match kind {
+            TRASH_KIND_RULE => {
+                let payload: TrashRulePayload =
+                    serde_json::from_str(&payload_json).map_err(|e| e.to_string())?;
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM rules WHERE entity_id = ?1)",
+                        [&payload.rule.entity_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if exists {
+                    return Err("Já existe uma regra com esse identificador; restauração cancelada.".to_string());
+                }
+
+                tx.execute(
+                    "INSERT INTO rules (
+                        entity_id, display_name, daily_quota_seconds, is_blocked_completely,
+                        mode, ratchet_locked_until_utc, updated_at_utc, target_type, pattern,
+                        weekend_quota_seconds, schedule_json, reason, icon
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    rusqlite::params![
+                        payload.rule.entity_id,
+                        payload.rule.display_name,
+                        payload.rule.daily_quota_seconds,
+                        payload.rule.is_blocked_completely,
+                        payload.rule.mode,
+                        payload.rule.ratchet_locked_until_utc,
+                        payload.rule.updated_at_utc,
+                        payload.rule.target_type,
+                        payload.rule.pattern,
+                        payload.rule.weekend_quota_seconds,
+                        payload.rule.schedule_json,
+                        payload.rule.reason,
+                        payload.rule.icon,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+
+                for interval in &payload.intervals {
+                    tx.execute(
+                        "INSERT INTO usage_intervals (
+                            interval_id, entity_id, device_id, started_at_utc, ended_at_utc, synced
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        rusqlite::params![
+                            interval.interval_id,
+                            interval.entity_id,
+                            interval.device_id,
+                            interval.started_at_utc,
+                            interval.ended_at_utc,
+                            interval.synced,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            TRASH_KIND_WHITELIST_GROUP => {
+                let payload: TrashWhitelistGroupPayload =
+                    serde_json::from_str(&payload_json).map_err(|e| e.to_string())?;
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM whitelist_groups WHERE group_id = ?1)",
+                        [&payload.group_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if exists {
+                    return Err("Já existe um grupo da lista branca com esse identificador; restauração cancelada.".to_string());
+                }
+
+                tx.execute(
+                    "INSERT INTO whitelist_groups (group_id, display_name, items, created_at_utc)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        payload.group_id,
+                        payload.display_name,
+                        payload.items,
+                        payload.created_at_utc,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            _ => return Err("Tipo desconhecido na lixeira.".to_string()),
+        }
+
+        tx.execute(
+            "DELETE FROM deleted_trash WHERE kind = ?1 AND id = ?2",
+            [kind, id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        tx.commit().map_err(|e| e.to_string())?;
     }
     let _ = bump_state_revision();
     Ok(())
@@ -789,6 +1098,30 @@ pub fn set_theme_mode(mode: &str) -> bool {
     .is_ok()
 }
 
+pub fn get_ui_style() -> String {
+    let conn = get_conn().lock();
+    conn.query_row(
+        "SELECT value FROM app_config WHERE key = 'ui_style'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or_default()
+}
+
+pub fn set_ui_style(style: &str) -> bool {
+    let conn = get_conn().lock();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    conn.execute(
+        "INSERT INTO app_config (key, value, updated_at_utc) VALUES ('ui_style', ?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = ?1, updated_at_utc = ?2",
+        (style, now),
+    )
+    .is_ok()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -852,6 +1185,8 @@ pub struct FocusFilters {
     // YouTube
     #[serde(default = "default_true")]
     pub yt_block_shorts: bool,
+    #[serde(default = "default_true")]
+    pub yt_block_playables: bool,
     #[serde(default)]
     pub yt_educational_mode: bool,
     #[serde(default)]
@@ -961,6 +1296,7 @@ impl Default for FocusFilters {
             block_notifications: false,
 
             yt_block_shorts: true,
+            yt_block_playables: true,
             yt_educational_mode: false,
             yt_block_sidebar: false,
             yt_block_comments: false,
@@ -1119,6 +1455,13 @@ pub fn set_focus_filters_checked(
     normalized.launcher_blocked_tags =
         crate::steam_api::canonicalize_tags_to_english(&normalized.launcher_blocked_tags);
     validate_focus_filters_anti_cheat(&current, &normalized, anti_cheat_active)?;
+    if anti_cheat_active
+        && current.global_grayscale
+        && !normalized.global_grayscale
+        && crate::grayscale::is_browser_enforced_now()
+    {
+        return Err("Modo Anti-Burla está ativo! Não é possível desligar os tons de cinza.".to_string());
+    }
     {
         let before = crate::conflicts::load_current();
         let mut after = before.clone();
@@ -1126,8 +1469,271 @@ pub fn set_focus_filters_checked(
         crate::conflicts::check_new(&before, &after)?;
     }
     if set_focus_filters(&normalized) {
+        if !anti_cheat_active && current.global_grayscale && !normalized.global_grayscale {
+            crate::grayscale::on_browser_filter_disabled();
+        } else if !current.global_grayscale && normalized.global_grayscale {
+            crate::grayscale::on_browser_filter_enabled();
+        }
         Ok(normalized)
     } else {
         Err("Falha ao salvar filtros de foco no banco de dados.".to_string())
+    }
+}
+
+fn default_rule_mode() -> String {
+    "SELF_CONTROL".to_string()
+}
+
+fn default_target_type() -> String {
+    "APP".to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BackupRuleRecord {
+    pub entity_id: String,
+    pub display_name: String,
+    pub daily_quota_seconds: i64,
+    #[serde(default)]
+    pub is_blocked_completely: bool,
+    #[serde(default = "default_rule_mode")]
+    pub mode: String,
+    #[serde(default = "default_target_type")]
+    pub target_type: String,
+    #[serde(default)]
+    pub pattern: String,
+    #[serde(default)]
+    pub weekend_quota_seconds: Option<i64>,
+    #[serde(default)]
+    pub schedule_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BackupWhitelistRecord {
+    pub group_id: String,
+    pub display_name: String,
+    pub items: String,
+    #[serde(default)]
+    pub created_at_utc: i64,
+}
+
+/// Reads all rules in a deterministic order for settings backup.
+pub fn get_all_rules_for_backup() -> Vec<BackupRuleRecord> {
+    let Some(conn_mutex) = try_get_conn() else {
+        return Vec::new();
+    };
+    let conn = conn_mutex.lock();
+    let mut stmt = match conn.prepare(
+        "SELECT entity_id, display_name, daily_quota_seconds, is_blocked_completely, mode,
+                COALESCE(target_type, 'APP'), COALESCE(pattern, ''), weekend_quota_seconds, schedule_json,
+                reason, icon
+         FROM rules
+         ORDER BY entity_id ASC",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let rows = stmt.query_map([], |row| {
+        Ok(BackupRuleRecord {
+            entity_id: row.get(0)?,
+            display_name: row.get(1)?,
+            daily_quota_seconds: row.get(2)?,
+            is_blocked_completely: row.get::<_, i32>(3)? == 1,
+            mode: row.get(4)?,
+            target_type: row.get(5)?,
+            pattern: row.get(6)?,
+            weekend_quota_seconds: row.get(7)?,
+            schedule_json: row.get(8)?,
+            reason: row.get(9)?,
+            icon: row.get(10)?,
+        })
+    });
+    match rows {
+        Ok(mapped) => mapped.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Reads only allow-listed `app_config` entries in deterministic key order.
+pub fn get_config_entries_by_allowlist(
+    allowlist: &[&str],
+) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(conn_mutex) = try_get_conn() else {
+        return out;
+    };
+    let conn = conn_mutex.lock();
+    let mut stmt = match conn.prepare("SELECT key, value FROM app_config ORDER BY key ASC") {
+        Ok(s) => s,
+        Err(_) => return out,
+    };
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
+    if let Ok(mapped) = rows {
+        for (k, v) in mapped.flatten() {
+            if allowlist.contains(&k.as_str()) {
+                out.insert(k, v);
+            }
+        }
+    }
+    out
+}
+
+/// Formats a UTC epoch timestamp as local `YYYYMMDD-HHMM` using SQLite localtime.
+pub fn format_local_backup_stamp(ts_utc: i64) -> String {
+    if let Some(conn_mutex) = try_get_conn() {
+        let conn = conn_mutex.lock();
+        if let Ok(stamp) = conn.query_row(
+            "SELECT strftime('%Y%m%d-%H%M', ?1, 'unixepoch', 'localtime')",
+            [ts_utc],
+            |r| r.get::<_, String>(0),
+        ) {
+            if !stamp.is_empty() {
+                return stamp;
+            }
+        }
+    }
+    format!("{ts_utc}")
+}
+
+/// Atomically upserts rules, whitelist groups, and allow-listed `app_config` entries
+/// inside a single transaction, leaving existing unmatched rows and non-exported state intact.
+pub fn apply_backup_import(
+    rules: &[BackupRuleRecord],
+    whitelist_groups: &[BackupWhitelistRecord],
+    config_entries: &[(String, String)],
+) -> Result<(usize, usize, usize)> {
+    // Trusted clock: moving the system clock forward must not expire a ratchet during import.
+    let now = crate::trusted_time::now_secs();
+    {
+        let conn = get_conn().lock();
+        let tx = conn.unchecked_transaction()?;
+        for rule in rules {
+            let mode = if rule.mode.trim() == "PARENTAL" {
+                "PARENTAL"
+            } else {
+                "SELF_CONTROL"
+            };
+            let target_type = if rule.target_type.trim().is_empty() {
+                "APP"
+            } else {
+                rule.target_type.trim()
+            };
+            let blocked: i32 = if rule.is_blocked_completely { 1 } else { 0 };
+            let quota = rule.daily_quota_seconds.max(0);
+            tx.execute(
+                "INSERT INTO rules (
+                    entity_id, display_name, daily_quota_seconds, is_blocked_completely,
+                    mode, updated_at_utc, target_type, pattern, weekend_quota_seconds, schedule_json,
+                    reason, icon
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 -- A rule under an active ratchet may only be tightened by an import
+                 -- (same promise as update_quota_ratchet): smaller quotas, never unblocked,
+                 -- and its matching (target/pattern/mode) and schedule are kept.
+                 ON CONFLICT(entity_id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    daily_quota_seconds = CASE WHEN COALESCE(rules.ratchet_locked_until_utc, 0) > ?6
+                        THEN MIN(rules.daily_quota_seconds, excluded.daily_quota_seconds)
+                        ELSE excluded.daily_quota_seconds END,
+                    is_blocked_completely = CASE WHEN COALESCE(rules.ratchet_locked_until_utc, 0) > ?6
+                        THEN MAX(rules.is_blocked_completely, excluded.is_blocked_completely)
+                        ELSE excluded.is_blocked_completely END,
+                    mode = CASE WHEN COALESCE(rules.ratchet_locked_until_utc, 0) > ?6
+                        THEN rules.mode ELSE excluded.mode END,
+                    updated_at_utc = excluded.updated_at_utc,
+                    target_type = CASE WHEN COALESCE(rules.ratchet_locked_until_utc, 0) > ?6
+                        THEN rules.target_type ELSE excluded.target_type END,
+                    pattern = CASE WHEN COALESCE(rules.ratchet_locked_until_utc, 0) > ?6
+                        THEN rules.pattern ELSE excluded.pattern END,
+                    weekend_quota_seconds = CASE WHEN COALESCE(rules.ratchet_locked_until_utc, 0) > ?6
+                        THEN CASE WHEN rules.weekend_quota_seconds IS NULL
+                                    THEN CASE WHEN excluded.weekend_quota_seconds IS NULL THEN NULL
+                                         ELSE MIN(rules.daily_quota_seconds, excluded.weekend_quota_seconds) END
+                                  WHEN excluded.weekend_quota_seconds IS NULL THEN rules.weekend_quota_seconds
+                                  ELSE MIN(rules.weekend_quota_seconds, excluded.weekend_quota_seconds) END
+                        ELSE excluded.weekend_quota_seconds END,
+                    schedule_json = CASE WHEN COALESCE(rules.ratchet_locked_until_utc, 0) > ?6
+                        THEN rules.schedule_json ELSE excluded.schedule_json END,
+                    reason = excluded.reason,
+                    icon = excluded.icon",
+                rusqlite::params![
+                    rule.entity_id.trim(),
+                    rule.display_name.trim(),
+                    quota,
+                    blocked,
+                    mode,
+                    now,
+                    target_type,
+                    rule.pattern,
+                    rule.weekend_quota_seconds,
+                    rule.schedule_json,
+                    rule.reason,
+                    rule.icon
+                ],
+            )?;
+        }
+        for group in whitelist_groups {
+            let created = if group.created_at_utc > 0 {
+                group.created_at_utc
+            } else {
+                now
+            };
+            tx.execute(
+                "INSERT INTO whitelist_groups (group_id, display_name, items, created_at_utc)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(group_id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    items = excluded.items",
+                rusqlite::params![
+                    group.group_id.trim(),
+                    group.display_name.trim(),
+                    group.items.trim(),
+                    created
+                ],
+            )?;
+        }
+        for (key, value) in config_entries {
+            tx.execute(
+                "INSERT INTO app_config (key, value, updated_at_utc)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at_utc = excluded.updated_at_utc",
+                rusqlite::params![key, value, now],
+            )?;
+        }
+        tx.commit()?;
+    }
+    let _ = bump_state_revision();
+    Ok((rules.len(), whitelist_groups.len(), config_entries.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_style_round_trips() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp_dir = std::env::temp_dir();
+        let db_file = temp_dir.join(format!(
+            "chronos_ui_style_test_{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let db_path = db_file.to_str().unwrap();
+
+        assert!(init_db(db_path).is_ok());
+
+        assert_eq!(get_ui_style(), "");
+        assert!(set_ui_style("aurora"));
+        assert_eq!(get_ui_style(), "aurora");
+
+        let _ = std::fs::remove_file(db_file);
     }
 }

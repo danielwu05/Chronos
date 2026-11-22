@@ -17,15 +17,15 @@ pub struct HolidayQuotaDto {
 
 fn feedback(res: Result<(), String>, ok: &str) -> ActionFeedback {
     match res {
-        Ok(()) => ActionFeedback { success: true, message: ok.to_string() },
-        Err(message) => ActionFeedback { success: false, message },
+        Ok(()) => ActionFeedback { success: true, message: crate::i18n::tr_msg(ok) },
+        Err(message) => ActionFeedback { success: false, message: crate::i18n::tr_msg(&message) },
     }
 }
 
 /// Name of today's holiday (national, optional or custom), if any.
 #[flutter_rust_bridge::frb(sync)]
 pub fn get_today_holiday() -> Option<String> {
-    crate::holidays::holiday_name(crate::holidays::today_local())
+    crate::holidays::holiday_name(crate::holidays::today_local()).map(|n| crate::i18n::tr_msg(&n))
 }
 
 #[flutter_rust_bridge::frb(sync)]

@@ -2,6 +2,8 @@ import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
 
 import '../src/rust/api/youtube.dart';
+import '../theme/breakpoints.dart';
+import '../theme/theme_context.dart';
 
 /// Edits user rules that assign a YouTube content type by channel or keyword
 /// (e.g. "Flow Podcast" -> Podcasts, or a new type "Minecraft" by keyword).
@@ -88,24 +90,33 @@ class _YoutubeCustomTypesDialogState extends State<YoutubeCustomTypesDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final isCompact = ChronosBreakpoint.of(context) == ChronosBreakpoint.compact;
+
     return AlertDialog(
       title: Text(tr.tiposDoYoutubePorCanalOu),
-      content: SizedBox(
-        width: 560,
+      insetPadding: isCompact
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               tr.exCanalFlowPodcastContaComo,
-              style: TextStyle(fontSize: 13, color: Colors.white70, height: 1.4),
+              style: context.text.bodyMedium?.copyWith(
+                color: tokens.mutedText,
+                height: 1.4,
+              ),
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: context.space(3)),
             Flexible(
               child: ListView.separated(
                 shrinkWrap: true,
                 itemCount: _rules.length,
-                separatorBuilder: (_, _) => const Divider(height: 20),
+                separatorBuilder: (_, _) => Divider(height: context.space(5)),
                 itemBuilder: (_, i) {
                   final r = _rules[i];
                   return Column(
@@ -124,7 +135,7 @@ class _YoutubeCustomTypesDialogState extends State<YoutubeCustomTypesDialog> {
                             ),
                           ),
                           if (r.typeId == _newType) ...[
-                            const SizedBox(width: 8),
+                            SizedBox(width: context.space(2)),
                             Expanded(
                               child: TextField(
                                 controller: r.name,
@@ -134,7 +145,7 @@ class _YoutubeCustomTypesDialogState extends State<YoutubeCustomTypesDialog> {
                           ],
                           IconButton(
                             tooltip: tr.remover,
-                            icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                            icon: Icon(Icons.delete_outline, color: tokens.danger),
                             onPressed: () => setState(() => _rules.removeAt(i)),
                           ),
                         ],
@@ -152,7 +163,7 @@ class _YoutubeCustomTypesDialogState extends State<YoutubeCustomTypesDialog> {
                 },
               ),
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: context.space(2)),
             TextButton.icon(
               icon: const Icon(Icons.add),
               label: Text(tr.adicionarRegra),
@@ -160,8 +171,11 @@ class _YoutubeCustomTypesDialogState extends State<YoutubeCustomTypesDialog> {
             ),
             if (_error != null)
               Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(_error!, style: const TextStyle(color: Colors.redAccent)),
+                padding: EdgeInsets.only(top: context.space(2)),
+                child: Text(
+                  _error!,
+                  style: context.text.bodyMedium?.copyWith(color: tokens.danger),
+                ),
               ),
           ],
         ),

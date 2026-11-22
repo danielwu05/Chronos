@@ -15,6 +15,15 @@ pub struct AdultFilterDto {
     pub image_ai: bool,
     /// Whole-screen image AI (any app; Hyprland only).
     pub screen_ai: bool,
+    /// Whole-screen image AI mode: `"cover"` or `"censor"`.
+    pub screen_mode: String,
+    /// Whole-screen image AI sensitivity: `"explicit"`, `"balanced"`, `"strict"`, or `"custom"`.
+    pub screen_sensitivity: String,
+    /// Per-category thresholds for whole-screen image AI (0.30..=0.95).
+    pub screen_threshold_porn: f64,
+    pub screen_threshold_hentai: f64,
+    pub screen_threshold_sexy: f64,
+    pub screen_threshold_combined: f64,
     /// Parental mode keeps the filter always on (UI hides the off switch).
     pub parental_forced: bool,
     /// Number of adult domains currently loaded from the public list.
@@ -50,6 +59,12 @@ pub fn get_adult_filter() -> AdultFilterDto {
         dns_provider: s.dns_provider,
         image_ai: s.image_ai,
         screen_ai: s.screen_ai,
+        screen_mode: s.screen_mode,
+        screen_sensitivity: s.screen_sensitivity,
+        screen_threshold_porn: s.screen_threshold_porn,
+        screen_threshold_hentai: s.screen_threshold_hentai,
+        screen_threshold_sexy: s.screen_threshold_sexy,
+        screen_threshold_combined: s.screen_threshold_combined,
         parental_forced: crate::adult::is_parental_mode(),
         domain_list_size: crate::adult::domain_list_size() as i64,
     }
@@ -69,10 +84,19 @@ pub fn save_adult_filter(filter: AdultFilterDto) -> ActionFeedback {
         dns_provider: filter.dns_provider,
         image_ai: filter.image_ai,
         screen_ai: filter.screen_ai,
+        screen_mode: filter.screen_mode,
+        screen_sensitivity: filter.screen_sensitivity,
+        screen_threshold_porn: filter.screen_threshold_porn,
+        screen_threshold_hentai: filter.screen_threshold_hentai,
+        screen_threshold_sexy: filter.screen_threshold_sexy,
+        screen_threshold_combined: filter.screen_threshold_combined,
     };
     match crate::adult::save_settings(next, anti_cheat) {
-        Ok(()) => ActionFeedback { success: true, message: "Filtro de conteúdo adulto salvo.".to_string() },
-        Err(message) => ActionFeedback { success: false, message },
+        Ok(()) => {
+            crate::api::simple::trigger_daemon_nudge();
+            ActionFeedback { success: true, message: crate::i18n::tr_msg("Filtro de conteúdo adulto salvo.") }
+        }
+        Err(message) => ActionFeedback { success: false, message: crate::i18n::tr_msg(&message) },
     }
 }
 
@@ -88,11 +112,11 @@ pub fn get_adult_attempts(limit: u32) -> Vec<AdultAttemptDto> {
 pub fn get_dns_providers() -> Vec<DnsProviderDto> {
     crate::adult::DNS_PROVIDERS
         .iter()
-        .map(|(id, label)| DnsProviderDto { id: id.to_string(), label: label.to_string() })
+        .map(|(id, label)| DnsProviderDto { id: id.to_string(), label: crate::i18n::tr_msg(label) })
         .collect()
 }
 
-/// Incognito/private + guest browsing block (default on).
+/// Incognito/private browsing block (default on).
 #[flutter_rust_bridge::frb(sync)]
 pub fn get_private_browsing_block() -> bool {
     crate::adult::private_browsing_blocked()
@@ -103,9 +127,34 @@ pub fn get_private_browsing_block() -> bool {
 pub fn set_private_browsing_block(blocked: bool) -> ActionFeedback {
     let anti_cheat = crate::engine::get_anti_cheat_state().is_active;
     match crate::adult::set_private_browsing_blocked(blocked, anti_cheat) {
-        Ok(true) => ActionFeedback { success: true, message: crate::adult::INCOGNITO_ACCESS_HELP.to_string() },
-        Ok(false) => ActionFeedback { success: true, message: String::new() },
-        Err(message) => ActionFeedback { success: false, message },
+        Ok(true) => {
+            crate::api::simple::trigger_daemon_nudge();
+            ActionFeedback { success: true, message: crate::i18n::tr_msg(crate::adult::INCOGNITO_ACCESS_HELP) }
+        }
+        Ok(false) => {
+            crate::api::simple::trigger_daemon_nudge();
+            ActionFeedback { success: true, message: String::new() }
+        }
+        Err(message) => ActionFeedback { success: false, message: crate::i18n::tr_msg(&message) },
+    }
+}
+
+/// Guest mode + new profile block in Chromium browsers (default on).
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_guest_mode_block() -> bool {
+    crate::adult::guest_mode_blocked()
+}
+
+/// Saves the guest mode block choice; turning it off is refused under anti-cheat.
+/// The caller then applies it system-wide through the guard (`set-guest`).
+pub fn set_guest_mode_block(blocked: bool) -> ActionFeedback {
+    let anti_cheat = crate::engine::get_anti_cheat_state().is_active;
+    match crate::adult::set_guest_mode_blocked(blocked, anti_cheat) {
+        Ok(()) => {
+            crate::api::simple::trigger_daemon_nudge();
+            ActionFeedback { success: true, message: String::new() }
+        }
+        Err(message) => ActionFeedback { success: false, message: crate::i18n::tr_msg(&message) },
     }
 }
 
@@ -161,6 +210,8 @@ pub struct ScreenAlertDto {
     pub name: String,
     /// For `app`: quota | window | forced | penalty | leisure
     pub reason: String,
+    /// Hyprland window address (for `adult`, e.g. `0x55...`) so the user can close it.
+    pub address: String,
 }
 
 /// Last screen alert (the app shows a full-screen cover when `seq` changes).
@@ -177,5 +228,6 @@ pub fn get_screen_alert() -> ScreenAlertDto {
         kind: s("kind"),
         name: s("name"),
         reason: s("reason"),
+        address: s("address"),
     }
 }

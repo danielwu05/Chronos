@@ -7,7 +7,11 @@
 // ignore_for_file: argument_type_not_assignable
 
 import 'api/adult.dart';
+import 'api/backup.dart';
+import 'api/grayscale.dart';
+import 'api/history.dart';
 import 'api/holidays.dart';
+import 'api/pomodoro.dart';
 import 'api/simple.dart';
 import 'api/tamper.dart';
 import 'api/updater.dart';
@@ -55,6 +59,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AntiCheatStateDto dco_decode_anti_cheat_state_dto(dynamic raw);
 
   @protected
+  BackupFileDto dco_decode_backup_file_dto(dynamic raw);
+
+  @protected
+  BackupResult dco_decode_backup_result(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -64,10 +74,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FocusFiltersDto dco_decode_box_autoadd_focus_filters_dto(dynamic raw);
 
   @protected
+  GrayscaleConfigDto dco_decode_box_autoadd_grayscale_config_dto(dynamic raw);
+
+  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
   LauncherGameDto dco_decode_box_autoadd_launcher_game_dto(dynamic raw);
+
+  @protected
+  TimeLeftDto dco_decode_box_autoadd_time_left_dto(dynamic raw);
 
   @protected
   ConflictDto dco_decode_conflict_dto(dynamic raw);
@@ -97,6 +113,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FocusFiltersDto dco_decode_focus_filters_dto(dynamic raw);
 
   @protected
+  GrayscaleConfigDto dco_decode_grayscale_config_dto(dynamic raw);
+
+  @protected
   HolidayDto dco_decode_holiday_dto(dynamic raw);
 
   @protected
@@ -122,6 +141,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<AdultAttemptDto> dco_decode_list_adult_attempt_dto(dynamic raw);
+
+  @protected
+  List<BackupFileDto> dco_decode_list_backup_file_dto(dynamic raw);
 
   @protected
   List<ConflictDto> dco_decode_list_conflict_dto(dynamic raw);
@@ -212,6 +234,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LauncherGameDto? dco_decode_opt_box_autoadd_launcher_game_dto(dynamic raw);
 
   @protected
+  TimeLeftDto? dco_decode_opt_box_autoadd_time_left_dto(dynamic raw);
+
+  @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  PomodoroActionResult dco_decode_pomodoro_action_result(dynamic raw);
+
+  @protected
+  PomodoroStateDto dco_decode_pomodoro_state_dto(dynamic raw);
+
+  @protected
   QuarantineItemDto dco_decode_quarantine_item_dto(dynamic raw);
 
   @protected
@@ -236,13 +270,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SteamTagSuggestionDto dco_decode_steam_tag_suggestion_dto(dynamic raw);
 
   @protected
+  StreakDto dco_decode_streak_dto(dynamic raw);
+
+  @protected
   TagDisplayEntryDto dco_decode_tag_display_entry_dto(dynamic raw);
 
   @protected
   TamperEventDto dco_decode_tamper_event_dto(dynamic raw);
 
   @protected
+  TimeLeftDto dco_decode_time_left_dto(dynamic raw);
+
+  @protected
   TopEntityDto dco_decode_top_entity_dto(dynamic raw);
+
+  @protected
+  int dco_decode_u_16(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -299,6 +342,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BackupFileDto sse_decode_backup_file_dto(SseDeserializer deserializer);
+
+  @protected
+  BackupResult sse_decode_backup_result(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
@@ -312,10 +361,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GrayscaleConfigDto sse_decode_box_autoadd_grayscale_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
   LauncherGameDto sse_decode_box_autoadd_launcher_game_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  TimeLeftDto sse_decode_box_autoadd_time_left_dto(
     SseDeserializer deserializer,
   );
 
@@ -351,6 +410,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FocusFiltersDto sse_decode_focus_filters_dto(SseDeserializer deserializer);
 
   @protected
+  GrayscaleConfigDto sse_decode_grayscale_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   HolidayDto sse_decode_holiday_dto(SseDeserializer deserializer);
 
   @protected
@@ -378,6 +442,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<AdultAttemptDto> sse_decode_list_adult_attempt_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BackupFileDto> sse_decode_list_backup_file_dto(
     SseDeserializer deserializer,
   );
 
@@ -506,6 +575,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  TimeLeftDto? sse_decode_opt_box_autoadd_time_left_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  PomodoroActionResult sse_decode_pomodoro_action_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PomodoroStateDto sse_decode_pomodoro_state_dto(SseDeserializer deserializer);
+
+  @protected
   QuarantineItemDto sse_decode_quarantine_item_dto(
     SseDeserializer deserializer,
   );
@@ -538,6 +623,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  StreakDto sse_decode_streak_dto(SseDeserializer deserializer);
+
+  @protected
   TagDisplayEntryDto sse_decode_tag_display_entry_dto(
     SseDeserializer deserializer,
   );
@@ -546,7 +634,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TamperEventDto sse_decode_tamper_event_dto(SseDeserializer deserializer);
 
   @protected
+  TimeLeftDto sse_decode_time_left_dto(SseDeserializer deserializer);
+
+  @protected
   TopEntityDto sse_decode_top_entity_dto(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -620,6 +714,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_backup_file_dto(BackupFileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_backup_result(BackupResult self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -635,6 +735,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_grayscale_config_dto(
+    GrayscaleConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
     SseSerializer serializer,
@@ -643,6 +749,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_launcher_game_dto(
     LauncherGameDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_time_left_dto(
+    TimeLeftDto self,
     SseSerializer serializer,
   );
 
@@ -689,6 +801,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_grayscale_config_dto(
+    GrayscaleConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_holiday_dto(HolidayDto self, SseSerializer serializer);
 
   @protected
@@ -727,6 +845,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_adult_attempt_dto(
     List<AdultAttemptDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_backup_file_dto(
+    List<BackupFileDto> self,
     SseSerializer serializer,
   );
 
@@ -893,6 +1017,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_time_left_dto(
+    TimeLeftDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pomodoro_action_result(
+    PomodoroActionResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pomodoro_state_dto(
+    PomodoroStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_quarantine_item_dto(
     QuarantineItemDto self,
     SseSerializer serializer,
@@ -935,6 +1083,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_streak_dto(StreakDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_tag_display_entry_dto(
     TagDisplayEntryDto self,
     SseSerializer serializer,
@@ -947,7 +1098,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_time_left_dto(TimeLeftDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_top_entity_dto(TopEntityDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_16(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

@@ -71,8 +71,24 @@ impl Conflict {
 }
 
 fn norm_app(name: &str, exec: &str) -> Option<String> {
-    let e = crate::detector::extract_binary_basename(exec);
-    let key = if !e.is_empty() { e } else { name.trim().to_lowercase() };
+    let raw = if !exec.trim().is_empty() { exec.trim() } else { name.trim() };
+    let lower = raw.to_lowercase();
+    if lower.starts_with("steam://") || lower.starts_with("heroic://") || lower.starts_with("lutris:") {
+        return Some(lower);
+    }
+    if let Some(webapp) = crate::detector::parse_webapp_identity(raw) {
+        if let Some(host) = webapp.host {
+            return Some(format!("webapp:{host}"));
+        }
+        if let Some(wm) = webapp.wm_class {
+            if let Some(h) = crate::detector::extract_url_host(&format!("webapp://{wm}")) {
+                return Some(format!("webapp:{h}"));
+            }
+            return Some(format!("webapp:{wm}"));
+        }
+    }
+    let e = crate::detector::extract_binary_basename(raw);
+    let key = if !e.is_empty() { e } else { raw.trim().to_lowercase() };
     (!key.is_empty()).then_some(key)
 }
 
@@ -329,5 +345,66 @@ mod tests {
         let mut renamed = after.clone();
         renamed.rules[0].name = "Novo nome".into();
         assert!(check_new(&after, &renamed).is_ok());
+    }
+
+    #[test]
+    fn webapp_conflicts_distinguish_apps_by_host_or_wmclass() {
+        let r_discord = rule(
+            "r1",
+            r#"{"apps":[{"name":"Discord","exec":"webapp://discord.com/channels/@me"}],"sites":[]}"#,
+            "[]",
+        );
+        let r_youtube = rule(
+            "r2",
+            r#"{"apps":[{"name":"YouTube","exec":"webapp://youtube.com"}],"sites":[]}"#,
+            "[]",
+        );
+        let no_conflict = Inputs {
+            rules: vec![r_discord.clone(), r_youtube],
+            whitelist: vec![],
+            show_only: None,
+        };
+        assert!(find_conflicts(&no_conflict).is_empty());
+
+        let r_discord_dup = rule(
+            "r3",
+            r#"{"apps":[{"name":"Discord Web","exec":"omarchy-launch-webapp https://discord.com/channels/@me"}],"sites":[]}"#,
+            "[]",
+        );
+        let conflict = Inputs {
+            rules: vec![r_discord, r_discord_dup],
+            whitelist: vec![],
+            show_only: None,
+        };
+        assert!(find_conflicts(&conflict).iter().any(|c| c.kind == "two_blocks"));
+    }
+
+    #[test]
+    fn webapp_and_steam_normalization_matches_keys() {
+        let r_steam1 = rule(
+            "r1",
+            r#"{"apps":[{"name":"Counter-Strike 2","exec":"steam://rungameid/730"}],"sites":[]}"#,
+            "[]",
+        );
+        let r_steam2 = rule(
+            "r2",
+            r#"{"apps":[{"name":"CS2","exec":"steam://rungameid/730"}],"sites":[]}"#,
+            "[]",
+        );
+        let conflict_steam = Inputs {
+            rules: vec![r_steam1, r_steam2],
+            whitelist: vec![],
+            show_only: None,
+        };
+        assert!(find_conflicts(&conflict_steam).iter().any(|c| c.kind == "two_blocks"));
+
+        let r_web1 = rule("w1", r#"{"apps":["webapp://discord.com"],"sites":[]}"#, "[]");
+        let r_web2 = rule("w2", r#"{"apps":[{"name":"Discord","exec":"webapp:discord.com"}],"sites":[]}"#, "[]");
+        let conflict_web = Inputs {
+            rules: vec![r_web1, r_web2],
+            whitelist: vec![],
+            show_only: None,
+        };
+        assert!(find_conflicts(&conflict_web).iter().any(|c| c.kind == "two_blocks"));
     }
 }

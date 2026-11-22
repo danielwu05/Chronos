@@ -729,6 +729,178 @@ async function verifyScript(filePath, urlsToCheck) {
       }
     });
 
+    test('describeBrowserStatus reports outdated, up-to-date, and missing extensions.json truthfully for Firefox', () async {
+      final tmpHome = await Directory.systemTemp.createTemp('chronos_ff_ver_status_');
+      try {
+        final expected = BrowserExtensionInstaller.getExpectedExtensionVersion(homeOverride: tmpHome.path);
+        final firefox = DetectedBrowser(
+          id: 'firefox',
+          name: 'Firefox',
+          family: 'firefox',
+          executable: 'firefox',
+          configDir: '${tmpHome.path}/.mozilla/firefox',
+        );
+
+        // 1. Without extensions.json: does not claim updated/em dia
+        final noExt = BrowserExtensionInstaller.describeBrowserStatus(
+          firefox,
+          homeOverride: tmpHome.path,
+        );
+        expect(noExt.installed, isFalse);
+        expect(noExt.statusLabel, equals('Requer Guard/Proxy'));
+        expect(noExt.statusLabel.toLowerCase(), isNot(contains('atualizad')));
+        expect(noExt.pendingMessage, isNull);
+
+        // 2. Profile with outdated extension version (e.g. 1.0.0 < expected)
+        final profDir = Directory('${tmpHome.path}/.mozilla/firefox/test.default');
+        await profDir.create(recursive: true);
+        final extJsonFile = File('${profDir.path}/extensions.json');
+        await extJsonFile.writeAsString(jsonEncode({
+          'addons': [
+            {
+              'id': ExtensionPackager.firefoxAddonId,
+              'version': '1.0.0',
+              'active': true,
+              'userDisabled': false,
+              'appDisabled': false,
+            }
+          ],
+        }));
+
+        final outdated = BrowserExtensionInstaller.describeBrowserStatus(
+          firefox,
+          homeOverride: tmpHome.path,
+        );
+        expect(outdated.installed, isFalse);
+        expect(outdated.statusLabel, equals('Desatualizada (v1.0.0 → v$expected)'));
+        expect(outdated.pendingMessage, isNotNull);
+        expect(outdated.pendingMessage, contains('1.0.0'));
+        expect(outdated.pendingMessage, contains(expected));
+        expect(
+          BrowserExtensionInstaller.isExtensionInstalledInBrowser(
+            firefox,
+            homeOverride: tmpHome.path,
+          ),
+          isFalse,
+        );
+
+        // 3. Profile with current/expected version
+        await extJsonFile.writeAsString(jsonEncode({
+          'addons': [
+            {
+              'id': ExtensionPackager.firefoxAddonId,
+              'version': expected,
+              'active': true,
+              'userDisabled': false,
+              'appDisabled': false,
+            }
+          ],
+        }));
+
+        final upToDate = BrowserExtensionInstaller.describeBrowserStatus(
+          firefox,
+          homeOverride: tmpHome.path,
+        );
+        expect(upToDate.installed, isTrue);
+        expect(upToDate.statusLabel, equals('Extensão Ativa'));
+        expect(upToDate.pendingMessage, isNull);
+        expect(
+          BrowserExtensionInstaller.isExtensionInstalledInBrowser(
+            firefox,
+            homeOverride: tmpHome.path,
+          ),
+          isTrue,
+        );
+
+        // 4. Proxy healthy + outdated extension -> still reported as outdated (installed=false)
+        final caFile = File('${tmpHome.path}/chronos-proxy-ca.crt');
+        final pacFile = File('${tmpHome.path}/proxy.pac');
+        await caFile.writeAsString('-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n');
+        await pacFile.writeAsString('function FindProxyForURL(url, host) { return "DIRECT"; }');
+        final ffPolFile = File('${tmpHome.path}/ff_policies.json');
+        await ffPolFile.writeAsString(jsonEncode({
+          'policies': {
+            'Certificates': {'Install': [caFile.path]},
+            'Proxy': {'Mode': 'autoConfig', 'AutoConfigURL': 'file://${pacFile.path}'},
+          },
+        }));
+
+        await extJsonFile.writeAsString(jsonEncode({
+          'addons': [
+            {
+              'id': ExtensionPackager.firefoxAddonId,
+              'version': '1.0.0',
+              'active': true,
+              'userDisabled': false,
+              'appDisabled': false,
+            }
+          ],
+        }));
+        final proxyAndOutdated = BrowserExtensionInstaller.describeBrowserStatus(
+          firefox,
+          homeOverride: tmpHome.path,
+          policyPathOverride: ffPolFile.path,
+          sysCaPathOverride: caFile.path,
+          sysPacPathOverride: pacFile.path,
+        );
+        expect(proxyAndOutdated.installed, isFalse);
+        expect(proxyAndOutdated.statusLabel, equals('Desatualizada (v1.0.0 → v$expected)'));
+        expect(proxyAndOutdated.pendingMessage, isNotNull);
+
+        // 5. Proxy healthy + current version -> Extensão + Proxy Ativos (installed=true)
+        await extJsonFile.writeAsString(jsonEncode({
+          'addons': [
+            {
+              'id': ExtensionPackager.firefoxAddonId,
+              'version': expected,
+              'active': true,
+              'userDisabled': false,
+              'appDisabled': false,
+            }
+          ],
+        }));
+        final proxyAndCurrent = BrowserExtensionInstaller.describeBrowserStatus(
+          firefox,
+          homeOverride: tmpHome.path,
+          policyPathOverride: ffPolFile.path,
+          sysCaPathOverride: caFile.path,
+          sysPacPathOverride: pacFile.path,
+        );
+        expect(proxyAndCurrent.installed, isTrue);
+        expect(proxyAndCurrent.statusLabel, equals('Extensão + Proxy Ativos'));
+        expect(proxyAndCurrent.pendingMessage, isNull);
+
+        // 6. Profile with addon loaded but version missing -> installed=false (not green), neutral label
+        await extJsonFile.writeAsString(jsonEncode({
+          'addons': [
+            {
+              'id': ExtensionPackager.firefoxAddonId,
+              'active': true,
+              'userDisabled': false,
+              'appDisabled': false,
+            }
+          ],
+        }));
+        final unversioned = BrowserExtensionInstaller.describeBrowserStatus(
+          firefox,
+          homeOverride: tmpHome.path,
+        );
+        expect(unversioned.installed, isFalse);
+        expect(unversioned.statusLabel, equals('Extensão Ativa'));
+        expect(unversioned.statusLabel.toLowerCase(), isNot(contains('atualizad')));
+        expect(unversioned.pendingMessage, isNull);
+        expect(
+          BrowserExtensionInstaller.isExtensionInstalledInBrowser(
+            firefox,
+            homeOverride: tmpHome.path,
+          ),
+          isFalse,
+        );
+      } finally {
+        await tmpHome.delete(recursive: true);
+      }
+    });
+
     test('cleanupLegacyUserFirefoxPolicies deletes Chronos user policy while preserving non-Chronos policies', () async {
       final tmpHome = await Directory.systemTemp.createTemp('chronos_ff_legacy_');
       try {
@@ -911,7 +1083,14 @@ async function verifyScript(filePath, urlsToCheck) {
         proxyRs.contains('const FOCUS_HUD_PANEL_JS: &str = include_str!("../../chronos_extension/focus_hud_panel.js");'),
         isTrue,
       );
-      expect(proxyRs.contains('ChronosHudPanel'), isTrue);
+      // The page pill was replaced by the desktop pill drawn by the daemon.
+      expect(proxyRs.contains('var hudFactory = null;'), isTrue, reason: 'proxy no longer mounts the page pill');
+      expect(
+        File('chronos_extension/content.js').readAsStringSync().contains('const PAGE_HUD_ENABLED = false;'),
+        isTrue,
+        reason: 'extension no longer mounts the page pill',
+      );
+      expect(File('rust/src/desktop_pill.rs').existsSync(), isTrue);
 
       final popupHtml = File('chronos_extension/popup.html').readAsStringSync();
       expect(
@@ -1326,8 +1505,8 @@ assert.strictEqual(eyeBtn.style.width, eyeBtn.style.height);
 const inputs = collectByTag(hostNode.shadowRoot, "INPUT");
 assert.strictEqual(
   inputs.length,
-  23,
-  "Expected 17 focus toggles + hudAlpha + hudScale + hudHideToEye + launcherEnabled + 2 launcher term inputs"
+  24,
+  "Expected 18 focus toggles + hudAlpha + hudScale + hudHideToEye + launcherEnabled + 2 launcher term inputs"
 );
 
 const alphaInput = inputs.find((i) => i.getAttribute("data-filter-key") === "hudAlpha");
@@ -2235,6 +2414,171 @@ console.log("ANTICHEAT_OFF_SYNC_OK");
       final res = await Process.run('node', ['-e', nodeScript]);
       expect(res.exitCode, equals(0), reason: 'stderr: ${res.stderr}');
       expect(res.stdout.toString(), contains('ANTICHEAT_OFF_SYNC_OK'));
+    });
+
+    test('ExtensionPackager blocks older release from overwriting newer extension metadata while dev repackages', () async {
+      final tmpHome = await Directory.systemTemp.createTemp('chronos_pkg_downgrade_');
+      addTearDown(() async {
+        if (tmpHome.existsSync()) await tmpHome.delete(recursive: true);
+      });
+
+      final projectRoot = ExtensionPackager.findProjectRoot();
+      expect(projectRoot, isNotNull);
+
+      final first = await ExtensionPackager.packageAll(
+        projectRootOverride: projectRoot,
+        homeDirOverride: tmpHome.path,
+        appVersionOverride: '1.2.1',
+      );
+      expect(first.success, isTrue);
+
+      final dataDir = Directory('${tmpHome.path}/.local/share/chronos');
+      final metaFile = File('${dataDir.path}/.ext_build_meta.json');
+      final meta = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+      meta['appVersion'] = '9.9.9';
+      meta['version'] = '1.1.200';
+      await metaFile.writeAsString(jsonEncode(meta), flush: true);
+
+      // Simulate an older release (1.1.1) running with older bundled assets: must not republish.
+      final fakeOldRoot = await Directory.systemTemp.createTemp('chronos_old_release_');
+      addTearDown(() async {
+        if (fakeOldRoot.existsSync()) await fakeOldRoot.delete(recursive: true);
+      });
+      final oldExtDir = Directory('${fakeOldRoot.path}/chronos_extension');
+      await oldExtDir.create(recursive: true);
+      await File('${oldExtDir.path}/manifest.json').writeAsString(
+        '{"manifest_version":3,"name":"Old","version":"1.0.0"}',
+        flush: true,
+      );
+
+      final olderAttempt = await ExtensionPackager.packageAll(
+        projectRootOverride: fakeOldRoot.path,
+        homeDirOverride: tmpHome.path,
+        appVersionOverride: '1.1.1',
+      );
+      expect(olderAttempt.success, isTrue);
+      expect(olderAttempt.version, equals('1.1.200'));
+      final metaAfterOlder = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+      expect(metaAfterOlder['appVersion'], equals('9.9.9'));
+
+      // Dev build (0.0.0-dev) always repackages its local extension sources.
+      final devAttempt = await ExtensionPackager.packageAll(
+        projectRootOverride: fakeOldRoot.path,
+        homeDirOverride: tmpHome.path,
+        appVersionOverride: '0.0.0-dev',
+      );
+      expect(devAttempt.success, isTrue);
+      expect(devAttempt.version, equals('1.1.201'));
+      final metaAfterDev = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+      expect(metaAfterDev['appVersion'], equals('0.0.0-dev'));
+    });
+
+    test('ChronosFocusCore blocks YouTube Playables (/playables redirect and CSS selectors)', () async {
+      final projectRoot = ExtensionPackager.findProjectRoot()!;
+      final nodeScript = '''
+const assert = require("assert");
+require(${jsonEncode('$projectRoot/chronos_extension/focus_filters_core.js')});
+const core = global.ChronosFocusCore;
+
+assert.strictEqual(
+  core.getRedirectTarget({ ytBlockPlayables: true }, "www.youtube.com", "/playables", "https://www.youtube.com"),
+  "https://www.youtube.com/"
+);
+assert.strictEqual(
+  core.getRedirectTarget({ ytBlockPlayables: true }, "www.youtube.com", "/playables/abc", "https://www.youtube.com"),
+  "https://www.youtube.com/"
+);
+assert.strictEqual(
+  core.getRedirectTarget({ ytBlockPlayables: false }, "www.youtube.com", "/playables", "https://www.youtube.com"),
+  null
+);
+const cssOn = core.buildFocusCss({ ytBlockPlayables: true }, "www.youtube.com");
+assert.ok(cssOn.includes('/playables') && cssOn.includes('ytd-mini-game-card-view-model'));
+const cssOff = core.buildFocusCss({ ytBlockPlayables: false }, "www.youtube.com");
+assert.ok(!cssOff.includes('/playables'));
+console.log("PLAYABLES_OK");
+''';
+      final res = await Process.run('node', ['-e', nodeScript]);
+      expect(res.exitCode, equals(0), reason: 'stderr: ${res.stderr}');
+      expect(res.stdout.toString(), contains('PLAYABLES_OK'));
+    });
+
+    test('Firefox update policy, manifest update_url, and signed XPI selection stay consistent', () async {
+      final tmpHome = await Directory.systemTemp.createTemp('chronos_ff_update_test_');
+      final tmpRoot = await Directory.systemTemp.createTemp('chronos_ff_root_test_');
+      addTearDown(() async {
+        if (tmpHome.existsSync()) await tmpHome.delete(recursive: true);
+        if (tmpRoot.existsSync()) await tmpRoot.delete(recursive: true);
+      });
+
+      // 1. Manifest points to HTTPS 4547 update endpoint and guard policy disables built-in-only cert check
+      //    so Firefox accepts the Chronos CA installed via Certificates policy.
+      final ffManifest = jsonDecode(File('chronos_extension_firefox/manifest.json').readAsStringSync())
+          as Map<String, dynamic>;
+      expect(
+        ffManifest['browser_specific_settings']?['gecko']?['update_url'],
+        equals('https://127.0.0.1:4547/extension/firefox-updates.json'),
+      );
+      final guardScript = File('system/guard/chronos-guard').readAsStringSync();
+      expect(guardScript, contains('"extensions.update.requireBuiltInCerts"'));
+      expect(guardScript, contains('"extensions.install.requireBuiltInCerts"'));
+
+      // 2. Helper to build signed/unsigned XPI fixtures
+      Future<void> buildXpi(String outPath, String ver, {required bool signed}) async {
+        final stage = Directory('${tmpRoot.path}/stage_${ver}_$signed');
+        await stage.create(recursive: true);
+        await File('${stage.path}/manifest.json').writeAsString(
+          jsonEncode({'manifest_version': 2, 'name': 'Chronos Test', 'version': ver}),
+        );
+        if (signed) {
+          await Directory('${stage.path}/META-INF').create(recursive: true);
+          await File('${stage.path}/META-INF/mozilla.rsa').writeAsString('MOZ_SIG');
+        }
+        final z = await Process.run('zip', ['-rq', outPath, '.'], workingDirectory: stage.path);
+        expect(z.exitCode, equals(0), reason: '${z.stderr}');
+      }
+
+      // Copy Chrome extension source so packageAll can run against tmpRoot
+      await Directory('${tmpRoot.path}/chronos_extension').create(recursive: true);
+      await File('chronos_extension/manifest.json')
+          .copy('${tmpRoot.path}/chronos_extension/manifest.json');
+      await Directory('${tmpRoot.path}/chronos_extension_firefox').create(recursive: true);
+      await File('chronos_extension_firefox/manifest.json')
+          .copy('${tmpRoot.path}/chronos_extension_firefox/manifest.json');
+
+      final dataDir = Directory('${tmpHome.path}/.local/share/chronos');
+      await dataDir.create(recursive: true);
+      final oldUserSigned = '${dataDir.path}/chronos-signed.xpi';
+      final newerBundledSigned = '${tmpRoot.path}/chronos_extension_firefox/signed.xpi';
+      await buildXpi(oldUserSigned, '1.1.142.1998', signed: true);
+      await buildXpi(newerBundledSigned, '1.1.147.1', signed: true);
+
+      expect(ExtensionPackager.readXpiManifestVersion(File(oldUserSigned)), equals('1.1.142.1998'));
+      expect(ExtensionPackager.readXpiManifestVersion(File(newerBundledSigned)), equals('1.1.147.1'));
+
+      // ExtensionPackager must choose the highest-versioned signed XPI (1.1.147.1 > 1.1.142.1998).
+      final pkg = await ExtensionPackager.packageAll(
+        projectRootOverride: tmpRoot.path,
+        homeDirOverride: tmpHome.path,
+        forceRebuild: true,
+      );
+      expect(pkg.success, isTrue, reason: pkg.message);
+      expect(pkg.xpiPath, isNotNull);
+      expect(ExtensionPackager.xpiHasMozillaSignature(File(pkg.xpiPath!)), isTrue);
+      expect(ExtensionPackager.readXpiManifestVersion(File(pkg.xpiPath!)), equals('1.1.147.1'));
+
+      // BrowserExtensionInstaller must never overwrite a signed profile XPI with an unsigned one.
+      final ffExtDir = Directory('${tmpHome.path}/.mozilla/firefox/test.default/extensions');
+      await ffExtDir.create(recursive: true);
+      final profileXpi = File('${ffExtDir.path}/${ExtensionPackager.firefoxAddonId}.xpi');
+      await File(newerBundledSigned).copy(profileXpi.path);
+
+      // Remove signed XPIs so installAllAutomatically only builds an unsigned XPI.
+      await File(oldUserSigned).delete();
+      await File(newerBundledSigned).delete();
+      await BrowserExtensionInstaller.installAllAutomatically(homeOverride: tmpHome.path);
+      expect(ExtensionPackager.xpiHasMozillaSignature(profileXpi), isTrue);
+      expect(ExtensionPackager.readXpiManifestVersion(profileXpi), equals('1.1.147.1'));
     });
   });
 }

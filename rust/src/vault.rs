@@ -21,8 +21,10 @@ pub const PROTECTED_KEYS: &[&str] = &[
     "anti_cheat_custom_texts",
     "app_mode",
     "focus_filters",
+    "grayscale_config",
     "adult_filter",
     "block_private_browsing",
+    "block_guest_mode",
     "yt_custom_rules",
     "custom_holidays",
     "holiday_quotas",
@@ -161,23 +163,62 @@ pub struct TamperEvent {
     pub detail: String,
 }
 
-pub fn log_tamper(user: &str, at: i64, kind: &str, detail: &str) {
+pub fn local_tamper_log_path() -> PathBuf {
+    crate::profile::data_dir().join("tamper.log")
+}
+
+pub fn log_tamper_to(path: &Path, at: i64, kind: &str, detail: &str) -> bool {
     use std::io::Write;
-    let dir = user_dir(user);
-    let _ = std::fs::create_dir_all(&dir);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let line = serde_json::to_string(&TamperEvent { at, kind: kind.to_string(), detail: detail.to_string() })
         .unwrap_or_default();
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(tamper_log_path(user)) {
-        let _ = writeln!(f, "{line}");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        return writeln!(f, "{line}").is_ok();
     }
+    false
+}
+
+pub fn log_tamper(user: &str, at: i64, kind: &str, detail: &str) {
+    let primary = tamper_log_path(user);
+    if !log_tamper_to(&primary, at, kind, detail) {
+        let fallback = local_tamper_log_path();
+        if fallback != primary {
+            let _ = log_tamper_to(&fallback, at, kind, detail);
+        }
+    }
+}
+
+pub fn read_tamper_events_from(path: &Path, limit: usize) -> Vec<TamperEvent> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<TamperEvent> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    out.reverse();
+    out.truncate(limit);
+    out
 }
 
 /// Latest tamper events (newest first).
 pub fn read_tamper_events(user: &str, limit: usize) -> Vec<TamperEvent> {
-    let Ok(text) = std::fs::read_to_string(tamper_log_path(user)) else {
-        return Vec::new();
-    };
-    let mut out: Vec<TamperEvent> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let primary = tamper_log_path(user);
+    let mut out: Vec<TamperEvent> = std::fs::read_to_string(&primary)
+        .ok()
+        .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+        .unwrap_or_default();
+    if std::env::var_os("CHRONOS_VAULT_DIR").is_none() {
+        let fallback = local_tamper_log_path();
+        if fallback != primary {
+            if let Ok(text) = std::fs::read_to_string(&fallback) {
+                for ev in text.lines().filter_map(|l| serde_json::from_str::<TamperEvent>(l).ok()) {
+                    if !out.contains(&ev) {
+                        out.push(ev);
+                    }
+                }
+            }
+        }
+    }
     out.reverse();
     out.truncate(limit);
     out
@@ -373,6 +414,15 @@ pub fn diff_violations(prev: &Snapshot, next: &Snapshot, now: i64) -> Vec<String
     if !cfg(prev, "focus_filters").is_empty() && crate::db::validate_focus_filters_anti_cheat(&pf, &nf, true).is_err() {
         v.push("Filtros de conteúdo afrouxados".to_string());
     }
+    if !cfg(prev, "grayscale_config").is_empty() {
+        let pg: crate::grayscale::GrayscaleConfig =
+            serde_json::from_str(cfg(prev, "grayscale_config")).unwrap_or_default();
+        let ng: crate::grayscale::GrayscaleConfig =
+            serde_json::from_str(cfg(next, "grayscale_config")).unwrap_or_default();
+        if crate::grayscale::validate_anti_cheat(&pg, &ng, true).is_err() {
+            v.push("Tons de cinza afrouxados".to_string());
+        }
+    }
     if let (Ok(pa), Ok(na)) = (
         serde_json::from_str::<crate::adult::AdultFilterSettings>(cfg(prev, "adult_filter")),
         serde_json::from_str::<crate::adult::AdultFilterSettings>(cfg(next, "adult_filter")),
@@ -385,6 +435,9 @@ pub fn diff_violations(prev: &Snapshot, next: &Snapshot, now: i64) -> Vec<String
     }
     if cfg(prev, "block_private_browsing") != "0" && cfg(next, "block_private_browsing") == "0" {
         v.push("Bloqueio da guia anônima desligado".to_string());
+    }
+    if cfg(prev, "block_guest_mode") != "0" && cfg(next, "block_guest_mode") == "0" {
+        v.push("Bloqueio do modo convidado desligado".to_string());
     }
     if added_items(cfg(prev, "yt_custom_rules"), cfg(next, "yt_custom_rules")) {
         v.push("Tipos personalizados do YouTube adicionados".to_string());
@@ -687,6 +740,22 @@ pub fn sync(user: &str, db_path: &Path) -> Result<SyncReport, String> {
         }
     }
 
+    if let Some(local_log) = db_path.parent().map(|d| d.join("tamper.log")) {
+        if let Ok(text) = std::fs::read_to_string(&local_log) {
+            if !text.trim().is_empty() {
+                let existing: Vec<TamperEvent> = std::fs::read_to_string(tamper_log_path(user))
+                    .ok()
+                    .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+                    .unwrap_or_default();
+                for ev in text.lines().filter_map(|l| serde_json::from_str::<TamperEvent>(l).ok()) {
+                    if !existing.contains(&ev) {
+                        log_tamper(user, ev.at, &ev.kind, &ev.detail);
+                    }
+                }
+                let _ = std::fs::write(&local_log, "");
+            }
+        }
+    }
     for (kind, detail) in &events {
         log_tamper(user, now, kind, detail);
     }
@@ -827,6 +896,10 @@ mod tests {
         let mut n = pa.clone();
         n.config.insert("adult_filter".into(), r#"{"enabled":false}"#.into());
         assert!(diff_violations(&pa, &n, now).iter().any(|v| v.contains("adulto")));
+
+        let mut pg = p.clone();
+        pg.config.insert("block_guest_mode".into(), "0".into());
+        assert!(diff_violations(&p, &pg, now).iter().any(|v| v.contains("convidado")));
 
         // Anti-cheat off: nothing is a violation.
         let mut off = p.clone();

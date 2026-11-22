@@ -5,6 +5,105 @@
 
 /// (pt-BR, en-US, zh-Hans, zh-Hant)
 pub static ENTRIES: &[(&str, &str, &str, &str)] = &[
+    ("Sexta-feira Santa", "Good Friday", "耶稣受难日", "耶穌受難日"),
+    ("Feriado personalizado", "Custom holiday", "自定义节假日", "自定義節假日"),
+    ("AdGuard Família (bloqueia adulto + força SafeSearch)", "AdGuard Family (blocks adult + forces SafeSearch)", "AdGuard 家庭版（屏蔽成人内容 + 强制安全搜索）", "AdGuard 家庭版（遮蔽成人內容 + 強制安全搜尋）"),
+    ("Cloudflare Família (1.1.1.3)", "Cloudflare Family (1.1.1.3)", "Cloudflare 家庭版（1.1.1.3）", "Cloudflare 家庭版（1.1.1.3）"),
+    ("Cota de feriado salva.", "Holiday quota saved.", "节假日额度已保存。", "節假日額度已儲存。"),
+    ("Dispositivo pareado com sucesso!", "Device paired!", "设备配对成功！", "裝置配對成功！"),
+    ("Erro ao processar pareamento: {}", "Error while pairing: {}", "配对出错：{}", "配對出錯：{}"),
+    ("Erro ao reiniciar onboarding: {}", "Error restarting setup: {}", "重新开始设置出错：{}", "重新開始設定出錯：{}"),
+    ("Banco de dados reiniciado com sucesso! Regras e tokens restaurados.", "Database reset! Rules and tokens restored.", "数据库已重置！规则和令牌已恢复。", "資料庫已重置！規則和令牌已恢復。"),
+    ("Erro ao reiniciar banco: {}", "Error resetting the database: {}", "重置数据库出错：{}", "重置資料庫出錯：{}"),
+    ("Catraca da entidade '{}' destravada com sucesso!", "Ratchet of '{}' unlocked!", "“{}”的棘轮已解锁！", "“{}”的棘輪已解鎖！"),
+    ("Erro ao destravar catraca: {}", "Error unlocking the ratchet: {}", "解锁棘轮出错：{}", "解鎖棘輪出錯：{}"),
+    ("Erro ao recarregar tokens: {}", "Error refilling tokens: {}", "补充令牌出错：{}", "補充令牌出錯：{}"),
+    ("Erro ao salvar regra: {}", "Error saving the rule: {}", "保存规则出错：{}", "儲存規則出錯：{}"),
+    ("Erro ao remover regra: {}", "Error removing the rule: {}", "删除规则出错：{}", "刪除規則出錯：{}"),
+    ("Erro ao atualizar bloqueio: {}", "Error updating the block: {}", "更新屏蔽出错：{}", "更新遮蔽出錯：{}"),
+    ("Grupo de Lista Branca '{}' salvo com sucesso!", "Allowlist group '{}' saved!", "白名单分组“{}”已保存！", "白名單分組“{}”已儲存！"),
+    ("Erro ao salvar Grupo de Lista Branca: {}", "Error saving the allowlist group: {}", "保存白名单分组出错：{}", "儲存白名單分組出錯：{}"),
+    ("Grupo de Lista Branca removido com sucesso!", "Allowlist group removed!", "白名单分组已删除！", "白名單分組已刪除！"),
+    ("Erro ao remover Grupo de Lista Branca: {}", "Error removing the allowlist group: {}", "删除白名单分组出错：{}", "刪除白名單分組出錯：{}"),
+    ("Erro ao revisar quarentena: {}", "Error reviewing quarantine: {}", "审核隔离项出错：{}", "稽核隔離項出錯：{}"),
+    ("Sem dados", "No data", "暂无数据", "暫無資料"),
+    ("Tema alterado para '{}'.", "Theme changed to '{}'.", "主题已切换为“{}”。", "主題已切換為“{}”。"),
+    ("Filtros de foco atualizados com sucesso.", "Focus filters updated.", "专注过滤器已更新。", "專注過濾器已更新。"),
+    ("Erro ao salvar idioma: {}", "Error saving the language: {}", "保存语言出错：{}", "儲存語言出錯：{}"),
+    ("Tipos personalizados do YouTube salvos.", "Custom YouTube types saved.", "自定义 YouTube 类型已保存。", "自定義 YouTube 型別已儲存。"),
+    ("Falha ao salvar filtros de foco no banco de dados.", "Failed to save focus filters to the database.", "保存专注过滤器到数据库失败。", "儲存專注過濾器到資料庫失敗。"),
+    ("'{}' ativo via '{}'", "'{}' active via '{}'", "“{}”通过“{}”激活", "“{}”通過“{}”啟用"),
+    ("Cota atualizada para {} segundos.", "Quota updated to {} seconds.", "额度已更新为 {} 秒。", "額度已更新為 {} 秒。"),
+    ("Falha ao falar com o cofre do Chronos: {}", "Couldn't reach the Chronos vault: {}", "无法连接 Chronos 保险库：{}", "無法連線 Chronos 保險庫：{}"),
+    ("O cofre do Chronos recusou o desbloqueio.", "The Chronos vault refused the unlock.", "Chronos 保险库拒绝了解锁。", "Chronos 保險庫拒絕瞭解鎖。"),
+    ("Aguardando cadastro de regras", "Waiting for rules to be set up", "等待设置规则", "等待設定規則"),
+    ("Nenhuma regra de bloqueio criada", "No block rules created", "尚未创建屏蔽规则", "尚未建立遮蔽規則"),
+    ("Conteúdo Bloqueado no Launcher", "Content blocked in the launcher", "启动器中的内容已被屏蔽", "啟動器中的內容已被遮蔽"),
+    ("{} bloqueado ({})", "{} blocked ({})", "{} 已被屏蔽（{}）", "{} 已被遮蔽（{}）"),
+    ("Certificado CA do proxy não encontrado. Inicie o proxy do Chronos ao menos uma vez primeiro.", "Proxy CA certificate not found. Start the Chronos proxy at least once first.", "未找到代理 CA 证书。请先至少启动一次 Chronos 代理。", "未找到代理 CA 證書。請先至少啟動一次 Chronos 代理。"),
+    ("Proteção de loja/comunidade ativada ({} atalho(s) de launcher configurado(s) + CA NSS). Reinicie a Steam/Heroic/Lutris para aplicar na loja interna.", "Store/community protection on ({} launcher shortcut(s) set up + NSS CA). Restart Steam/Heroic/Lutris to apply it to the built-in store.", "商店/社区保护已开启（已配置 {} 个启动器快捷方式 + NSS CA）。请重启 Steam/Heroic/Lutris 以应用到内置商店。", "商店/社群保護已開啟（已配置 {} 個啟動器快捷方式 + NSS CA）。請重啟 Steam/Heroic/Lutris 以應用到內建商店。"),
+    ("Bloqueado pelo filtro de nome", "Blocked by the name filter", "已被名称过滤器屏蔽", "已被名稱過濾器遮蔽"),
+    ("Bloqueado pela tag", "Blocked by the tag", "已被标签屏蔽", "已被標籤遮蔽"),
+    ("Filtro de Jogos & Launchers", "Games & launchers filter", "游戏与启动器过滤器", "遊戲與啟動器過濾器"),
+    ("Jogo / Conteúdo Filtrado", "Game / filtered content", "游戏/已过滤内容", "遊戲/已過濾內容"),
+    ("Limite diário", "Daily limit", "每日限制", "每日限制"),
+    ("Texto do desafio incorreto", "Wrong challenge text", "挑战文本不正确", "挑戰文本不正確"),
+    ("Assinatura em base64 inválida", "Invalid base64 signature", "无效的 base64 签名", "無效的 base64 簽名"),
+    ("Manifesto inválido: {}", "Invalid manifest: {}", "无效的清单：{}", "無效的清單：{}"),
+    ("Manifesto sem versão", "Manifest without a version", "清单缺少版本号", "清單缺少版本號"),
+    ("Anti-Burla ativo: desative para remover tags/nomes ou desligar o filtro.", "Anti-Bypass on: turn it off to remove tags/names or disable the filter.", "防绕过已开启：关闭后才能移除标签/名称或停用过滤器。", "防繞過已開啟：關閉後才能移除標籤/名稱或停用過濾器。"),
+    ("Ao esconder, virar olho arrastável", "When hidden, become a draggable eye", "隐藏时变成可拖动的眼睛", "隱藏時變成可拖動的眼睛"),
+    ("Bloqueado", "Blocked", "已屏蔽", "已遮蔽"),
+    ("Bloqueado em", "Blocked on", "已屏蔽：", "已遮蔽："),
+    ("Bloquear Conteúdo +18", "Block 18+ content", "屏蔽 18+ 内容", "遮蔽 18+ 內容"),
+    ("Bloquear Feed Principal", "Block main feed", "屏蔽主信息流", "遮蔽主資訊流"),
+    ("Bloquear Feed Recomendado", "Block recommended feed", "屏蔽推荐信息流", "遮蔽推薦資訊流"),
+    ("Bloquear Feed de Notícias", "Block news feed", "屏蔽动态消息", "遮蔽動態訊息"),
+    ("Bloquear Notificações / Badges", "Block notifications / badges", "屏蔽通知/角标", "遮蔽通知/角標"),
+    ("Bloquear Reels", "Block Reels", "屏蔽 Reels", "遮蔽 Reels"),
+    ("Bloquear Playables", "Block Playables", "屏蔽 Playables", "遮蔽 Playables"),
+    ("Bloquear Shorts", "Block Shorts", "屏蔽 Shorts", "遮蔽 Shorts"),
+    ("Bloquear Timeline", "Block timeline", "屏蔽时间线", "遮蔽時間線"),
+    ("Bloquear jogos por tag/nome (Launchers & Web)", "Block games by tag/name (launchers & web)", "按标签/名称屏蔽游戏（启动器和网页）", "按標籤/名稱遮蔽遊戲（啟動器和網頁）"),
+    ("Buscar jogo na Steam...", "Search a game on Steam...", "在 Steam 上搜索游戏...", "在 Steam 上搜索遊戲..."),
+    ("Buscar tag (ex: Ação, Souls-like, Terror)...", "Search a tag (e.g. Action, Souls-like, Horror)...", "搜索标签（如：动作、类魂、恐怖）...", "搜尋標籤（如：動作、類魂、恐怖）..."),
+    ("Cota:", "Quota:", "额度：", "額度："),
+    ("Filtros", "Filters", "过滤器", "過濾器"),
+    ("Filtros de foco ativos em", "Focus filters active on", "专注过滤器已作用于", "專注過濾器已作用於"),
+    ("Fora do navegador", "Outside the browser", "浏览器之外", "瀏覽器之外"),
+    ("Jogos bloqueados por nome", "Games blocked by name", "按名称屏蔽的游戏", "按名稱遮蔽的遊戲"),
+    ("Já está na lista.", "Already in the list.", "已在列表中。", "已在列表中。"),
+    ("LAUNCHERS & JOGOS", "LAUNCHERS & GAMES", "启动器与游戏", "啟動器與遊戲"),
+    ("Modo Preto e Branco (Grayscale)", "Black and white mode (grayscale)", "黑白模式（灰度）", "黑白模式（灰度）"),
+    ("Monitorando", "Monitoring", "正在监控", "正在監控"),
+    ("Nenhum site ou sessão monitorada configurada.", "No monitored sites or sessions set up.", "尚未设置任何受监控的网站或会话。", "尚未設定任何受監控的網站或會話。"),
+    ("O tempo aparece aqui quando algo com limite estiver em uso.", "Time shows up here when something with a limit is in use.", "有限制的内容正在使用时，时间会显示在这里。", "有限制的內容正在使用時，時間會顯示在這裡。"),
+    ("Ocultar Assuntos do Momento", "Hide trending topics", "隐藏热门话题", "隱藏熱門話題"),
+    ("Ocultar Comentários", "Hide comments", "隐藏评论", "隱藏評論"),
+    ("Ocultar Feed da Home", "Hide home feed", "隐藏首页信息流", "隱藏首頁資訊流"),
+    ("Ocultar Vídeos Relacionados", "Hide related videos", "隐藏相关视频", "隱藏相關影片"),
+    ("Opacidade", "Opacity", "不透明度", "不透明度"),
+    ("PÍLULA", "PILL", "胶囊", "膠囊"),
+    ("Pílula & Filtros de Foco", "Pill & focus filters", "胶囊与专注过滤器", "膠囊與專注過濾器"),
+    ("SITES E SESSÕES MONITORADAS", "MONITORED SITES & SESSIONS", "受监控的网站和会话", "受監控的網站和會話"),
+    ("Tags bloqueadas", "Blocked tags", "已屏蔽的标签", "已遮蔽的標籤"),
+    ("Tamanho", "Size", "大小", "大小"),
+    ("Tempo", "Time", "时间", "時間"),
+    ("navegador", "browser", "浏览器", "瀏覽器"),
+    ("Pílula atualizada", "Pill updated", "胶囊已更新", "膠囊已更新"),
+    ("Adicionado", "Added", "已添加", "已新增"),
+    ("Removido", "Removed", "已移除", "已移除"),
+    ("Filtro ativado", "Filter on", "过滤器已开启", "過濾器已開啟"),
+    ("Filtro desativado", "Filter off", "过滤器已关闭", "過濾器已關閉"),
+    ("BLOQUEADO", "BLOCKED", "已屏蔽", "已遮蔽"),
+    ("Navegação livre", "Free browsing", "自由浏览", "自由瀏覽"),
+    ("Contando agora", "Counting now", "正在计时", "正在計時"),
+    ("Em pausa", "Paused", "已暂停", "已暫停"),
+    ("Consumido:", "Used:", "已用：", "已用："),
+    ("Fichas:", "Tokens:", "令牌：", "令牌："),
+    ("Sem limite ativo neste site", "No active limit on this site", "此网站没有生效的限制", "此網站沒有生效的限制"),
+    ("Nada sendo contado", "Nothing being counted", "没有正在计时的内容", "沒有正在計時的內容"),
+    ("Nenhum limite configurado", "No limits set up", "尚未设置任何限制", "尚未設定任何限制"),
     ("Curto demais: {} de {} caracteres.", "Too short: {} of {} characters.", "太短：{} / {} 个字符。", "太短：{} / {} 個字元。"),
     ("Texto fácil demais (\"{}…\"): {}", "Text too easy (\"{}…\"): {}", "文本太简单（“{}…”）：{}", "文本太簡單（“{}…”）：{}"),
     ("Poucas palavras: escreva frases (pelo menos 20 palavras).", "Too few words: write sentences (at least 20 words).", "单词太少：请写完整的句子（至少 20 个词）。", "單詞太少：請寫完整的句子（至少 20 個詞）。"),
@@ -19,6 +118,7 @@ pub static ENTRIES: &[(&str, &str, &str, &str)] = &[
     ("Entidade '{}' bloqueada completamente!", "'{}' fully blocked!", "已完全拦截“{}”！", "已完全攔截「{}」！"),
     ("Item de quarentena REJEITADO e bloqueado.", "Quarantine item REJECTED and blocked.", "隔离项目已被拒绝并拦截。", "隔離項目已被拒絕並攔截。"),
     ("Anti-Burla ativo: não é possível liberar a guia anônima agora.", "Anti-Bypass on: incognito can't be allowed now.", "防绕过已开启：现在无法允许无痕模式。", "防繞過已開啟：現在無法允許無痕模式。"),
+    ("Anti-Burla ativo: não é possível liberar o modo convidado agora.", "Anti-Bypass on: guest mode can't be allowed now.", "防绕过已开启：现在无法允许访客模式。", "防繞過已開啟：現在無法允許訪客模式。"),
     ("Filtro de conteúdo adulto salvo.", "Adult content filter saved.", "成人内容过滤已保存。", "成人內容過濾已儲存。"),
     ("Configuração inicial concluída com sucesso!", "Initial setup finished!", "初始设置已完成！", "初始設定已完成！"),
     ("Erro ao salvar configuração: {}", "Error saving settings: {}", "保存设置时出错：{}", "儲存設定時出錯：{}"),
@@ -121,6 +221,7 @@ pub static ENTRIES: &[(&str, &str, &str, &str)] = &[
     ("Filtro de conteúdo adulto afrouxado", "Adult content filter loosened", "成人内容过滤被放宽", "成人內容過濾被放寬"),
     ("Filtro de conteúdo adulto apagado", "Adult content filter deleted", "成人内容过滤被删除", "成人內容過濾被刪除"),
     ("Bloqueio da guia anônima desligado", "Incognito block turned off", "无痕模式禁用被关闭", "無痕模式停用被關閉"),
+    ("Bloqueio do modo convidado desligado", "Guest mode block turned off", "访客模式禁用被关闭", "訪客模式停用被關閉"),
     ("Tipos personalizados do YouTube adicionados", "Custom YouTube types added", "添加了自定义 YouTube 类型", "添加了自定義 YouTube 型別"),
     ("Feriado adicionado", "Holiday added", "添加了节假日", "添加了節假日"),
     ("Cota de feriado aumentada", "Holiday quota increased", "节假日配额被增加", "節假日配額被增加"),
@@ -187,6 +288,68 @@ pub static ENTRIES: &[(&str, &str, &str, &str)] = &[
     ("Eu sei que a vontade de liberar agora vai passar em poucos minutos. Cada vez que eu resisto, fica mais fácil resistir de novo. Eu prefiro o orgulho de ter cumprido o meu plano do que o alívio rápido de uma distração que eu mesmo decidi evitar.", "I know the urge to unlock now will pass in a few minutes. Every time I resist, it gets easier to resist again. I prefer the pride of having followed my plan to the quick relief of a distraction I decided to avoid myself.", "我知道现在想解锁的冲动几分钟后就会过去。每一次抵抗，下一次都会更容易。比起一时放松去做自己决定避开的事，我更愿意为坚持完成自己的计划而感到自豪和满足。", "我知道現在想解鎖的衝動幾分鐘後就會過去。每一次抵抗，下一次都會更容易。比起一時放鬆去做自己決定避開的事，我更願意為堅持完成自己的計劃而感到自豪和滿足。"),
     ("Os limites que eu configurei foram escolhidos com a cabeça fria, pensando no meu futuro. Desfazer esses limites num momento de impulso seria trair a pessoa que eu quero ser. Eu vou respirar fundo, voltar para a minha tarefa e terminar o que comecei.", "The limits I set were chosen with a clear head, thinking about my future. Undoing them in a moment of impulse would betray the person I want to be. I will take a deep breath, go back to my task and finish what I started.", "我设定的这些限制是在头脑清醒、为未来着想时决定的。在一时冲动下撤销它们，就是背叛我想成为的那个人。我会深呼吸，回到我的任务上，把已经开始的事情好好完成。", "我設定的這些限制是在頭腦清醒、為未來著想時決定的。在一時衝動下撤銷它們，就是背叛我想成為的那個人。我會深呼吸，回到我的任務上，把已經開始的事情好好完成。"),
     ("Tempo é o recurso mais valioso que eu tenho e não volta. Se eu liberar agora, vou trocar horas de progresso por alguns minutos de distração. Eu reconheço esse impulso, aceito que ele existe e mesmo assim escolho manter o meu compromisso com o foco.", "Time is the most valuable resource I have and it does not come back. If I unlock now, I will trade hours of progress for a few minutes of distraction. I recognize this impulse, accept that it exists and still choose to keep my commitment to focus.", "时间是我最宝贵的资源，一去不复返。如果现在解锁，我就是在用几个小时的进步换取几分钟的分心。我认识到这种冲动，接受它的存在，但仍然选择坚守我对专注的承诺，继续认真努力。", "時間是我最寶貴的資源，一去不復返。如果現在解鎖，我就是在用幾個小時的進步換取幾分鐘的分心。我認識到這種衝動，接受它的存在，但仍然選擇堅守我對專注的承諾，繼續認真努力。"),
+    ("Backup exportado para '{}'.", "Backup exported to '{}'.", "备份已导出至“{}”。", "備份已匯出至「{}」。"),
+    ("Backup importado: {} regra(s), {} grupo(s), {} preferência(s).", "Backup imported: {} rule(s), {} group(s), {} setting(s).", "已导入备份：{} 条规则、{} 个分组、{} 项设置。", "已匯入備份：{} 條規則、{} 個分組、{} 項設定。"),
+    ("Informe o caminho do arquivo de backup.", "Enter the backup file path.", "请输入备份文件路径。", "請輸入備份檔案路徑。"),
+    ("Modo Anti-Burla está ativo! Desative o Anti-Burla antes de importar configurações.", "Anti-Bypass mode is on! Turn off Anti-Bypass before importing settings.", "防绕过模式已开启！导入设置前请先关闭防绕过。", "防繞過模式已開啟！匯入設定前請先關閉防繞過。"),
+    ("Não foi possível ler o arquivo de backup: {}", "Couldn't read the backup file: {}", "无法读取备份文件：{}", "無法讀取備份檔案：{}"),
+    ("Arquivo de backup inválido: formato desconhecido.", "Invalid backup file: unknown format.", "无效的备份文件：未知格式。", "無效的備份檔案：未知格式。"),
+    ("Arquivo de backup inválido: regra sem identificador ou nome.", "Invalid backup file: rule missing id or name.", "无效的备份文件：规则缺少标识符或名称。", "無效的備份檔案：規則缺少識別符號或名稱。"),
+    ("Arquivo de backup inválido: grupo de lista branca sem identificador ou nome.", "Invalid backup file: allowlist group missing id or name.", "无效的备份文件：白名单分组缺少标识符或名称。", "無效的備份檔案：白名單分組缺少識別符號或名稱。"),
+    ("Arquivo de backup inválido: {}", "Invalid backup file: {}", "无效的备份文件：{}", "無效的備份檔案：{}"),
+    ("Versão de backup não suportada: {}.", "Unsupported backup version: {}.", "不支持的备份版本：{}。", "不支援的備份版本：{}。"),
+    ("Erro ao criar pasta de backup: {}", "Error creating backup folder: {}", "创建备份文件夹出错：{}", "建立備份資料夾出錯：{}"),
+    ("Erro ao gerar arquivo de backup: {}", "Error generating backup file: {}", "生成备份文件出错：{}", "產生備份檔案出錯：{}"),
+    ("Erro ao salvar arquivo de backup: {}", "Error saving backup file: {}", "保存备份文件出错：{}", "儲存備份檔案出錯：{}"),
+    ("Erro ao importar backup: {}", "Error importing backup: {}", "导入备份出错：{}", "匯入備份出錯：{}"),
+    ("Conteúdo ocultado", "Content hidden", "内容已隐藏", "內容已隱藏"),
+    ("Super+Q fecha a janela · Alt+Tab troca", "Super+Q closes window · Alt+Tab switches", "Super+Q 关闭窗口 · Alt+Tab 切換", "Super+Q 關閉視窗 · Alt+Tab 切換"),
+    ("Esconder sem contagem", "Hide when nothing is counted", "无计时时隐藏", "無計時時隱藏"),
+    ("APARÊNCIA & IDIOMA", "APPEARANCE & LANGUAGE", "外观与语言", "外觀與語言"),
+    ("Tema", "Theme", "主题", "主題"),
+    ("Escuro", "Dark", "深色", "深色"),
+    ("Claro", "Light", "浅色", "淺色"),
+    ("Sistema", "System", "跟随系统", "跟隨系統"),
+    ("Estilo", "Style", "风格", "風格"),
+    ("Idioma", "Language", "语言", "語言"),
+    ("Alto Contraste", "High Contrast", "高对比度", "高對比度"),
+    ("Mostrar apenas estes tipos", "Show only these types", "仅显示这些类型", "僅顯示這些類型"),
+    ("Escolha ao menos um tipo antes.", "Pick at least one type first.", "请先至少选择一种类型。", "請先至少選擇一種類型。"),
+    ("CONTEÚDO ADULTO", "ADULT CONTENT", "成人内容", "成人內容"),
+    ("Modo parental: filtro sempre ligado", "Parental mode: filter always on", "家长模式：过滤始终开启", "家長模式：過濾始終開啟"),
+    ("Ativar filtro +18", "Enable 18+ filter", "启用 18+ 过滤", "啟用 18+ 過濾"),
+    ("Lista de sites adultos", "Adult sites list", "成人网站列表", "成人網站列表"),
+    ("SafeSearch forçado", "Forced SafeSearch", "强制安全搜索", "強制安全搜尋"),
+    ("IA de imagens local", "Local image AI", "本地图片 AI", "本地圖片 AI"),
+    ("IA de tela inteira", "Whole-screen image AI", "全屏图片 AI", "全螢幕圖片 AI"),
+    ("IA na tela inteira não suportada neste compositor.", "Whole-screen AI not supported on this compositor.", "当前合成器不支持全屏 AI。", "目前合成器不支援全螢幕 AI。"),
+    ("Modo IA tela", "Screen AI mode", "全屏 AI 模式", "全螢幕 AI 模式"),
+    ("Cobrir tela", "Cover screen", "遮盖屏幕", "遮蓋螢幕"),
+    ("Censurar imagem", "Censor image", "遮挡图片", "遮擋圖片"),
+    ("Sensibilidade", "Sensitivity", "灵敏度", "靈敏度"),
+    ("Só explícito", "Explicit only", "仅露骨内容", "僅露骨內容"),
+    ("Equilibrado", "Balanced", "均衡", "均衡"),
+    ("Rigoroso", "Strict", "严格", "嚴格"),
+    ("Registrar tentativas", "Log attempts", "记录尝试", "記錄嘗試"),
+    ("PROTEÇÃO & EXTENSÕES", "PROTECTION & EXTENSIONS", "保护与扩展", "保護與擴充套件"),
+    ("Ao detectar burla", "On tampering", "检测到绕过时", "檢測到繞過時"),
+    ("Restaurar e registrar", "Restore and log", "恢复并记录", "恢復並記錄"),
+    ("Bloquear tudo até 00:00", "Block all until 00:00", "全部屏蔽至 00:00", "全部遮蔽至 00:00"),
+    ("Atualizar extensões automaticamente", "Auto-update extensions", "自动更新扩展", "自動更新擴充套件"),
+    ("Anti-Burla ativo: afrouxar esta opção está bloqueado.", "Anti-Bypass on: loosening this option is locked.", "防绕过已开启：无法放宽此选项。", "防繞過已開啟：無法放寬此選項。"),
+    ("Tocando em 2º plano: {}", "Playing in background: {}", "后台播放中：{}", "後臺播放中：{}"),
+    ("Pílula em segundo plano", "Background pill", "后台胶囊", "後臺膠囊"),
+    ("Esconder em tela cheia ao compartilhar", "Hide in fullscreen when sharing", "全屏共享时隐藏", "全螢幕共享時隱藏"),
+    ("Configuração de tons de cinza salva.", "Grayscale settings saved.", "灰度设置已保存。", "灰階設定已儲存。"),
+    ("Falha ao salvar configuração de tons de cinza.", "Failed to save grayscale settings.", "保存灰度设置失败。", "儲存灰階設定失敗。"),
+    ("Modo Anti-Burla está ativo! Não é possível desligar os tons de cinza.", "Anti-Bypass mode is on! Cannot turn off grayscale.", "防绕过模式已开启！无法关闭灰度模式。", "防繞過模式已開啟！無法關閉灰階模式。"),
+    ("Modo Anti-Burla está ativo! Não é possível trocar de modo manual para agendado.", "Anti-Bypass mode is on! Cannot switch from manual to scheduled mode.", "防绕过模式已开启！无法从手动模式切换为定时模式。", "防繞過模式已開啟！無法從手動模式切換為定時模式。"),
+    ("Modo Anti-Burla está ativo! Não é possível reduzir o alcance dos tons de cinza.", "Anti-Bypass mode is on! Cannot narrow the grayscale scope.", "防绕过模式已开启！无法缩小灰度作用范围。", "防繞過模式已開啟！無法縮小灰階作用範圍。"),
+    ("Modo Anti-Burla está ativo! Não é possível atrasar o horário da hora de desacelerar.", "Anti-Bypass mode is on! Cannot delay the wind-down time.", "防绕过模式已开启！无法推迟放松时间。", "防繞過模式已開啟！無法延後放鬆時間。"),
+    ("Modo Anti-Burla está ativo! Não é possível reduzir a duração da transição.", "Anti-Bypass mode is on! Cannot shorten the transition duration.", "防绕过模式已开启！无法缩短过渡时长。", "防繞過模式已開啟！無法縮短過渡時長。"),
+    ("Modo Anti-Burla está ativo! Não é possível encurtar o período dos tons de cinza.", "Anti-Bypass mode is on! Cannot shorten the grayscale period.", "防绕过模式已开启！无法缩短灰度时段。", "防繞過模式已開啟！無法縮短灰階時段。"),
+    ("Tons de cinza afrouxados", "Grayscale loosened", "灰度限制被放宽", "灰階限制被放寬"),
+    ("Troca de janelas em rajada para burlar a censura ({} trocas em {}s)", "Rapid window switching to bypass censorship ({} switches in {}s)", "快速切换窗口以绕过遮挡（{} 次切换 / {} 秒）", "快速切換視窗以繞過遮擋（{} 次切換 / {} 秒）"),
 ];
 
 fn pick(e: &(&'static str, &'static str, &'static str, &'static str), lang: &str) -> &'static str {
@@ -285,12 +448,36 @@ pub fn tr_msg(msg: &str) -> String {
 }
 
 /// Translates the known fixed texts inside an HTML page (block pages).
+/// Single words translated only as whole messages (desktop pill labels): replacing
+/// them inside block-page sentences ("Bloqueado pelo filtro…") would mix languages.
+const EXACT_ONLY: &[&str] = &[
+    "Bloqueado",
+    "Filtros",
+    "Monitorando",
+    "navegador",
+    "Opacidade",
+    "Tamanho",
+    "Removido",
+    "Adicionado",
+    "Claro",
+    "Escuro",
+    "Sistema",
+    "Estilo",
+    "Idioma",
+    "Tema",
+    "Sensibilidade",
+    "Equilibrado",
+    "Rigoroso",
+];
+
 pub fn localize_html_in(html: &str, lang: &str) -> String {
     if lang == "pt-BR" {
         return html.to_string();
     }
-    let mut fixed: Vec<&(&str, &str, &str, &str)> =
-        ENTRIES.iter().filter(|e| !e.0.contains("{}") && e.0.chars().count() >= 6).collect();
+    let mut fixed: Vec<&(&str, &str, &str, &str)> = ENTRIES
+        .iter()
+        .filter(|e| !e.0.contains("{}") && e.0.chars().count() >= 6 && !EXACT_ONLY.contains(&e.0))
+        .collect();
     fixed.sort_by_key(|e| std::cmp::Reverse(e.0.len()));
     let mut out = html.to_string();
     for e in fixed {
@@ -352,5 +539,26 @@ mod challenge_msg_tests {
         let en = super::tr_msg_in(msg, "en-US");
         assert!(en.starts_with("Text too easy"), "{en}");
         assert!(en.contains("Too many repeated words."), "{en}");
+    }
+}
+
+#[cfg(test)]
+mod pill_word_tests {
+    #[test]
+    fn single_pill_words_do_not_leak_into_pages() {
+        // A sentence with its own entry is translated as a whole...
+        assert_eq!(
+            super::localize_html_in("<p>Bloqueado pelo filtro de nome \"x\"</p>", "en-US"),
+            "<p>Blocked by the name filter \"x\"</p>"
+        );
+        // ...but the bare pill word never replaces a piece of another sentence.
+        let html = "<p>Bloqueado agora mesmo</p>";
+        assert_eq!(super::localize_html_in(html, "en-US"), html);
+        assert_eq!(super::tr_msg_in("Bloqueado", "en-US"), "Blocked");
+        assert_eq!(super::tr_msg_in("Filtros", "zh-Hans"), "过滤器");
+        assert_eq!(super::tr_msg_in("Sensibilidade", "en-US"), "Sensitivity");
+        assert_eq!(super::tr_msg_in("Só explícito", "en-US"), "Explicit only");
+        assert_eq!(super::tr_msg_in("Equilibrado", "zh-Hans"), "均衡");
+        assert_eq!(super::tr_msg_in("Rigoroso", "zh-Hant"), "嚴格");
     }
 }

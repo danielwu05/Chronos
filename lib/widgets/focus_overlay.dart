@@ -1,5 +1,7 @@
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
+import '../theme/chronos_icons.dart';
+import '../theme/theme_context.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 
 class FocusOverlay extends StatelessWidget {
@@ -15,7 +17,7 @@ class FocusOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: Colors.black.withValues(alpha: 0.94),
+      color: context.tokens.background.withValues(alpha: 0.94),
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: Center(
         child: SingleChildScrollView(
@@ -28,16 +30,16 @@ class FocusOverlay extends StatelessWidget {
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: Colors.red.shade900.withValues(alpha: 0.4),
-                  border: Border.all(color: Colors.redAccent, width: 2),
+                  color: context.tokens.danger.withValues(alpha: 0.15),
+                  border: Border.all(color: context.tokens.danger, width: 2),
                 ),
-                child: const Icon(Icons.shield_rounded, size: 72, color: Colors.redAccent),
+                child: ChronosIcon(ChronosGlyph.shieldWarning, size: 72, color: context.tokens.danger),
               ),
               const SizedBox(height: 24),
               Text(
                 tr.acessoBloqueadoPeloChronos,
                 style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: Colors.redAccent,
+                      color: context.tokens.danger,
                       fontWeight: FontWeight.bold,
                       letterSpacing: 1.5,
                     ),
@@ -46,27 +48,27 @@ class FocusOverlay extends StatelessWidget {
               const SizedBox(height: 12),
               Text(
                 tr.oTempoDeTelaDiarioPara(tick.displayName),
-                style: const TextStyle(fontSize: 16, color: Colors.white70),
+                style: context.text.titleMedium?.copyWith(color: context.tokens.mutedText),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 16),
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.05),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.white12),
+                  color: context.tokens.mutedBg,
+                  borderRadius: BorderRadius.circular(context.tokens.radiusMd),
+                  border: Border.all(color: context.tokens.border),
                 ),
                 child: Column(
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.pause_circle_filled, color: Colors.orangeAccent, size: 20),
+                        Icon(Icons.pause_circle_filled, color: context.tokens.warning, size: 20),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             tr.reproducaoMprisPausadaAutomaticamente,
-                            style: TextStyle(color: Colors.orange.shade200, fontSize: 13),
+                            style: context.text.bodyMedium?.copyWith(color: context.tokens.warning),
                           ),
                         ),
                       ],
@@ -74,12 +76,12 @@ class FocusOverlay extends StatelessWidget {
                     const SizedBox(height: 6),
                     Row(
                       children: [
-                        const Icon(Icons.screen_lock_rotation, color: Colors.orangeAccent, size: 20),
+                        Icon(Icons.screen_lock_rotation, color: context.tokens.warning, size: 20),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             tr.janelaSobrepostaAtivaEnquantoOApp,
-                            style: TextStyle(color: Colors.orange.shade200, fontSize: 13),
+                            style: context.text.bodyMedium?.copyWith(color: context.tokens.warning),
                           ),
                         ),
                       ],
@@ -91,8 +93,8 @@ class FocusOverlay extends StatelessWidget {
               if (tick.emergencyTokensRemaining.toInt() > 0) ...[
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: Colors.orange.shade900,
-                    foregroundColor: Colors.white,
+                    backgroundColor: context.tokens.warning,
+                    foregroundColor: context.onColor(context.tokens.warning),
                     padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
                   ),
                   icon: const Icon(Icons.emergency_share),
@@ -103,7 +105,7 @@ class FocusOverlay extends StatelessWidget {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(res.message),
-                          backgroundColor: res.success ? Colors.teal.shade700 : Colors.red.shade800,
+                          backgroundColor: res.success ? context.tokens.success : context.tokens.danger,
                         ),
                       );
                     }
@@ -113,19 +115,19 @@ class FocusOverlay extends StatelessWidget {
                 const SizedBox(height: 8),
                 Text(
                   tr.avisoConsumirUmTokenDeEmergencia,
-                  style: TextStyle(color: Colors.white38, fontSize: 11),
+                  style: context.text.labelSmall?.copyWith(color: context.tokens.mutedText),
                   textAlign: TextAlign.center,
                 ),
               ] else ...[
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.red.shade900.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(8),
+                    color: context.tokens.danger.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(context.tokens.radiusSm),
                   ),
                   child: Text(
                     tr.nenhumTokenDeEmergenciaRestantePara,
-                    style: TextStyle(color: Colors.white, fontSize: 12),
+                    style: context.text.bodySmall?.copyWith(color: context.tokens.text),
                     textAlign: TextAlign.center,
                   ),
                 ),

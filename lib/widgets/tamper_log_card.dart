@@ -1,12 +1,22 @@
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
+import '../theme/theme_context.dart';
 
+import '../services/chronos_daemon_service.dart';
 import '../src/rust/api/tamper.dart';
+import 'collapsible_section.dart';
 
 /// Layered anti-cheat: tampering attempts caught by the root vault (database edits,
 /// stopped daemon, removed autostart, clock changes) and the chosen reaction.
 class TamperLogCard extends StatefulWidget {
-  const TamperLogCard({super.key});
+  final bool forceExpanded;
+  final bool initiallyExpanded;
+
+  const TamperLogCard({
+    super.key,
+    this.forceExpanded = false,
+    this.initiallyExpanded = true,
+  });
 
   @override
   State<TamperLogCard> createState() => _TamperLogCardState();
@@ -20,6 +30,20 @@ class _TamperLogCardState extends State<TamperLogCard> {
   void initState() {
     super.initState();
     _reaction = _safe(getTamperReaction, 'restore');
+    ChronosDaemonEvents.instance.revision.addListener(_onDaemonStateChanged);
+  }
+
+  @override
+  void dispose() {
+    ChronosDaemonEvents.instance.revision.removeListener(_onDaemonStateChanged);
+    super.dispose();
+  }
+
+  void _onDaemonStateChanged() {
+    if (!mounted) return;
+    setState(() {
+      _reaction = _safe(getTamperReaction, _reaction);
+    });
   }
 
   static T _safe<T>(T Function() f, T fallback) {
@@ -32,10 +56,7 @@ class _TamperLogCardState extends State<TamperLogCard> {
 
   void _snack(String msg, bool ok) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(msg),
-      backgroundColor: ok ? Colors.teal.shade700 : Colors.red.shade800,
-    ));
+    ScaffoldMessenger.of(context).showSnackBar(context.feedbackSnackBar(msg, ok: ok));
   }
 
   Future<void> _setReaction(String value) async {
@@ -51,45 +72,36 @@ class _TamperLogCardState extends State<TamperLogCard> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final status = _safe(
       getVaultStatus,
       const VaultStatusDto(installed: false, clockOffsetSeconds: 0, penaltyUntilUtc: 0),
     );
     final events = _safe(() => getTamperEvents(limit: 8), const <TamperEventDto>[]);
     final penaltyUntil = status.penaltyUntilUtc.toInt();
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: isDark ? Colors.white12 : Colors.black12),
-      ),
-      color: isDark ? const Color(0xFF161922) : Colors.white,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.gpp_maybe_outlined, color: Colors.orangeAccent, size: 20),
-                SizedBox(width: 8),
-                Text(tr.registroDeBurlas, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              status.installed
-                  ? tr.cofreDoChronosAtivoComO
-                  : tr.cofreDoChronosNaoInstaladoInstale,
-              style: const TextStyle(fontSize: 12, color: Colors.white70),
-            ),
+    final summaryStr = status.installed ? (penaltyUntil > 0 ? tr.nukeP0('Penalidade') : null) : null;
+    return CollapsibleSection(
+      id: 'tamper_log',
+      title: tr.registroDeBurlas,
+      icon: Icons.gpp_maybe_outlined,
+      iconColor: context.tokens.warning,
+      summary: summaryStr,
+      forceExpanded: widget.forceExpanded,
+      initiallyExpanded: widget.initiallyExpanded,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            status.installed
+                ? tr.cofreDoChronosAtivoComO
+                : tr.cofreDoChronosNaoInstaladoInstale,
+            style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText),
+          ),
             if (status.clockOffsetSeconds.toInt().abs() > 60)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   tr.relogioDoSistemaCorrigidoEmP0((status.clockOffsetSeconds.toInt() / 60).round()),
-                  style: const TextStyle(fontSize: 12, color: Colors.amberAccent),
+                  style: context.text.bodySmall?.copyWith(color: context.tokens.warning),
                 ),
               ),
             if (penaltyUntil > 0)
@@ -97,11 +109,11 @@ class _TamperLogCardState extends State<TamperLogCard> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   tr.penalidadeAtivaTodasAsSessoesBloqueadas(_fmt(penaltyUntil, withDate: false)),
-                  style: const TextStyle(fontSize: 12, color: Colors.redAccent),
+                  style: context.text.bodySmall?.copyWith(color: context.tokens.danger),
                 ),
               ),
             const SizedBox(height: 10),
-            Text(tr.aoDetectarUmaBurla, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+            Text(tr.aoDetectarUmaBurla, style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
             RadioGroup<String>(
               groupValue: _reaction,
               onChanged: (v) {
@@ -114,27 +126,27 @@ class _TamperLogCardState extends State<TamperLogCard> {
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     value: 'restore',
-                    title: Text(tr.restaurarERegistrar, style: TextStyle(fontSize: 13)),
+                    title: Text(tr.restaurarERegistrar, style: context.text.bodyMedium),
                   ),
                   RadioListTile<String>(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     value: 'restore_penalty',
-                    title: Text(tr.restaurarRegistrarEBloquearTudoAte, style: TextStyle(fontSize: 13)),
+                    title: Text(tr.restaurarRegistrarEBloquearTudoAte, style: context.text.bodyMedium),
                     subtitle: Text(tr.comOAntiBurlaAtivoNao,
-                        style: TextStyle(fontSize: 11)),
+                        style: context.text.labelSmall),
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 6),
             if (events.isEmpty)
-              Text(tr.nenhumaTentativaDeBurlaRegistrada, style: TextStyle(fontSize: 12, color: Colors.white60))
+              Text(tr.nenhumaTentativaDeBurlaRegistrada, style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText))
             else ...[
-              Text(tr.ultimasTentativas, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+              Text(tr.ultimasTentativas, style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
               for (final e in events)
                 Text('${_fmt(e.atUtc.toInt())} — ${_kind(e.kind)}: ${e.detail}',
-                    style: const TextStyle(fontSize: 12, color: Colors.white70)),
+                    style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText)),
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
@@ -146,8 +158,7 @@ class _TamperLogCardState extends State<TamperLogCard> {
             ],
           ],
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -167,6 +178,7 @@ String _kind(String k) => switch (k) {
       'autostart_removed' => tr.autostartApagado,
       'clock_changed' => tr.relogioAlterado,
       'unlock_failed' => tr.desbloqueioRecusado,
+      'window_switch_burst' || 'censor_switch_burst' => tr.iaDeImagensNaTelaInteira,
       _ => k,
     };
 
@@ -218,7 +230,7 @@ class _TamperHistoryDialogState extends State<_TamperHistoryDialog> {
               ],
             ),
             const SizedBox(height: 8),
-            Text(tr.p0EventoS(items.length), style: const TextStyle(fontSize: 12, color: Colors.white60)),
+            Text(tr.p0EventoS(items.length), style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText)),
             Expanded(
               child: items.isEmpty
                   ? Center(child: Text(tr.nenhumaBurlaNestePeriodo))
@@ -230,11 +242,11 @@ class _TamperHistoryDialogState extends State<_TamperHistoryDialog> {
                         return ListTile(
                           dense: true,
                           contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.gpp_bad_outlined, size: 18, color: Colors.orangeAccent),
-                          title: Text(_kind(e.kind), style: const TextStyle(fontSize: 13)),
+                          leading: Icon(Icons.gpp_bad_outlined, size: 18, color: context.tokens.warning),
+                          title: Text(_kind(e.kind), style: context.text.bodyMedium),
                           subtitle: Text(
                             '${_two(d.day)}/${_two(d.month)}/${d.year} ${_two(d.hour)}:${_two(d.minute)} • ${e.detail}',
-                            style: const TextStyle(fontSize: 11),
+                            style: context.text.labelSmall,
                           ),
                         );
                       },
