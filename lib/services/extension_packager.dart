@@ -1,11 +1,12 @@
 import 'package:chronos_app/platform/windows_platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'app_version.dart';
+import 'extension_crx_core.dart';
 import 'package:chronos_app/services/web_block_server.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 
@@ -37,18 +38,51 @@ class PackagingResult {
 /// Deterministic packager for Chromium CRX3 (`chronos_extension.pem`-signed),
 /// Firefox XPI, local Root CA fallback, and fail-open proxy PAC assets.
 class ExtensionPackager {
-  static const String defaultChromeExtensionId = 'jmbcpjljbgjabggbblfajojeahficjgi';
+  static const String defaultChromeExtensionId = ExtensionCrxCore.defaultChromeExtensionId;
 
   /// Embedded public SubjectPublicKeyInfo (DER, base64) matching `chronos_extension.pem`.
   /// NEVER embed the private key here.
   static const String defaultChromeExtensionPublicKey =
-      'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwJuzke4fKwBg7z03AieUN4fCqfASMnxtoVJom+afy2zidwNl8RSERvEGFaxMEv+CRvPDhhaciyT90jLGzVZpBXKb4eRaFb3Hmz7OMLVmsqaR3l4LxAmRZOiVSbPvMSAZX+rlePFOQ0OA1IYQLIIC1IW/IORcNKPJQv7Lhfr81A7k5GHybn304GUwMQWP7WcINwyp+UnU6vTfQggRpVgHgLmFZPo0fd+5WCLt7M4QOlezHwG9OzSUeafswL34VMWCvehduWiO0IXOPiQNbddskSp9fORnLQecdRDN/+LNW0l7Bsg3c6esfeiqInd1Zr7Z9Grqti0nob1l3zWkeWZbRQIDAQAB';
+      ExtensionCrxCore.defaultChromeExtensionPublicKey;
+
+  static String? _debugFixedPemPath;
+  static String? _debugFixedPublicKeyBase64;
+  static String? _debugFixedExtensionId;
+
+  /// Effective fixed Chrome extension ID (production constant unless overridden in tests).
+  static String get expectedChromeExtensionId =>
+      _debugFixedExtensionId ?? defaultChromeExtensionId;
+
+  /// Effective fixed public key SPKI base64 (production constant unless overridden in tests).
+  static String get expectedChromeExtensionPublicKey =>
+      _debugFixedPublicKeyBase64 ?? defaultChromeExtensionPublicKey;
+
+  /// Test-only hook: injects an ephemeral/test PEM as the fixed master key so tests
+  /// can verify deterministic fixed-ID CRX/External Extensions behavior without the secret PEM.
+  /// When [providePemPath] is false, only the expected fixed ID/public key are overridden,
+  /// allowing tests to exercise `chronos_extension.pem` discovery in `rootDir`.
+  @visibleForTesting
+  static void debugSetTestFixedKeyFromPem(String pemPath, {bool providePemPath = true}) {
+    final pubB64 = extractPublicKeyBase64FromPem(File(pemPath).readAsStringSync());
+    final id = extensionIdFromPublicKey(pubB64);
+    _debugFixedPemPath = providePemPath ? pemPath : null;
+    _debugFixedPublicKeyBase64 = pubB64;
+    _debugFixedExtensionId = id;
+  }
+
+  /// Resets the test-only fixed key hook.
+  @visibleForTesting
+  static void debugResetTestFixedKey() {
+    _debugFixedPemPath = null;
+    _debugFixedPublicKeyBase64 = null;
+    _debugFixedExtensionId = null;
+  }
 
   /// Bump whenever the packaging output changes without extension source changes.
   static const int packagingFormat = 3;
 
   /// Self-hosted update manifest served by `chronos_proxy` (see `local_api.rs`).
-  static const String chromiumUpdateUrl = 'http://127.0.0.1:4545/extension/update.xml';
+  static const String chromiumUpdateUrl = ExtensionCrxCore.chromiumUpdateUrl;
   static const String firefoxAddonId = 'chronos-focus@chronos.local';
 
   /// Finds the workspace/project root or bundled `<exe>/data/chronos_assets`
@@ -99,111 +133,19 @@ class ExtensionPackager {
   }
 
   /// Derives the 32-char Chrome Extension ID from a 32-byte SHA-256 public key digest.
-  static String extensionIdFromSpkiSha256(Uint8List sha256Digest) {
-    final buf = StringBuffer();
-    for (int i = 0; i < 16 && i < sha256Digest.length; i++) {
-      final b = sha256Digest[i];
-      buf.writeCharCode(0x61 + ((b >> 4) & 0x0f));
-      buf.writeCharCode(0x61 + (b & 0x0f));
-    }
-    return buf.toString();
-  }
+  static String extensionIdFromSpkiSha256(Uint8List sha256Digest) =>
+      ExtensionCrxCore.extensionIdFromSpkiSha256(sha256Digest);
 
   static bool isValidChromeExtensionId(String id) =>
-      RegExp(r'^[a-p]{32}$').hasMatch(id.trim().toLowerCase());
-
-  static Uint8List _sha256(Uint8List data) {
-    const k = <int>[
-      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    final h = Uint32List.fromList([
-      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ]);
-    int rotr(int x, int n) => ((x >>> n) | (x << (32 - n))) & 0xffffffff;
-
-    final bitLen = data.length * 8;
-    final paddedLen = ((data.length + 9 + 63) ~/ 64) * 64;
-    final padded = Uint8List(paddedLen);
-    padded.setAll(0, data);
-    padded[data.length] = 0x80;
-    final bd = ByteData.sublistView(padded);
-    bd.setUint32(paddedLen - 8, (bitLen ~/ 0x100000000) & 0xffffffff, Endian.big);
-    bd.setUint32(paddedLen - 4, bitLen & 0xffffffff, Endian.big);
-
-    final w = Uint32List(64);
-    for (int offset = 0; offset < paddedLen; offset += 64) {
-      for (int i = 0; i < 16; i++) {
-        w[i] = bd.getUint32(offset + i * 4, Endian.big);
-      }
-      for (int i = 16; i < 64; i++) {
-        final s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
-        final s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
-        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff;
-      }
-      var a = h[0], b = h[1], c = h[2], d = h[3];
-      var e = h[4], f = h[5], g = h[6], hh = h[7];
-      for (int i = 0; i < 64; i++) {
-        final s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-        final ch = (e & f) ^ ((~e & 0xffffffff) & g);
-        final temp1 = (hh + s1 + ch + k[i] + w[i]) & 0xffffffff;
-        final s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-        final maj = (a & b) ^ (a & c) ^ (b & c);
-        final temp2 = (s0 + maj) & 0xffffffff;
-        hh = g;
-        g = f;
-        f = e;
-        e = (d + temp1) & 0xffffffff;
-        d = c;
-        c = b;
-        b = a;
-        a = (temp1 + temp2) & 0xffffffff;
-      }
-      h[0] = (h[0] + a) & 0xffffffff;
-      h[1] = (h[1] + b) & 0xffffffff;
-      h[2] = (h[2] + c) & 0xffffffff;
-      h[3] = (h[3] + d) & 0xffffffff;
-      h[4] = (h[4] + e) & 0xffffffff;
-      h[5] = (h[5] + f) & 0xffffffff;
-      h[6] = (h[6] + g) & 0xffffffff;
-      h[7] = (h[7] + hh) & 0xffffffff;
-    }
-
-    final out = Uint8List(32);
-    final outBd = ByteData.sublistView(out);
-    for (int i = 0; i < 8; i++) {
-      outBd.setUint32(i * 4, h[i], Endian.big);
-    }
-    return out;
-  }
+      ExtensionCrxCore.isValidChromeExtensionId(id);
 
   /// Derives the 32-char Chrome Extension ID from raw DER-encoded SubjectPublicKeyInfo bytes.
-  static String extensionIdFromPublicKeyDer(Uint8List der) {
-    if (der.isEmpty) {
-      throw const FormatException('Public key DER cannot be empty');
-    }
-    return extensionIdFromSpkiSha256(_sha256(der));
-  }
+  static String extensionIdFromPublicKeyDer(Uint8List der) =>
+      ExtensionCrxCore.extensionIdFromPublicKeyDer(der);
 
   /// Derives the 32-char Chrome Extension ID from a base64-encoded DER SubjectPublicKeyInfo string.
-  static String extensionIdFromPublicKey(String publicKeyBase64) {
-    final trimmed = publicKeyBase64.trim();
-    if (trimmed.isEmpty) {
-      throw const FormatException('Public key base64 cannot be empty');
-    }
-    final bytes = base64.decode(trimmed);
-    if (bytes.isEmpty) {
-      throw const FormatException('Decoded public key DER cannot be empty');
-    }
-    return extensionIdFromPublicKeyDer(Uint8List.fromList(bytes));
-  }
+  static String extensionIdFromPublicKey(String publicKeyBase64) =>
+      ExtensionCrxCore.extensionIdFromPublicKey(publicKeyBase64);
 
   /// Resolves `<exeDir>\data\chronos_assets\chronos_extension` preserving the exact
   /// path casing of the running executable (or [executablePathOverride]).
@@ -229,161 +171,12 @@ class ExtensionPackager {
       utf16Le[i * 2] = cu & 0xff;
       utf16Le[i * 2 + 1] = (cu >> 8) & 0xff;
     }
-    return extensionIdFromSpkiSha256(_sha256(utf16Le));
-  }
-
-  static ({int tag, int start, int contentStart, int contentLen, int end}) _readAsn1Tlv(
-    Uint8List bytes,
-    int offset,
-  ) {
-    if (offset >= bytes.length) {
-      throw const FormatException('Unexpected end of ASN.1 DER');
-    }
-    final tag = bytes[offset];
-    if (offset + 1 >= bytes.length) {
-      throw const FormatException('Truncated ASN.1 length');
-    }
-    final lenByte = bytes[offset + 1];
-    int contentLen;
-    int headerLen;
-    if ((lenByte & 0x80) == 0) {
-      contentLen = lenByte;
-      headerLen = 2;
-    } else {
-      final numBytes = lenByte & 0x7f;
-      if (numBytes == 0 || numBytes > 4 || offset + 2 + numBytes > bytes.length) {
-        throw const FormatException('Invalid ASN.1 length');
-      }
-      contentLen = 0;
-      for (int i = 0; i < numBytes; i++) {
-        contentLen = (contentLen << 8) | bytes[offset + 2 + i];
-      }
-      headerLen = 2 + numBytes;
-    }
-    final contentStart = offset + headerLen;
-    final end = contentStart + contentLen;
-    if (end > bytes.length) {
-      throw const FormatException('ASN.1 TLV exceeds buffer');
-    }
-    return (
-      tag: tag,
-      start: offset,
-      contentStart: contentStart,
-      contentLen: contentLen,
-      end: end,
-    );
-  }
-
-  static Uint8List _encodeAsn1Tlv(int tag, Uint8List content) {
-    final out = BytesBuilder(copy: false)..addByte(tag);
-    final len = content.length;
-    if (len < 0x80) {
-      out.addByte(len);
-    } else if (len <= 0xff) {
-      out.addByte(0x81);
-      out.addByte(len);
-    } else if (len <= 0xffff) {
-      out.addByte(0x82);
-      out.addByte((len >> 8) & 0xff);
-      out.addByte(len & 0xff);
-    } else if (len <= 0xffffff) {
-      out.addByte(0x83);
-      out.addByte((len >> 16) & 0xff);
-      out.addByte((len >> 8) & 0xff);
-      out.addByte(len & 0xff);
-    } else {
-      out.addByte(0x84);
-      out.addByte((len >> 24) & 0xff);
-      out.addByte((len >> 16) & 0xff);
-      out.addByte((len >> 8) & 0xff);
-      out.addByte(len & 0xff);
-    }
-    out.add(content);
-    return out.toBytes();
-  }
-
-  static Uint8List _rsaSpkiFromPkcs1PrivateKey(Uint8List pkcs1Bytes, Uint8List algIdTlv) {
-    final seq = _readAsn1Tlv(pkcs1Bytes, 0);
-    if (seq.tag != 0x30 || seq.end != pkcs1Bytes.length) {
-      throw const FormatException('Invalid PKCS#1 RSAPrivateKey SEQUENCE');
-    }
-    final ver = _readAsn1Tlv(pkcs1Bytes, seq.contentStart);
-    if (ver.tag != 0x02) {
-      throw const FormatException('Invalid PKCS#1 RSAPrivateKey version');
-    }
-    final modulus = _readAsn1Tlv(pkcs1Bytes, ver.end);
-    if (modulus.tag != 0x02) {
-      throw const FormatException('Invalid PKCS#1 RSAPrivateKey modulus');
-    }
-    final exponent = _readAsn1Tlv(pkcs1Bytes, modulus.end);
-    if (exponent.tag != 0x02) {
-      throw const FormatException('Invalid PKCS#1 RSAPrivateKey publicExponent');
-    }
-    final rsaPubContent = (BytesBuilder(copy: false)
-          ..add(pkcs1Bytes.sublist(modulus.start, modulus.end))
-          ..add(pkcs1Bytes.sublist(exponent.start, exponent.end)))
-        .toBytes();
-    final rsaPubDer = _encodeAsn1Tlv(0x30, rsaPubContent);
-    final bitStringContent = (BytesBuilder(copy: false)
-          ..addByte(0x00)
-          ..add(rsaPubDer))
-        .toBytes();
-    final bitString = _encodeAsn1Tlv(0x03, bitStringContent);
-    final spkiContent = (BytesBuilder(copy: false)
-          ..add(algIdTlv)
-          ..add(bitString))
-        .toBytes();
-    return _encodeAsn1Tlv(0x30, spkiContent);
+    return extensionIdFromSpkiSha256(ExtensionCrxCore.sha256(utf16Le));
   }
 
   /// Extracts base64-encoded DER SubjectPublicKeyInfo from a PEM public or private RSA key.
-  static String extractPublicKeyBase64FromPem(String pemContent) {
-    final match = RegExp(
-      r'-----BEGIN (PUBLIC KEY|PRIVATE KEY|RSA PRIVATE KEY)-----([\s\S]*?)-----END \1-----',
-    ).firstMatch(pemContent);
-    if (match == null) {
-      throw const FormatException('No supported PEM key block found');
-    }
-    final label = match.group(1)!;
-    final body = match.group(2)!.replaceAll(RegExp(r'\s+'), '');
-    if (body.isEmpty) {
-      throw const FormatException('Empty PEM key body');
-    }
-    final der = Uint8List.fromList(base64.decode(body));
-    const rsaAlgId = <int>[
-      0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
-    ];
-    if (label == 'PUBLIC KEY') {
-      final seq = _readAsn1Tlv(der, 0);
-      if (seq.tag != 0x30 || seq.end != der.length) {
-        throw const FormatException('Invalid SubjectPublicKeyInfo DER');
-      }
-      return base64.encode(der);
-    }
-    if (label == 'RSA PRIVATE KEY') {
-      return base64.encode(_rsaSpkiFromPkcs1PrivateKey(der, Uint8List.fromList(rsaAlgId)));
-    }
-    // PKCS#8 PrivateKeyInfo
-    final top = _readAsn1Tlv(der, 0);
-    if (top.tag != 0x30 || top.end != der.length) {
-      throw const FormatException('Invalid PKCS#8 PrivateKeyInfo SEQUENCE');
-    }
-    final ver = _readAsn1Tlv(der, top.contentStart);
-    if (ver.tag != 0x02) {
-      throw const FormatException('Invalid PKCS#8 version');
-    }
-    final algId = _readAsn1Tlv(der, ver.end);
-    if (algId.tag != 0x30) {
-      throw const FormatException('Invalid PKCS#8 AlgorithmIdentifier');
-    }
-    final algIdBytes = der.sublist(algId.start, algId.end);
-    final privOctet = _readAsn1Tlv(der, algId.end);
-    if (privOctet.tag != 0x04) {
-      throw const FormatException('Invalid PKCS#8 privateKey OCTET STRING');
-    }
-    final pkcs1Bytes = Uint8List.fromList(der.sublist(privOctet.contentStart, privOctet.end));
-    return base64.encode(_rsaSpkiFromPkcs1PrivateKey(pkcs1Bytes, Uint8List.fromList(algIdBytes)));
-  }
+  static String extractPublicKeyBase64FromPem(String pemContent) =>
+      ExtensionCrxCore.extractPublicKeyBase64FromPem(pemContent);
 
   static void _logKeyFallback(String message, void Function(String)? logSink) {
     final full = '[ExtensionPackager] $message';
@@ -404,7 +197,22 @@ class ExtensionPackager {
     String? rootDir,
     required String dataDir,
     void Function(String)? logSink,
+    bool allowTestFixedKey = true,
   }) {
+    if (allowTestFixedKey &&
+        _debugFixedPemPath != null &&
+        File(_debugFixedPemPath!).existsSync()) {
+      return (
+        publicKeyBase64: expectedChromeExtensionPublicKey,
+        extensionId: expectedChromeExtensionId,
+        validPemPath: _debugFixedPemPath,
+        pemExtensionId: expectedChromeExtensionId,
+        warning: null,
+      );
+    }
+
+    final expectedId = expectedChromeExtensionId;
+    final expectedPub = expectedChromeExtensionPublicKey;
     final candidates = <File>[
       if (rootDir != null && rootDir.isNotEmpty) File('$rootDir/chronos_extension.pem'),
       File('$dataDir/chronos_extension.pem'),
@@ -415,7 +223,7 @@ class ExtensionPackager {
       try {
         final pubB64 = extractPublicKeyBase64FromPem(f.readAsStringSync());
         final id = extensionIdFromPublicKey(pubB64);
-        if (id == defaultChromeExtensionId) {
+        if (id == expectedId) {
           return (
             publicKeyBase64: pubB64,
             extensionId: id,
@@ -425,12 +233,12 @@ class ExtensionPackager {
           );
         }
         // Valid cached PEM generated locally on a machine without the master PEM.
-        final msg = 'chronos_extension.pem em ${f.path} tem ID $id (esperado $defaultChromeExtensionId); '
+        final msg = 'chronos_extension.pem em ${f.path} tem ID $id (esperado $expectedId); '
             'usando chave pública embutida para pasta descompactada.';
         _logKeyFallback(msg, logSink);
         return (
-          publicKeyBase64: defaultChromeExtensionPublicKey,
-          extensionId: defaultChromeExtensionId,
+          publicKeyBase64: expectedPub,
+          extensionId: expectedId,
           validPemPath: f.path,
           pemExtensionId: id,
           warning: msg,
@@ -450,8 +258,8 @@ class ExtensionPackager {
       _logKeyFallback(msg, logSink);
     }
     return (
-      publicKeyBase64: defaultChromeExtensionPublicKey,
-      extensionId: defaultChromeExtensionId,
+      publicKeyBase64: expectedPub,
+      extensionId: expectedId,
       validPemPath: null,
       pemExtensionId: null,
       warning: msg,
@@ -502,247 +310,44 @@ class ExtensionPackager {
   /// Converts a pubspec-style app version (e.g. `1.3.0+6` or `2.0.0`) into a
   /// 4-part Chrome/Firefox extension version (`1.3.0.6` or `2.0.0.0`).
   /// Throws [FormatException] if any segment exceeds Chrome's 65535 limit or is invalid.
-  static String extensionVersionFromAppVersion(String rawVersion) {
-    final trimmed = rawVersion.trim();
-    if (trimmed.isEmpty) {
-      throw const FormatException('App version cannot be empty');
-    }
-    final plusIdx = trimmed.indexOf('+');
-    final mainPart = (plusIdx >= 0 ? trimmed.substring(0, plusIdx) : trimmed)
-        .split('-')
-        .first
-        .trim();
-    final buildPart = plusIdx >= 0 ? trimmed.substring(plusIdx + 1).trim() : '0';
-    final baseSegments = mainPart.split('.');
-    if (baseSegments.length != 3) {
-      throw FormatException(
-        'Invalid app version "$rawVersion": expected MAJOR.MINOR.PATCH[+BUILD]',
-      );
-    }
-    final buildNum = int.tryParse(buildPart);
-    if (buildNum == null || buildNum < 0) {
-      throw FormatException('Invalid build number "$buildPart" in "$rawVersion"');
-    }
-    if (buildNum > 65535) {
-      throw FormatException(
-        'Build number $buildNum in "$rawVersion" exceeds Chrome extension limit of 65535',
-      );
-    }
-    final nums = <int>[];
-    for (final seg in baseSegments) {
-      final n = int.tryParse(seg.trim());
-      if (n == null || n < 0 || n > 65535) {
-        throw FormatException(
-          'Version segment "$seg" in "$rawVersion" exceeds Chrome extension limit of 0..65535',
-        );
-      }
-      nums.add(n);
-    }
-    nums.add(buildNum);
-    return nums.join('.');
-  }
+  static String extensionVersionFromAppVersion(String rawVersion) =>
+      ExtensionCrxCore.extensionVersionFromAppVersion(rawVersion);
 
   /// Reads the `version:` field from `<rootDir>/pubspec.yaml`, if present.
-  static String? readPubspecVersion(String? rootDir) {
-    if (rootDir == null || rootDir.isEmpty) return null;
-    final pubspec = File('$rootDir/pubspec.yaml');
-    if (!pubspec.existsSync()) return null;
-    try {
-      final content = pubspec.readAsStringSync();
-      final m = RegExp(r'^version:\s*([^\s#]+)', multiLine: true).firstMatch(content);
-      return m?.group(1)?.trim();
-    } catch (_) {
-      return null;
-    }
-  }
+  static String? readPubspecVersion(String? rootDir) =>
+      ExtensionCrxCore.readPubspecVersion(rootDir);
 
   static String? _resolveDerivedAppExtensionVersion({
     String? rootDir,
     String? appVersionOverride,
-  }) {
-    final override = appVersionOverride?.trim();
-    if (override != null && override.isNotEmpty) {
-      if (!override.endsWith('-dev')) {
-        return extensionVersionFromAppVersion(override);
-      }
-      final pubVer = readPubspecVersion(rootDir);
-      return pubVer != null ? extensionVersionFromAppVersion(pubVer) : null;
-    }
-    if (!appVersion.endsWith('-dev') && appVersion != '0.0.0-dev') {
-      final pubVer = readPubspecVersion(rootDir);
-      if (pubVer != null && !appVersion.contains('+') && pubVer.startsWith('$appVersion+')) {
-        return extensionVersionFromAppVersion(pubVer);
-      }
-      return extensionVersionFromAppVersion(appVersion);
-    }
-    final pubVer = readPubspecVersion(rootDir);
-    return pubVer != null ? extensionVersionFromAppVersion(pubVer) : null;
-  }
+  }) =>
+      ExtensionCrxCore.resolveDerivedAppExtensionVersion(
+        rootDir: rootDir,
+        appVersionOverride: appVersionOverride,
+        currentAppVersion: appVersion,
+      );
 
   /// Compares dotted semantic versions like `1.1.0` vs `1.0.2`.
-  static int compareVersions(String a, String b) {
-    final pa = a.split('.').map((s) => int.tryParse(s.trim()) ?? 0).toList();
-    final pb = b.split('.').map((s) => int.tryParse(s.trim()) ?? 0).toList();
-    final len = pa.length > pb.length ? pa.length : pb.length;
-    for (int i = 0; i < len; i++) {
-      final va = i < pa.length ? pa[i] : 0;
-      final vb = i < pb.length ? pb[i] : 0;
-      if (va != vb) return va.compareTo(vb);
-    }
-    return 0;
-  }
+  static int compareVersions(String a, String b) =>
+      ExtensionCrxCore.compareVersions(a, b);
 
-  static String bumpPatchVersion(String v) {
-    final parts = v.split('.').map((s) => int.tryParse(s.trim()) ?? 0).toList();
-    while (parts.length < 3) {
-      parts.add(0);
-    }
-    if (parts.length >= 4) {
-      if (parts[3] < 65535) {
-        parts[3] = parts[3] + 1;
-      } else {
-        parts[2] = parts[2] + 1;
-        parts[3] = 0;
-      }
-      return parts.sublist(0, 4).join('.');
-    }
-    parts[2] = parts[2] + 1;
-    return parts.sublist(0, 3).join('.');
-  }
+  static String bumpPatchVersion(String v) =>
+      ExtensionCrxCore.bumpPatchVersion(v);
 
   /// Encodes an unsigned protobuf varint cleanly.
-  static Uint8List encodeVarint(int value) {
-    final out = BytesBuilder(copy: false);
-    var v = value;
-    do {
-      int byte = v & 0x7f;
-      v >>>= 7;
-      if (v != 0) byte |= 0x80;
-      out.addByte(byte);
-    } while (v != 0);
-    return out.toBytes();
-  }
+  static Uint8List encodeVarint(int value) => ExtensionCrxCore.encodeVarint(value);
 
-  static Uint8List encodeProtoBytesField(int fieldNumber, Uint8List payload) {
-    final out = BytesBuilder(copy: false);
-    out.add(encodeVarint((fieldNumber << 3) | 2));
-    out.add(encodeVarint(payload.length));
-    out.add(payload);
-    return out.toBytes();
-  }
+  static Uint8List encodeProtoBytesField(int fieldNumber, Uint8List payload) =>
+      ExtensionCrxCore.encodeProtoBytesField(fieldNumber, payload);
 
-  static Uint8List uint32Le(int value) {
-    final bd = ByteData(4)..setUint32(0, value, Endian.little);
-    return bd.buffer.asUint8List();
-  }
+  static Uint8List uint32Le(int value) => ExtensionCrxCore.uint32Le(value);
 
   /// Builds a Chrome-spec CRX3 archive from [zipBytes] signed with RSA [pemPath].
   static Future<({Uint8List crxBytes, String extensionId})> buildCrx3Bytes({
     required Uint8List zipBytes,
     required String pemPath,
-  }) async {
-    final tmpDir = await Directory.systemTemp.createTemp('chronos_crx3_');
-    try {
-      final spkiFile = File('${tmpDir.path}/pub.der');
-      final pubRes = await Process.run('openssl', [
-        'pkey',
-        '-in',
-        pemPath,
-        '-pubout',
-        '-outform',
-        'DER',
-        '-out',
-        spkiFile.path,
-      ]);
-      if (pubRes.exitCode != 0 || !spkiFile.existsSync()) {
-        throw ProcessException(
-          'openssl',
-          ['pkey', '-pubout'],
-          'Failed extracting SPKI DER: ${pubRes.stderr}',
-          pubRes.exitCode,
-        );
-      }
-      final spkiDer = await spkiFile.readAsBytes();
-
-      final dgstFile = File('${tmpDir.path}/spki.sha256');
-      final hashRes = await Process.run('openssl', [
-        'dgst',
-        '-sha256',
-        '-binary',
-        '-out',
-        dgstFile.path,
-        spkiFile.path,
-      ]);
-      if (hashRes.exitCode != 0 || !dgstFile.existsSync()) {
-        throw ProcessException(
-          'openssl',
-          ['dgst', '-sha256'],
-          'Failed hashing SPKI DER: ${hashRes.stderr}',
-          hashRes.exitCode,
-        );
-      }
-      final spkiHash = await dgstFile.readAsBytes();
-      final crxId = Uint8List.fromList(spkiHash.sublist(0, 16));
-      final extensionId = extensionIdFromSpkiSha256(spkiHash);
-
-      // SignedData { optional bytes crx_id = 1; }
-      final signedData = encodeProtoBytesField(1, crxId);
-
-      // Sign `"CRX3 SignedData\x00" + le32(signedData.length) + signedData + zipBytes`
-      final signInputFile = File('${tmpDir.path}/to_sign.bin');
-      final signBuilder = BytesBuilder(copy: false)
-        ..add(ascii.encode('CRX3 SignedData'))
-        ..addByte(0)
-        ..add(uint32Le(signedData.length))
-        ..add(signedData)
-        ..add(zipBytes);
-      await signInputFile.writeAsBytes(signBuilder.toBytes(), flush: true);
-
-      final sigFile = File('${tmpDir.path}/sig.bin');
-      final signRes = await Process.run('openssl', [
-        'dgst',
-        '-sha256',
-        '-sign',
-        pemPath,
-        '-out',
-        sigFile.path,
-        signInputFile.path,
-      ]);
-      if (signRes.exitCode != 0 || !sigFile.existsSync()) {
-        throw ProcessException(
-          'openssl',
-          ['dgst', '-sign'],
-          'Failed signing CRX3 payload: ${signRes.stderr}',
-          signRes.exitCode,
-        );
-      }
-      final signature = await sigFile.readAsBytes();
-
-      // AsymmetricKeyProof { public_key = 1; signature = 2; }
-      final proof = BytesBuilder(copy: false)
-        ..add(encodeProtoBytesField(1, spkiDer))
-        ..add(encodeProtoBytesField(2, signature));
-
-      // CrxFileHeader { sha256_with_rsa = 2; signed_header_data = 10000; }
-      final crxHeader = (BytesBuilder(copy: false)
-            ..add(encodeProtoBytesField(2, proof.toBytes()))
-            ..add(encodeProtoBytesField(10000, signedData)))
-          .toBytes();
-
-      final out = BytesBuilder(copy: false)
-        ..add(ascii.encode('Cr24'))
-        ..add(uint32Le(3))
-        ..add(uint32Le(crxHeader.length))
-        ..add(crxHeader)
-        ..add(zipBytes);
-
-      return (crxBytes: out.toBytes(), extensionId: extensionId);
-    } finally {
-      try {
-        await tmpDir.delete(recursive: true);
-      } catch (_) {}
-    }
-  }
+  }) =>
+      ExtensionCrxCore.buildCrx3Bytes(zipBytes: zipBytes, pemPath: pemPath);
 
   /// Ensures `~/.local/share/chronos/ca/chronos-proxy-ca.{crt,key}` and `proxy.pac` exist.
   static Future<({String? caCertPath, String? pacPath})> ensureProxyCaAndPac({
@@ -848,26 +453,8 @@ class ExtensionPackager {
     return hash.toUnsigned(64).toRadixString(16);
   }
 
-  static Future<void> _copyExtensionDir(Directory src, Directory dst) async {
-    if (dst.existsSync()) {
-      await dst.delete(recursive: true);
-    }
-    await dst.create(recursive: true);
-    for (final entity in src.listSync(recursive: false)) {
-      final name = entity.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
-      if (name.startsWith('.') ||
-          name.endsWith('.crx') ||
-          name.endsWith('.xpi') ||
-          name.endsWith('.pem')) {
-        continue;
-      }
-      if (entity is Directory) {
-        await _copyExtensionDir(entity, Directory('${dst.path}/$name'));
-      } else if (entity is File) {
-        await entity.copy('${dst.path}/$name');
-      }
-    }
-  }
+  static Future<void> _copyExtensionDir(Directory src, Directory dst) =>
+      ExtensionCrxCore.copyExtensionDir(src, dst);
 
   /// Returns true when a `.xpi` ZIP package contains Mozilla's signature (`META-INF/mozilla.rsa`).
   static bool xpiHasMozillaSignature(File xpiFile) {
@@ -893,62 +480,8 @@ class ExtensionPackager {
 
   /// Reads `manifest.json` -> `version` from an `.xpi` ZIP package (including
   /// Mozilla-signed XPIs whose local headers use data descriptors).
-  static String? readXpiManifestVersion(File xpiFile) {
-    if (!xpiFile.existsSync()) return null;
-    try {
-      final bytes = xpiFile.readAsBytesSync();
-      if (bytes.length < 22 || bytes[0] != 0x50 || bytes[1] != 0x4B) return null;
-      final bd = ByteData.sublistView(bytes);
-      final searchStart = bytes.length > 65557 ? bytes.length - 65557 : 0;
-      int eocd = -1;
-      for (int i = bytes.length - 22; i >= searchStart; i--) {
-        if (bytes[i] == 0x50 && bytes[i + 1] == 0x4B && bytes[i + 2] == 0x05 && bytes[i + 3] == 0x06) {
-          eocd = i;
-          break;
-        }
-      }
-      if (eocd < 0) return null;
-      final entries = bd.getUint16(eocd + 10, Endian.little);
-      int p = bd.getUint32(eocd + 16, Endian.little);
-      for (int idx = 0; idx < entries && p + 46 <= bytes.length; idx++) {
-        if (bytes[p] != 0x50 || bytes[p + 1] != 0x4B || bytes[p + 2] != 0x01 || bytes[p + 3] != 0x02) {
-          return null;
-        }
-        final method = bd.getUint16(p + 10, Endian.little);
-        final compSize = bd.getUint32(p + 20, Endian.little);
-        final nameLen = bd.getUint16(p + 28, Endian.little);
-        final extraLen = bd.getUint16(p + 30, Endian.little);
-        final commentLen = bd.getUint16(p + 32, Endian.little);
-        final localOff = bd.getUint32(p + 42, Endian.little);
-        if (p + 46 + nameLen > bytes.length) return null;
-        final name = utf8.decode(bytes.sublist(p + 46, p + 46 + nameLen), allowMalformed: true);
-        if (name == 'manifest.json') {
-          if (localOff + 30 > bytes.length) return null;
-          final lNameLen = bd.getUint16(localOff + 26, Endian.little);
-          final lExtraLen = bd.getUint16(localOff + 28, Endian.little);
-          final dataStart = localOff + 30 + lNameLen + lExtraLen;
-          if (dataStart + compSize > bytes.length) return null;
-          final compressed = bytes.sublist(dataStart, dataStart + compSize);
-          final List<int> raw;
-          if (method == 0) {
-            raw = compressed;
-          } else if (method == 8) {
-            raw = ZLibDecoder(raw: true).convert(compressed);
-          } else {
-            return null;
-          }
-          final decoded = jsonDecode(utf8.decode(raw));
-          if (decoded is Map) {
-            final v = decoded['version']?.toString().trim();
-            if (v != null && v.isNotEmpty) return v;
-          }
-          return null;
-        }
-        p += 46 + nameLen + extraLen + commentLen;
-      }
-    } catch (_) {}
-    return null;
-  }
+  static String? readXpiManifestVersion(File xpiFile) =>
+      ExtensionCrxCore.readZipManifestVersion(xpiFile);
 
   static File? _findPreSignedFirefoxXpi({
     required String chronosDataPath,
@@ -975,27 +508,8 @@ class ExtensionPackager {
     return best;
   }
 
-  static void _copyExtensionDirSync(Directory src, Directory dst) {
-    if (dst.existsSync()) {
-      dst.deleteSync(recursive: true);
-    }
-    dst.createSync(recursive: true);
-    for (final entity in src.listSync(recursive: false)) {
-      final name = entity.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
-      if (name.startsWith('.') ||
-          name.endsWith('.crx') ||
-          name.endsWith('.xpi') ||
-          name.endsWith('.pem')) {
-        continue;
-      }
-      final sep = dst.path.contains(r'\') && !dst.path.startsWith('/') ? r'\' : '/';
-      if (entity is Directory) {
-        _copyExtensionDirSync(entity, Directory('${dst.path}$sep$name'));
-      } else if (entity is File) {
-        entity.copySync('${dst.path}$sep$name');
-      }
-    }
-  }
+  static void _copyExtensionDirSync(Directory src, Directory dst) =>
+      ExtensionCrxCore.copyExtensionDirSync(src, dst);
 
   static void _cleanupLegacyUnpackedDirs({
     required String home,
@@ -1087,6 +601,7 @@ class ExtensionPackager {
       rootDir: root,
       dataDir: dataDir,
       logSink: logSink,
+      allowTestFixedKey: !isWin,
     );
 
     final metaFile = File('$dataDir/.ext_build_meta.json');
@@ -1192,6 +707,78 @@ class ExtensionPackager {
     );
   }
 
+  static Future<void> _writeBytesAtomic(File dst, List<int> bytes) async {
+    await dst.parent.create(recursive: true);
+    final tmp = File('${dst.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}');
+    await tmp.writeAsBytes(bytes, flush: true);
+    await tmp.rename(dst.path);
+  }
+
+  static Future<void> _swapUnpackedExtensionDir({
+    required Directory stageChromeDir,
+    required Directory userUnpackedDir,
+    required String chronosDataPath,
+    required String home,
+  }) async {
+    final nextUnpacked = Directory('$chronosDataPath/.extension_next_$pid');
+    await _copyExtensionDir(stageChromeDir, nextUnpacked);
+    final backupUnpacked = Directory('$chronosDataPath/.extension_old_$pid');
+    if (backupUnpacked.existsSync()) {
+      try {
+        await backupUnpacked.delete(recursive: true);
+      } catch (_) {}
+    }
+    if (userUnpackedDir.existsSync()) {
+      try {
+        await userUnpackedDir.rename(backupUnpacked.path);
+      } catch (_) {}
+    }
+    try {
+      if (userUnpackedDir.existsSync()) {
+        await userUnpackedDir.delete(recursive: true);
+      }
+      await nextUnpacked.rename(userUnpackedDir.path);
+    } catch (_) {
+      await _copyExtensionDir(stageChromeDir, userUnpackedDir);
+    }
+    if (backupUnpacked.existsSync()) {
+      try {
+        await backupUnpacked.delete(recursive: true);
+      } catch (_) {}
+    }
+    _cleanupLegacyUnpackedDirs(
+      home: home,
+      dataDir: chronosDataPath,
+      canonicalUnpackedDir: userUnpackedDir.path,
+      isWindows: false,
+    );
+  }
+
+  static Future<void> _writeGuardUpdateXml({
+    required String chronosDataPath,
+    required Directory guardBuildDir,
+    required String extensionId,
+    required String version,
+  }) async {
+    final updateXml = '''<?xml version='1.0' encoding='UTF-8'?>
+<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
+  <app appid='$extensionId'>
+    <updatecheck codebase='file:///usr/local/share/chronos/chronos.crx' version='$version' />
+  </app>
+</gupdate>
+''';
+    await File('$chronosDataPath/guard/update.xml').writeAsString(updateXml, flush: true);
+    await File('${guardBuildDir.path}/update.xml').writeAsString(updateXml, flush: true);
+  }
+
+  static bool _bytesEqual(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   /// Packages signed CRX3, unpacked local Chromium extension, Firefox XPI, CA cert & PAC.
   static Future<PackagingResult> packageAll({
     String? projectRootOverride,
@@ -1222,6 +809,10 @@ class ExtensionPackager {
     }
 
     final effectiveAppVersion = appVersionOverride ?? appVersion;
+    final isRelease = !effectiveAppVersion.endsWith('-dev');
+    final expectedId = expectedChromeExtensionId;
+    final expectedPub = expectedChromeExtensionPublicKey;
+
     final home = resolveHomeDir(homeDirOverride: homeDirOverride);
     final chronosDataDir = Directory('$home/.local/share/chronos');
     await chronosDataDir.create(recursive: true);
@@ -1238,67 +829,13 @@ class ExtensionPackager {
       return PackagingResult(
         success: false,
         version: '0.0.0',
-        extensionId: defaultChromeExtensionId,
+        extensionId: expectedId,
         caCertPath: caPac.caCertPath,
         pacPath: caPac.pacPath,
         message: tr.fonteExtensaoNaoEncontrada,
       );
     }
 
-    // Resolve PEM signing key & public key cleanly (never crash if .pem is missing or corrupted).
-    final keyInfo = resolveChromePublicKey(
-      rootDir: root,
-      dataDir: chronosDataDir.path,
-      logSink: logSink,
-    );
-    String pemPath;
-    String crxPublicKeyB64 = keyInfo.publicKeyBase64;
-    final cachedPem = File('${chronosDataDir.path}/chronos_extension.pem');
-    final rootPem = root != null ? File('$root/chronos_extension.pem') : null;
-    if (keyInfo.validPemPath != null) {
-      pemPath = keyInfo.validPemPath!;
-      crxPublicKeyB64 = extractPublicKeyBase64FromPem(File(pemPath).readAsStringSync());
-      if (rootPem != null && pemPath == rootPem.path && !cachedPem.existsSync()) {
-        await rootPem.copy(cachedPem.path);
-        await Process.run('chmod', ['0600', cachedPem.path]);
-      }
-    } else {
-      // Missing or corrupted PEM: generate a local RSA key for CRX3 signing while keeping
-      // the embedded public key constant on the unpacked extension.
-      if (cachedPem.existsSync()) {
-        try {
-          await cachedPem.delete();
-        } catch (_) {}
-      }
-      final genRes = await Process.run('openssl', [
-        'genpkey',
-        '-algorithm',
-        'RSA',
-        '-pkeyopt',
-        'rsa_keygen_bits:2048',
-        '-out',
-        cachedPem.path,
-      ]);
-      if (genRes.exitCode != 0) {
-        return PackagingResult(
-          success: false,
-          version: '0.0.0',
-          extensionId: defaultChromeExtensionId,
-          caCertPath: caPac.caCertPath,
-          pacPath: caPac.pacPath,
-          message: tr.falhaChaveRsa('${genRes.stderr}'),
-        );
-      }
-      await Process.run('chmod', ['0600', cachedPem.path]);
-      pemPath = cachedPem.path;
-      try {
-        crxPublicKeyB64 = extractPublicKeyBase64FromPem(await cachedPem.readAsString());
-      } catch (_) {
-        crxPublicKeyB64 = defaultChromeExtensionPublicKey;
-      }
-    }
-
-    // Determine monotonic version across builds cleanly.
     final metaFile = File('${chronosDataDir.path}/.ext_build_meta.json');
     Map<String, dynamic> meta = {};
     if (metaFile.existsSync()) {
@@ -1313,43 +850,20 @@ class ExtensionPackager {
     final lastVersion = (meta['version'] ?? '1.0.0').toString();
     final lastDigest = (meta['chromeDigest'] ?? '').toString();
     final lastFfDigest = (meta['firefoxDigest'] ?? '').toString();
-    // Packaging format is part of the digest: changing how packages are built (e.g. adding
-    // manifest `update_url` or `key`) must also produce a new, higher version for browsers to pick up.
     var curDigest = '${_computeDirectoryDigest(srcChromeDir)}-f$packagingFormat';
     final srcFirefoxDir = root != null ? Directory('$root/chronos_extension_firefox') : null;
     var curFfDigest = (srcFirefoxDir != null && srcFirefoxDir.existsSync())
         ? _computeDirectoryDigest(srcFirefoxDir)
         : '';
-    // An older release must never republish its (older) extension code over the package
-    // a newer release built: browsers would "update" to the old code under a higher
-    // version number and stay stuck there (it happened when the installer ran v1.1.1
-    // before updating). Local dev builds (0.0.0-dev) always package their own sources.
+
     final builtBy = (meta['appVersion'] ?? '').toString();
-    final olderRelease = !effectiveAppVersion.endsWith('-dev') &&
+    final olderRelease = isRelease &&
         builtBy.isNotEmpty &&
         !builtBy.endsWith('-dev') &&
-        compareVersions(builtBy, effectiveAppVersion) > 0;
+        ExtensionCrxCore.compareAppVersions(builtBy, effectiveAppVersion) > 0;
     if (olderRelease && lastDigest.isNotEmpty) {
       curDigest = lastDigest;
       curFfDigest = lastFfDigest;
-    }
-
-    final derivedExtVersion = _resolveDerivedAppExtensionVersion(
-      rootDir: root,
-      appVersionOverride: appVersionOverride,
-    );
-    String buildVersion = (!olderRelease &&
-            derivedExtVersion != null &&
-            compareVersions(derivedExtVersion, srcVersion) > 0)
-        ? derivedExtVersion
-        : srcVersion;
-    if (compareVersions(lastVersion, buildVersion) > 0) {
-      buildVersion = lastVersion;
-    }
-    final contentChanged = (lastDigest.isNotEmpty && lastDigest != curDigest) ||
-        (lastFfDigest.isNotEmpty && curFfDigest.isNotEmpty && lastFfDigest != curFfDigest);
-    if (contentChanged && compareVersions(buildVersion, lastVersion) <= 0) {
-      buildVersion = bumpPatchVersion(buildVersion);
     }
 
     final guardBuildDir = Directory('${chronosDataDir.path}/guard/build');
@@ -1363,147 +877,290 @@ class ExtensionPackager {
       try {
         final existing = jsonDecode(unpackedManFile.readAsStringSync()) as Map<String, dynamic>;
         final k = existing['key']?.toString() ?? '';
-        unpackedHasValidKey = k.isNotEmpty && extensionIdFromPublicKey(k) == defaultChromeExtensionId;
+        unpackedHasValidKey = k.isNotEmpty && extensionIdFromPublicKey(k) == expectedId;
       } catch (_) {}
     }
 
-    final needCrxRebuild = forceRebuild ||
-        lastDigest != curDigest ||
-        (curFfDigest.isNotEmpty && lastFfDigest != curFfDigest) ||
-        !guardCrxFile.existsSync() ||
-        !userCrxFile.existsSync() ||
-        !unpackedHasValidKey ||
-        compareVersions(buildVersion, lastVersion) != 0;
+    late String buildVersion;
+    late String resolvedId;
+    bool preserveOlderMeta = false;
 
-    String resolvedId = (meta['extensionId'] ?? defaultChromeExtensionId).toString();
-    if (!isValidChromeExtensionId(resolvedId)) {
-      resolvedId = defaultChromeExtensionId;
-    }
     final stageTempDir = await Directory.systemTemp.createTemp('chronos_pkg_stage_');
     try {
-      if (needCrxRebuild) {
-        await guardBuildDir.create(recursive: true);
-        final chromeStageDir = Directory('${stageTempDir.path}/chrome');
-        await _copyExtensionDir(srcChromeDir, chromeStageDir);
-
-        // Write monotonic build version, deterministic key, and version-scoped service worker
-        // so Chromium MV3 never executes an orphaned ScriptCache worker across upgrades.
-        final buildManifest = Map<String, dynamic>.from(srcManifest)
-          ..['version'] = buildVersion
-          ..['key'] = crxPublicKeyB64
-          // Chromium only uses the policy update URL for the first install; later update
-          // checks use the manifest's `update_url` (without it, Chrome asks the Web Store,
-          // which never knows this extension, so it would stay on its first version forever).
-          ..['update_url'] = chromiumUpdateUrl;
-        final bgFile = File('${chromeStageDir.path}/background.js');
-        if (bgFile.existsSync()) {
-          final swName = 'sw_${buildVersion.replaceAll('.', '_')}.js';
-          await bgFile.copy('${chromeStageDir.path}/$swName');
-          final bgMap = buildManifest['background'];
-          if (bgMap is Map) {
-            buildManifest['background'] = {
-              ...Map<String, dynamic>.from(bgMap),
-              'service_worker': swName,
-            };
-          }
-        }
-        final manifestStr = const JsonEncoder.withIndent('  ').convert(buildManifest);
-        await File('${chromeStageDir.path}/manifest.json').writeAsString('$manifestStr\n', flush: true);
-
-        final tmpZip = File('${stageTempDir.path}/chronos_tmp.zip');
-        final zipRes = await Process.run(
-          'zip',
-          ['-rq', '-X', tmpZip.path, '.'],
-          workingDirectory: chromeStageDir.path,
-        );
-        if (zipRes.exitCode != 0 || !tmpZip.existsSync()) {
+      if (isRelease) {
+        final prebuiltCrx = root != null ? File('$root/chronos_extension.crx') : null;
+        if (prebuiltCrx == null || !prebuiltCrx.existsSync()) {
+          final msg =
+              'Prebuilt release CRX missing (expected ${root ?? "<bundle>"}/chronos_extension.crx).';
+          _logKeyFallback(msg, logSink);
           return PackagingResult(
             success: false,
-            version: buildVersion,
-            extensionId: resolvedId,
+            version: '0.0.0',
+            extensionId: expectedId,
             caCertPath: caPac.caCertPath,
             pacPath: caPac.pacPath,
-            message: tr.falhaCompactarExtensao('${zipRes.stderr}'),
+            message: msg,
           );
         }
 
-        final zipBytes = await tmpZip.readAsBytes();
-        final crxOut = await buildCrx3Bytes(zipBytes: zipBytes, pemPath: pemPath);
-        resolvedId = crxOut.extensionId;
-
-        if (resolvedId != defaultChromeExtensionId) {
-          WebBlockServer.registerChromeExtensionId(
-            resolvedId,
-            dataDirOverride: chronosDataDir.path,
+        final prebuiltBytes = await prebuiltCrx.readAsBytes();
+        final crxCheck = await ExtensionCrxCore.inspectAndValidateCrx3(
+          prebuiltBytes,
+          expectedExtensionId: expectedId,
+        );
+        if (!crxCheck.valid || crxCheck.version == null) {
+          final msg = crxCheck.error ?? 'Prebuilt release CRX failed validation.';
+          _logKeyFallback(msg, logSink);
+          return PackagingResult(
+            success: false,
+            version: '0.0.0',
+            extensionId: expectedId,
+            caCertPath: caPac.caCertPath,
+            pacPath: caPac.pacPath,
+            message: msg,
           );
         }
 
-        final tmpGuardCrx = File('${guardCrxFile.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}');
-        await tmpGuardCrx.writeAsBytes(crxOut.crxBytes, flush: true);
-        await tmpGuardCrx.rename(guardCrxFile.path);
-
-        final tmpUserCrx = File('${userCrxFile.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}');
-        await tmpUserCrx.writeAsBytes(crxOut.crxBytes, flush: true);
-        await tmpUserCrx.rename(userCrxFile.path);
-        await Process.run('chmod', ['0644', guardCrxFile.path, userCrxFile.path]);
-
-        if (root != null) {
+        // Migration from legacy random-key Linux installs: remove any local private PEM
+        // and any registered random extension IDs without touching release bundle assets.
+        final cachedPem = File('${chronosDataDir.path}/chronos_extension.pem');
+        if (cachedPem.existsSync()) {
           try {
-            final rootCrx = File('$root/chronos_extension.crx');
-            final tmpRootCrx = File('${rootCrx.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}');
-            await tmpRootCrx.writeAsBytes(crxOut.crxBytes, flush: true);
-            await tmpRootCrx.rename(rootCrx.path);
-            await Process.run('chmod', ['0644', rootCrx.path]);
+            await cachedPem.delete();
           } catch (_) {}
         }
+        WebBlockServer.clearRegisteredChromeExtensionIds(dataDirOverride: chronosDataDir.path);
 
-        // Unpacked directory always uses the fixed public key constant (never a random CRX fallback key).
-        if (crxPublicKeyB64 != keyInfo.publicKeyBase64) {
-          final unpackedManifest = Map<String, dynamic>.from(buildManifest)
-            ..['key'] = keyInfo.publicKeyBase64;
-          await File('${chromeStageDir.path}/manifest.json').writeAsString(
-            '${const JsonEncoder.withIndent('  ').convert(unpackedManifest)}\n',
-            flush: true,
+        resolvedId = expectedId;
+        final crxVersion = crxCheck.version!;
+        bool keepExistingNewer = false;
+        if (olderRelease && userCrxFile.existsSync() && guardCrxFile.existsSync()) {
+          final existingCheck = await ExtensionCrxCore.inspectAndValidateCrx3(
+            await userCrxFile.readAsBytes(),
+            expectedExtensionId: expectedId,
+          );
+          if (existingCheck.valid &&
+              existingCheck.version != null &&
+              compareVersions(existingCheck.version!, crxVersion) >= 0) {
+            keepExistingNewer = true;
+          }
+        }
+
+        if (keepExistingNewer) {
+          preserveOlderMeta = true;
+          buildVersion = compareVersions(lastVersion, crxVersion) > 0 ? lastVersion : crxVersion;
+        } else {
+          buildVersion = crxVersion;
+          await guardBuildDir.create(recursive: true);
+
+          final needGuardWrite =
+              !guardCrxFile.existsSync() || !_bytesEqual(await guardCrxFile.readAsBytes(), prebuiltBytes);
+          final needUserWrite =
+              !userCrxFile.existsSync() || !_bytesEqual(await userCrxFile.readAsBytes(), prebuiltBytes);
+          if (needGuardWrite) {
+            await _writeBytesAtomic(guardCrxFile, prebuiltBytes);
+          }
+          if (needUserWrite) {
+            await _writeBytesAtomic(userCrxFile, prebuiltBytes);
+          }
+          if (needGuardWrite || needUserWrite) {
+            await Process.run('chmod', ['0644', guardCrxFile.path, userCrxFile.path]);
+          }
+
+          final unpackedVer = () {
+            if (!unpackedManFile.existsSync()) return '';
+            try {
+              final m = jsonDecode(unpackedManFile.readAsStringSync());
+              return (m is Map) ? (m['version']?.toString() ?? '') : '';
+            } catch (_) {
+              return '';
+            }
+          }();
+          final needUnpackedSync = !unpackedHasValidKey ||
+              unpackedVer != buildVersion ||
+              lastDigest != curDigest;
+          if (needUnpackedSync) {
+            final chromeStageDir = Directory('${stageTempDir.path}/chrome');
+            await ExtensionCrxCore.stageChromeExtensionDir(
+              srcChromeDir: srcChromeDir,
+              dstStageDir: chromeStageDir,
+              buildVersion: buildVersion,
+              publicKeyBase64: crxCheck.publicKeyBase64 ?? expectedPub,
+              updateUrl: chromiumUpdateUrl,
+            );
+            await _swapUnpackedExtensionDir(
+              stageChromeDir: chromeStageDir,
+              userUnpackedDir: userUnpackedDir,
+              chronosDataPath: chronosDataDir.path,
+              home: home,
+            );
+          }
+
+          await _writeGuardUpdateXml(
+            chronosDataPath: chronosDataDir.path,
+            guardBuildDir: guardBuildDir,
+            extensionId: resolvedId,
+            version: buildVersion,
           );
         }
-
-        // Update unpacked dir atomically-ish via per-call temp dir so parallel tests never race on delete/copy.
-        final nextUnpacked = Directory('${chronosDataDir.path}/.extension_next_$pid');
-        await _copyExtensionDir(chromeStageDir, nextUnpacked);
-        final backupUnpacked = Directory('${chronosDataDir.path}/.extension_old_$pid');
-        if (backupUnpacked.existsSync()) {
-          try { await backupUnpacked.delete(recursive: true); } catch (_) {}
-        }
-        if (userUnpackedDir.existsSync()) {
-          try { await userUnpackedDir.rename(backupUnpacked.path); } catch (_) {}
-        }
-        try {
-          if (userUnpackedDir.existsSync()) {
-            await userUnpackedDir.delete(recursive: true);
-          }
-          await nextUnpacked.rename(userUnpackedDir.path);
-        } catch (_) {
-          await _copyExtensionDir(chromeStageDir, userUnpackedDir);
-        }
-        if (backupUnpacked.existsSync()) {
-          try { await backupUnpacked.delete(recursive: true); } catch (_) {}
-        }
-        _cleanupLegacyUnpackedDirs(
-          home: home,
+      } else {
+        // Dev (-dev) keeps existing flow: pem in root/dataDir, or local RSA fallback.
+        final keyInfo = resolveChromePublicKey(
+          rootDir: root,
           dataDir: chronosDataDir.path,
-          canonicalUnpackedDir: userUnpackedDir.path,
-          isWindows: false,
+          logSink: logSink,
         );
+        String pemPath;
+        String crxPublicKeyB64 = keyInfo.publicKeyBase64;
+        final cachedPem = File('${chronosDataDir.path}/chronos_extension.pem');
+        final rootPem = root != null ? File('$root/chronos_extension.pem') : null;
+        if (keyInfo.validPemPath != null) {
+          pemPath = keyInfo.validPemPath!;
+          crxPublicKeyB64 = extractPublicKeyBase64FromPem(File(pemPath).readAsStringSync());
+          if (rootPem != null && pemPath == rootPem.path && !cachedPem.existsSync()) {
+            await rootPem.copy(cachedPem.path);
+            await Process.run('chmod', ['0600', cachedPem.path]);
+          }
+        } else {
+          if (cachedPem.existsSync()) {
+            try {
+              await cachedPem.delete();
+            } catch (_) {}
+          }
+          final genRes = await Process.run('openssl', [
+            'genpkey',
+            '-algorithm',
+            'RSA',
+            '-pkeyopt',
+            'rsa_keygen_bits:2048',
+            '-out',
+            cachedPem.path,
+          ]);
+          if (genRes.exitCode != 0) {
+            return PackagingResult(
+              success: false,
+              version: '0.0.0',
+              extensionId: expectedId,
+              caCertPath: caPac.caCertPath,
+              pacPath: caPac.pacPath,
+              message: tr.falhaChaveRsa('${genRes.stderr}'),
+            );
+          }
+          await Process.run('chmod', ['0600', cachedPem.path]);
+          pemPath = cachedPem.path;
+          try {
+            crxPublicKeyB64 = extractPublicKeyBase64FromPem(await cachedPem.readAsString());
+          } catch (_) {
+            crxPublicKeyB64 = expectedPub;
+          }
+        }
 
-        final updateXml = '''<?xml version='1.0' encoding='UTF-8'?>
-<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
-  <app appid='$resolvedId'>
-    <updatecheck codebase='file:///usr/local/share/chronos/chronos.crx' version='$buildVersion' />
-  </app>
-</gupdate>
-''';
-        await File('${chronosDataDir.path}/guard/update.xml').writeAsString(updateXml, flush: true);
-        await File('${guardBuildDir.path}/update.xml').writeAsString(updateXml, flush: true);
+        final derivedExtVersion = _resolveDerivedAppExtensionVersion(
+          rootDir: root,
+          appVersionOverride: appVersionOverride,
+        );
+        buildVersion = (derivedExtVersion != null &&
+                compareVersions(derivedExtVersion, srcVersion) > 0)
+            ? derivedExtVersion
+            : srcVersion;
+        if (compareVersions(lastVersion, buildVersion) > 0) {
+          buildVersion = lastVersion;
+        }
+        final contentChanged = (lastDigest.isNotEmpty && lastDigest != curDigest) ||
+            (lastFfDigest.isNotEmpty && curFfDigest.isNotEmpty && lastFfDigest != curFfDigest);
+        if (contentChanged && compareVersions(buildVersion, lastVersion) <= 0) {
+          buildVersion = bumpPatchVersion(buildVersion);
+        }
+
+        final needCrxRebuild = forceRebuild ||
+            lastDigest != curDigest ||
+            (curFfDigest.isNotEmpty && lastFfDigest != curFfDigest) ||
+            !guardCrxFile.existsSync() ||
+            !userCrxFile.existsSync() ||
+            !unpackedHasValidKey ||
+            compareVersions(buildVersion, lastVersion) != 0;
+
+        resolvedId = (meta['extensionId'] ?? expectedId).toString();
+        if (!isValidChromeExtensionId(resolvedId)) {
+          resolvedId = expectedId;
+        }
+
+        if (needCrxRebuild) {
+          await guardBuildDir.create(recursive: true);
+          final chromeStageDir = Directory('${stageTempDir.path}/chrome');
+          final buildManifest = await ExtensionCrxCore.stageChromeExtensionDir(
+            srcChromeDir: srcChromeDir,
+            dstStageDir: chromeStageDir,
+            buildVersion: buildVersion,
+            publicKeyBase64: crxPublicKeyB64,
+            updateUrl: chromiumUpdateUrl,
+          );
+
+          final tmpZip = File('${stageTempDir.path}/chronos_tmp.zip');
+          final zipRes = await Process.run(
+            'zip',
+            ['-rq', '-X', tmpZip.path, '.'],
+            workingDirectory: chromeStageDir.path,
+          );
+          if (zipRes.exitCode != 0 || !tmpZip.existsSync()) {
+            return PackagingResult(
+              success: false,
+              version: buildVersion,
+              extensionId: resolvedId,
+              caCertPath: caPac.caCertPath,
+              pacPath: caPac.pacPath,
+              message: tr.falhaCompactarExtensao('${zipRes.stderr}'),
+            );
+          }
+
+          final zipBytes = await tmpZip.readAsBytes();
+          final crxOut = await buildCrx3Bytes(zipBytes: zipBytes, pemPath: pemPath);
+          resolvedId = crxOut.extensionId;
+
+          if (resolvedId != expectedId) {
+            WebBlockServer.registerChromeExtensionId(
+              resolvedId,
+              dataDirOverride: chronosDataDir.path,
+            );
+          } else {
+            WebBlockServer.clearRegisteredChromeExtensionIds(dataDirOverride: chronosDataDir.path);
+          }
+
+          await _writeBytesAtomic(guardCrxFile, crxOut.crxBytes);
+          await _writeBytesAtomic(userCrxFile, crxOut.crxBytes);
+          await Process.run('chmod', ['0644', guardCrxFile.path, userCrxFile.path]);
+
+          if (root != null) {
+            try {
+              final rootCrx = File('$root/chronos_extension.crx');
+              await _writeBytesAtomic(rootCrx, crxOut.crxBytes);
+              await Process.run('chmod', ['0644', rootCrx.path]);
+            } catch (_) {}
+          }
+
+          if (crxPublicKeyB64 != keyInfo.publicKeyBase64) {
+            final unpackedManifest = Map<String, dynamic>.from(buildManifest)
+              ..['key'] = keyInfo.publicKeyBase64;
+            await File('${chromeStageDir.path}/manifest.json').writeAsString(
+              '${const JsonEncoder.withIndent('  ').convert(unpackedManifest)}\n',
+              flush: true,
+            );
+          }
+
+          await _swapUnpackedExtensionDir(
+            stageChromeDir: chromeStageDir,
+            userUnpackedDir: userUnpackedDir,
+            chronosDataPath: chronosDataDir.path,
+            home: home,
+          );
+
+          await _writeGuardUpdateXml(
+            chronosDataPath: chronosDataDir.path,
+            guardBuildDir: guardBuildDir,
+            extensionId: resolvedId,
+            version: buildVersion,
+          );
+        }
       }
 
       // Preserve a user-supplied Mozilla-signed XPI (`META-INF/mozilla.rsa`) when present;
@@ -1559,7 +1216,7 @@ class ExtensionPackager {
             await tmpGuardXpi.rename('${guardBuildDir.path}/chronos.xpi');
           } catch (_) {}
 
-          if (root != null) {
+          if (root != null && !isRelease) {
             try {
               final tmpRootXpi = File('$root/chronos_extension_firefox.tmp.$pid.xpi');
               await stagedXpi.copy(tmpRootXpi.path);
@@ -1572,19 +1229,21 @@ class ExtensionPackager {
         }
       }
 
-      final metaTmp = File('${metaFile.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}');
-      await metaTmp.writeAsString(
-        jsonEncode({
-          'version': buildVersion,
-          'chromeDigest': curDigest,
-          'firefoxDigest': curFfDigest,
-          'appVersion': olderRelease ? builtBy : effectiveAppVersion,
-          'extensionId': resolvedId,
-          'updatedAt': DateTime.now().toIso8601String(),
-        }),
-        flush: true,
-      );
-      await metaTmp.rename(metaFile.path);
+      if (!preserveOlderMeta) {
+        final metaTmp = File('${metaFile.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}');
+        await metaTmp.writeAsString(
+          jsonEncode({
+            'version': buildVersion,
+            'chromeDigest': curDigest,
+            'firefoxDigest': curFfDigest,
+            'appVersion': olderRelease ? builtBy : effectiveAppVersion,
+            'extensionId': resolvedId,
+            'updatedAt': DateTime.now().toIso8601String(),
+          }),
+          flush: true,
+        );
+        await metaTmp.rename(metaFile.path);
+      }
 
       return PackagingResult(
         success: true,

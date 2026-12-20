@@ -133,6 +133,47 @@ if [ "${1:-}" = "--inside-container" ]; then
   exit $?
 fi
 
+REQUIRE_CLEAN=0
+for arg in "$@"; do
+  case "$arg" in
+    --require-clean)
+      REQUIRE_CLEAN=1
+      ;;
+    *)
+      echo "Erro: opção desconhecida '$arg'. Uso: $0 [--require-clean]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+HEAD_SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
+IS_DIRTY=0
+if [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null || true)" ]; then
+  IS_DIRTY=1
+fi
+
+EXPORT_DIR="$(mktemp -d)"
+BUILD_CTX=""
+cleanup_tmp() {
+  [ -n "$EXPORT_DIR" ] && rm -rf "$EXPORT_DIR"
+  [ -n "$BUILD_CTX" ] && rm -rf "$BUILD_CTX"
+}
+trap cleanup_tmp EXIT
+
+EXPORT_ARGS=()
+if [ "$REQUIRE_CLEAN" -eq 1 ]; then
+  EXPORT_ARGS+=(--require-clean)
+fi
+bash "$ROOT/scripts/lib/export-head.sh" "${EXPORT_ARGS[@]}" "$ROOT" "$EXPORT_DIR"
+
+print_tested_sha() {
+  if [ "$IS_DIRTY" -eq 1 ]; then
+    echo "AVISO: testado: HEAD $HEAD_SHA; mudanças locais NÃO testadas"
+  else
+    echo "Testado: HEAD $HEAD_SHA"
+  fi
+}
+
 RUNTIME=""
 if command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1; then
   RUNTIME="podman"
@@ -143,8 +184,12 @@ fi
 if [ -z "$RUNTIME" ]; then
   echo "AVISO: podman/docker indisponível ou sem acesso ao daemon." >&2
   echo "AVISO: rodando localmente com TZ=UTC — este ambiente NÃO é igual ao CI ($RUNS_ON)." >&2
+  set +e
   run_suites
-  exit $?
+  rc=$?
+  set -e
+  print_tested_sha
+  exit "$rc"
 fi
 
 # Map GitHub Actions runner label (e.g. ubuntu-22.04) to container image (ubuntu:22.04).
@@ -159,7 +204,6 @@ CI_IMAGE="chronos-pre-tag-ci:${RUNS_ON}-flutter-${FLUTTER_VERSION}-v3"
 if ! "$RUNTIME" image inspect "$CI_IMAGE" >/dev/null 2>&1; then
   echo "==> Construindo imagem CI ($CI_IMAGE a partir de $BASE_IMAGE)..."
   BUILD_CTX="$(mktemp -d)"
-  trap 'rm -rf "$BUILD_CTX"' EXIT
   cat > "$BUILD_CTX/Dockerfile" <<EOF
 FROM $BASE_IMAGE
 ENV DEBIAN_FRONTEND=noninteractive
@@ -195,7 +239,7 @@ RUN apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update && apt-get
 EOF
   "$RUNTIME" build --network=host -t "$CI_IMAGE" "$BUILD_CTX"
   rm -rf "$BUILD_CTX"
-  trap - EXIT
+  BUILD_CTX=""
 fi
 
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/chronos-pre-tag-ci"
@@ -213,6 +257,7 @@ if ! grep -q ":$(id -g):" "$GROUP_FILE"; then
 fi
 
 echo "==> Executando testes em contêiner $RUNTIME ($CI_IMAGE, TZ=UTC)..."
+set +e
 "$RUNTIME" run --rm --network=host \
   --user "$(id -u):$(id -g)" \
   -v "$PASSWD_FILE:/etc/passwd:ro" \
@@ -223,8 +268,12 @@ echo "==> Executando testes em contêiner $RUNTIME ($CI_IMAGE, TZ=UTC)..."
   -e PUB_CACHE=/ci-cache/pub \
   -e RUSTUP_HOME=/opt/rustup \
   -e PATH="/opt/flutter/bin:/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-  -v "$ROOT:/src:ro" \
+  -v "$EXPORT_DIR:/src:ro" \
   -v "$CACHE_DIR:/ci-cache" \
   -w /tmp \
   "$CI_IMAGE" \
-  bash -ec 'mkdir -p /tmp/workspace && tar -C /src --exclude=./rust/target --exclude=./build --exclude=.dart_tool -cf - . | tar -C /tmp/workspace -xf - && rm -rf /tmp/workspace/rust/target && ln -s /ci-cache/target /tmp/workspace/rust/target && bash /tmp/workspace/scripts/pre-tag-check.sh --inside-container'
+  bash -ec 'mkdir -p /tmp/workspace && tar -C /src -cf - . | tar -C /tmp/workspace -xf - && rm -rf /tmp/workspace/rust/target && ln -s /ci-cache/target /tmp/workspace/rust/target && bash /tmp/workspace/scripts/pre-tag-check.sh --inside-container'
+rc=$?
+set -e
+print_tested_sha
+exit "$rc"

@@ -11,6 +11,7 @@ import 'package:chronos_app/services/chronos_guard_service.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'app_profile.dart';
 import 'browser_extension_guard.dart';
+import 'package:chronos_app/services/extension_crx_core.dart';
 import 'package:chronos_app/services/extension_packager.dart';
 
 export 'package:chronos_app/platform/platform_services.dart' show DetectedBrowser;
@@ -53,7 +54,7 @@ class BrowserInstallReport {
 /// Manages browser detection, clean CRX3/XPI/PAC deployment, Flatpak overrides,
 /// stale-artifact cleanup, and truthful verification of extension/proxy protection.
 class BrowserExtensionInstaller {
-  static String get extensionId => ExtensionPackager.defaultChromeExtensionId;
+  static String get extensionId => ExtensionPackager.expectedChromeExtensionId;
   static const String firefoxAddonId = ExtensionPackager.firefoxAddonId;
 
   static const List<String> _staleExternalIds = [
@@ -124,7 +125,7 @@ class BrowserExtensionInstaller {
       final key = decoded['key']?.toString() ?? '';
       if (key.isEmpty) return false;
       return ExtensionPackager.extensionIdFromPublicKey(key) ==
-          ExtensionPackager.defaultChromeExtensionId;
+          ExtensionPackager.expectedChromeExtensionId;
     } catch (_) {
       return false;
     }
@@ -365,6 +366,8 @@ class BrowserExtensionInstaller {
     bool forceMandatory = false,
     bool? antiCheatActiveOverride,
     String? homeOverride,
+    @visibleForTesting String? projectRootOverride,
+    @visibleForTesting String? appVersionOverride,
   }) async {
     if (ChronosProfile.isDev) {
       return BrowserInstallReport(success: false, message: ChronosProfile.devUnavailableMessage, configuredBrowsers: const [], chromeExtensionPath: '', firefoxExtensionPath: '');
@@ -382,6 +385,8 @@ class BrowserExtensionInstaller {
       launchWithExtension: launchWithExtension,
       antiCheatActiveOverride: antiCheatActiveOverride,
       homeOverride: homeOverride,
+      projectRootOverride: projectRootOverride,
+      appVersionOverride: appVersionOverride,
     );
     if (homeOverride == null) {
       _inFlightInstall = future;
@@ -399,12 +404,16 @@ class BrowserExtensionInstaller {
     bool launchWithExtension = false,
     bool? antiCheatActiveOverride,
     String? homeOverride,
+    String? projectRootOverride,
+    String? appVersionOverride,
   }) async {
     final isWin = Platform.isWindows || ChronosGuardService.isWindows;
     final home = resolveUserHome(homeOverride);
     final pkg = await ExtensionPackager.packageAll(
+      projectRootOverride: projectRootOverride,
       homeDirOverride: home,
       isWindowsOverride: isWin,
+      appVersionOverride: appVersionOverride,
       antiCheatActiveOverride: antiCheatActiveOverride,
     );
     if (!pkg.success) {
@@ -570,7 +579,9 @@ class BrowserExtensionInstaller {
         if (base == '$targetId.json') continue;
         try {
           final content = entity.readAsStringSync();
-          if (content.contains('chronos_extension.crx') || content.contains('chronos.crx')) {
+          if (content.contains('chronos_extension.crx') ||
+              content.contains('chronos.crx') ||
+              content.contains('/extension/update.xml')) {
             await entity.delete();
           }
         } catch (_) {}
@@ -703,6 +714,10 @@ class BrowserExtensionInstaller {
           final decoded = jsonDecode(ffMan.readAsStringSync());
           if (decoded is Map) consider(decoded['version']?.toString());
         } catch (_) {}
+      }
+      final prebuiltCrx = File('$root/chronos_extension.crx');
+      if (prebuiltCrx.existsSync()) {
+        consider(ExtensionCrxCore.readCrx3ManifestVersionSync(prebuiltCrx));
       }
     }
 
@@ -1651,6 +1666,8 @@ class BrowserExtensionInstaller {
     required bool hasActiveSiteRules,
     bool isAntiCheatActive = false,
     String? homeOverride,
+    @visibleForTesting String? projectRootOverride,
+    @visibleForTesting String? appVersionOverride,
   }) async {
     if (ChronosProfile.isDev) return false;
     if (isAntiCheatActive) {
@@ -1676,12 +1693,15 @@ class BrowserExtensionInstaller {
         return true;
       }
       BrowserExtensionGuard.markInstallStarted();
-      await installAllAutomatically(
+      final report = await installAllAutomatically(
         launchWithExtension: false,
         forceMandatory: true,
         homeOverride: homeOverride,
+        projectRootOverride: projectRootOverride,
+        appVersionOverride: appVersionOverride,
       );
-      final stillBroken = browsers.any((b) => !_isDeploymentReadyOnDisk(b, homeOverride: homeOverride));
+      final stillBroken = !report.success ||
+          browsers.any((b) => !_isDeploymentReadyOnDisk(b, homeOverride: homeOverride));
       _repairStuckUntil = stillBroken ? now.add(kAutoRepairBackoff) : null;
     } else if (homeOverride == null) {
       await ChronosGuardService.trySilentCrxUpdate();

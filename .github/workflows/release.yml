@@ -123,6 +123,11 @@ jobs:
           fi
           test -f build/linux/x64/release/bundle/data/chronos_assets/chronos_extension/manifest.json
 
+      - name: Build signed Chrome extension CRX
+        env:
+          CHRONOS_EXTENSION_PEM: ${{ secrets.CHRONOS_EXTENSION_PEM }}
+        run: bash scripts/ci-build-crx.sh build/linux/x64/release/bundle "${{ steps.ver.outputs.version }}"
+
       - name: Package, manifest and signature
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
@@ -134,6 +139,11 @@ jobs:
           mkdir -p dist
           ARCHIVE="chronos-linux-x64-$VERSION.tar.gz"
           tar -czf "dist/$ARCHIVE" -C build/linux/x64/release/bundle .
+          tar -tzf "dist/$ARCHIVE" | grep -q 'data/chronos_assets/chronos_extension\.crx$'
+          if tar -tzf "dist/$ARCHIVE" | grep -qi '\.pem$'; then
+            echo "::error::Arquivo .pem encontrado no pacote $ARCHIVE"
+            exit 1
+          fi
 
           PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
           if [ -n "$PREV_TAG" ]; then

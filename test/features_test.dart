@@ -2,12 +2,29 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
+import 'package:chronos_app/services/extension_packager.dart';
 
 void main() {
   test('External Extensions descriptor uses signed external_crx without duplicate flags', () async {
     final tmpHome = Directory.systemTemp.createTempSync('chronos_features_test_');
-    addTearDown(() => tmpHome.deleteSync(recursive: true));
+    addTearDown(() {
+      ExtensionPackager.debugResetTestFixedKey();
+      tmpHome.deleteSync(recursive: true);
+    });
     final home = tmpHome.path;
+    final testPem = File('$home/test_fixed.pem');
+    final gen = await Process.run('openssl', [
+      'genpkey',
+      '-algorithm',
+      'RSA',
+      '-pkeyopt',
+      'rsa_keygen_bits:2048',
+      '-out',
+      testPem.path,
+    ]);
+    expect(gen.exitCode, equals(0), reason: '${gen.stderr}');
+    ExtensionPackager.debugSetTestFixedKeyFromPem(testPem.path);
+
     Directory('$home/.config/chromium/Default').createSync(recursive: true);
 
     final report = await BrowserExtensionInstaller.installAllAutomatically(

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/chronos_guard_service.dart';
+import 'package:chronos_app/services/extension_crx_core.dart';
 import 'package:chronos_app/services/extension_packager.dart';
 import 'package:chronos_app/services/web_block_server.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
@@ -551,6 +552,19 @@ async function verifyScript(filePath, urlsToCheck) {
     test('verifyAndAutoRepairExtensions respects .extension_removed_by_user when Anti-Burla is OFF and repairs when ON', () async {
       final tmpHome = await Directory.systemTemp.createTemp('chronos_removal_flag_');
       try {
+        final testPem = File('${tmpHome.path}/test_fixed.pem');
+        final gen = await Process.run('openssl', [
+          'genpkey',
+          '-algorithm',
+          'RSA',
+          '-pkeyopt',
+          'rsa_keygen_bits:2048',
+          '-out',
+          testPem.path,
+        ]);
+        expect(gen.exitCode, equals(0), reason: '${gen.stderr}');
+        ExtensionPackager.debugSetTestFixedKeyFromPem(testPem.path);
+
         await Directory('${tmpHome.path}/.config/chromium/Default').create(recursive: true);
 
         final firstInstall = await BrowserExtensionInstaller.installAllAutomatically(
@@ -597,6 +611,7 @@ async function verifyScript(filePath, urlsToCheck) {
         );
         expect(extJson.existsSync(), isTrue);
       } finally {
+        ExtensionPackager.debugResetTestFixedKey();
         await tmpHome.delete(recursive: true);
       }
     });
@@ -2464,19 +2479,51 @@ console.log("ANTICHEAT_OFF_SYNC_OK");
 
     test('ExtensionPackager blocks older release from overwriting newer extension metadata while dev repackages', () async {
       final tmpHome = await Directory.systemTemp.createTemp('chronos_pkg_downgrade_');
+      final tmpKeyDir = await Directory.systemTemp.createTemp('chronos_pkg_downgrade_key_');
+      final fakeFirstRoot = await Directory.systemTemp.createTemp('chronos_first_release_');
       addTearDown(() async {
+        ExtensionPackager.debugResetTestFixedKey();
         if (tmpHome.existsSync()) await tmpHome.delete(recursive: true);
+        if (tmpKeyDir.existsSync()) await tmpKeyDir.delete(recursive: true);
+        if (fakeFirstRoot.existsSync()) await fakeFirstRoot.delete(recursive: true);
       });
+
+      final testPem = File('${tmpKeyDir.path}/test_fixed.pem');
+      final gen = await Process.run('openssl', [
+        'genpkey',
+        '-algorithm',
+        'RSA',
+        '-pkeyopt',
+        'rsa_keygen_bits:2048',
+        '-out',
+        testPem.path,
+      ]);
+      expect(gen.exitCode, equals(0), reason: '${gen.stderr}');
+      ExtensionPackager.debugSetTestFixedKeyFromPem(testPem.path);
 
       final projectRoot = ExtensionPackager.findProjectRoot();
       expect(projectRoot, isNotNull);
 
+      final firstExtDir = Directory('${fakeFirstRoot.path}/chronos_extension');
+      await firstExtDir.create(recursive: true);
+      await File('$projectRoot/chronos_extension/manifest.json')
+          .copy('${firstExtDir.path}/manifest.json');
+      await File('$projectRoot/chronos_extension/background.js')
+          .copy('${firstExtDir.path}/background.js');
+      final firstBuilt = await ExtensionCrxCore.buildCrx3FromSourceDir(
+        srcChromeDir: firstExtDir,
+        pemPath: testPem.path,
+        buildVersion: '1.2.1.0',
+      );
+      await File('${fakeFirstRoot.path}/chronos_extension.crx')
+          .writeAsBytes(firstBuilt.crxBytes, flush: true);
+
       final first = await ExtensionPackager.packageAll(
-        projectRootOverride: projectRoot,
+        projectRootOverride: fakeFirstRoot.path,
         homeDirOverride: tmpHome.path,
         appVersionOverride: '1.2.1',
       );
-      expect(first.success, isTrue);
+      expect(first.success, isTrue, reason: first.message);
 
       final dataDir = Directory('${tmpHome.path}/.local/share/chronos');
       final metaFile = File('${dataDir.path}/.ext_build_meta.json');
@@ -2496,13 +2543,20 @@ console.log("ANTICHEAT_OFF_SYNC_OK");
         '{"manifest_version":3,"name":"Old","version":"1.0.0"}',
         flush: true,
       );
+      final oldBuilt = await ExtensionCrxCore.buildCrx3FromSourceDir(
+        srcChromeDir: oldExtDir,
+        pemPath: testPem.path,
+        buildVersion: '1.0.0',
+      );
+      await File('${fakeOldRoot.path}/chronos_extension.crx')
+          .writeAsBytes(oldBuilt.crxBytes, flush: true);
 
       final olderAttempt = await ExtensionPackager.packageAll(
         projectRootOverride: fakeOldRoot.path,
         homeDirOverride: tmpHome.path,
         appVersionOverride: '1.1.1',
       );
-      expect(olderAttempt.success, isTrue);
+      expect(olderAttempt.success, isTrue, reason: olderAttempt.message);
       expect(olderAttempt.version, equals('1.1.200'));
       final metaAfterOlder = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
       expect(metaAfterOlder['appVersion'], equals('9.9.9'));
@@ -2513,7 +2567,7 @@ console.log("ANTICHEAT_OFF_SYNC_OK");
         homeDirOverride: tmpHome.path,
         appVersionOverride: '0.0.0-dev',
       );
-      expect(devAttempt.success, isTrue);
+      expect(devAttempt.success, isTrue, reason: devAttempt.message);
       expect(devAttempt.version, equals('1.1.201'));
       final metaAfterDev = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
       expect(metaAfterDev['appVersion'], equals('0.0.0-dev'));

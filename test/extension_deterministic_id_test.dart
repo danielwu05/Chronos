@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:chronos_app/services/app_profile.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/chronos_guard_service.dart';
+import 'package:chronos_app/services/extension_crx_core.dart';
 import 'package:chronos_app/services/extension_packager.dart';
 import 'package:chronos_app/services/web_block_server.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,18 +75,39 @@ void main() {
       }
     });
 
-    test('Test 3: Linux CRX e pasta descompactada mantem ID jmbcpjljbgjabggbblfajojeahficjgi', () async {
+    test('Test 3: Linux CRX e pasta descompactada mantem ID deterministico da chave fixa', () async {
       final tmpHome = await Directory.systemTemp.createTemp('chronos_linux_crx_');
       try {
+        final testPem = File('${tmpHome.path}/test_fixed.pem');
+        final gen = await Process.run('openssl', [
+          'genpkey',
+          '-algorithm',
+          'RSA',
+          '-pkeyopt',
+          'rsa_keygen_bits:2048',
+          '-out',
+          testPem.path,
+        ]);
+        expect(gen.exitCode, equals(0), reason: '${gen.stderr}');
+        ExtensionPackager.debugSetTestFixedKeyFromPem(testPem.path);
+        final expectedId = ExtensionPackager.expectedChromeExtensionId;
+
         ChronosGuardService.isWindowsOverride = false;
         final res = await ExtensionPackager.packageAll(
           homeDirOverride: tmpHome.path,
           forceRebuild: true,
         );
         expect(res.success, isTrue, reason: res.message);
-        expect(res.extensionId, equals('jmbcpjljbgjabggbblfajojeahficjgi'));
+        expect(res.extensionId, equals(expectedId));
         expect(res.crxPath, isNotNull);
         expect(File(res.crxPath!).existsSync(), isTrue);
+
+        final crxCheck = await ExtensionCrxCore.inspectAndValidateCrx3(
+          File(res.crxPath!).readAsBytesSync(),
+          expectedExtensionId: expectedId,
+        );
+        expect(crxCheck.valid, isTrue, reason: crxCheck.error);
+        expect(crxCheck.extensionId, equals(expectedId));
 
         final unpackedManifest = jsonDecode(
           File('${tmpHome.path}/.local/share/chronos/extension/manifest.json').readAsStringSync(),
@@ -93,9 +115,10 @@ void main() {
         expect(unpackedManifest['key'], isA<String>());
         expect(
           ExtensionPackager.extensionIdFromPublicKey(unpackedManifest['key'] as String),
-          equals('jmbcpjljbgjabggbblfajojeahficjgi'),
+          equals(expectedId),
         );
       } finally {
+        ExtensionPackager.debugResetTestFixedKey();
         await tmpHome.delete(recursive: true);
       }
     });

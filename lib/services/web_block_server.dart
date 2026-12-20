@@ -467,6 +467,22 @@ class WebBlockServer {
     } catch (_) {}
   }
 
+  /// Clears in-memory registered extension IDs and deletes any persisted
+  /// `registered_chrome_extension_ids.json` from [dataDirOverride] (used when
+  /// migrating Linux installations to the fixed CRX extension ID).
+  static void clearRegisteredChromeExtensionIds({String? dataDirOverride}) {
+    _registeredChromeExtensionIds.clear();
+    final dirPath = dataDirOverride ??
+        (Platform.environment.containsKey('FLUTTER_TEST') ? null : ChronosProfile.dataDir);
+    if (dirPath == null || dirPath.isEmpty) return;
+    try {
+      final file = File(_registeredIdsFilePath(dirPath));
+      if (file.existsSync()) {
+        file.deleteSync();
+      }
+    } catch (_) {}
+  }
+
   @visibleForTesting
   static void clearRegisteredChromeExtensionIdsForTest() {
     _registeredChromeExtensionIds.clear();
@@ -501,7 +517,9 @@ class WebBlockServer {
     const chromePrefix = 'chrome-extension://';
     if (lower.startsWith(chromePrefix)) {
       final host = lower.substring(chromePrefix.length);
-      return host == chromeExtensionId || _registeredChromeExtensionIds.contains(host);
+      return host == chromeExtensionId ||
+          host == ExtensionPackager.expectedChromeExtensionId ||
+          _registeredChromeExtensionIds.contains(host);
     }
     if (lower.startsWith('moz-extension://')) {
       final host = origin.substring('moz-extension://'.length);

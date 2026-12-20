@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:chronos_app/services/browser_extension_guard.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
+import 'package:chronos_app/services/extension_packager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -37,9 +38,22 @@ void main() {
       BrowserExtensionGuard.resetForTest();
       BrowserExtensionInstaller.debugSetRepairStuckUntil(null);
       home = await Directory.systemTemp.createTemp('chronos_ar_');
+      final testPem = File('${home.path}/test_fixed.pem');
+      final gen = await Process.run('openssl', [
+        'genpkey',
+        '-algorithm',
+        'RSA',
+        '-pkeyopt',
+        'rsa_keygen_bits:2048',
+        '-out',
+        testPem.path,
+      ]);
+      expect(gen.exitCode, equals(0), reason: '${gen.stderr}');
+      ExtensionPackager.debugSetTestFixedKeyFromPem(testPem.path);
       await Directory('${home.path}/.config/chromium/Default').create(recursive: true);
     });
     tearDown(() async {
+      ExtensionPackager.debugResetTestFixedKey();
       BrowserExtensionInstaller.debugSetRepairStuckUntil(null);
       await home.delete(recursive: true);
     });

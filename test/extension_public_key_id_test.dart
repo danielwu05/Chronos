@@ -6,19 +6,40 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('SEC-1 Rodada 2 - extensionIdFromPublicKey', () {
-    test('Test 1: deriva ID deterministico da chave publica, aceita vetor conhecido e rejeita entrada invalida', () {
-      // 1) Chave de chronos_extension.pem -> jmbcpjljbgjabggbblfajojeahficjgi
-      final pemFile = File('chronos_extension.pem');
-      expect(pemFile.existsSync(), isTrue, reason: 'chronos_extension.pem precisa estar presente no checkout');
-      final spkiB64 = ExtensionPackager.extractPublicKeyBase64FromPem(pemFile.readAsStringSync());
-      expect(spkiB64, equals(ExtensionPackager.defaultChromeExtensionPublicKey));
+    test('Test 1: deriva ID deterministico da chave publica, aceita vetor conhecido e rejeita entrada invalida', () async {
+      // 1) Chave publica embutida de producao -> jmbcpjljbgjabggbblfajojeahficjgi
       expect(
-        ExtensionPackager.extensionIdFromPublicKey(spkiB64),
+        ExtensionPackager.extensionIdFromPublicKey(ExtensionPackager.defaultChromeExtensionPublicKey),
         equals(ExtensionPackager.defaultChromeExtensionId),
       );
       expect(
         ExtensionPackager.extensionIdFromPublicKey(ExtensionPackager.defaultChromeExtensionPublicKey),
         equals('jmbcpjljbgjabggbblfajojeahficjgi'),
+      );
+
+      // 1b) Chave PEM efemera de teste injetada como chave fixa -> extrai SPKI e deriva ID deterministico
+      final tmpDir = await Directory.systemTemp.createTemp('chronos_pubkey_id_');
+      addTearDown(() async {
+        ExtensionPackager.debugResetTestFixedKey();
+        if (tmpDir.existsSync()) await tmpDir.delete(recursive: true);
+      });
+      final pemFile = File('${tmpDir.path}/test_key.pem');
+      final gen = await Process.run('openssl', [
+        'genpkey',
+        '-algorithm',
+        'RSA',
+        '-pkeyopt',
+        'rsa_keygen_bits:2048',
+        '-out',
+        pemFile.path,
+      ]);
+      expect(gen.exitCode, equals(0), reason: '${gen.stderr}');
+      ExtensionPackager.debugSetTestFixedKeyFromPem(pemFile.path);
+      final spkiB64 = ExtensionPackager.extractPublicKeyBase64FromPem(pemFile.readAsStringSync());
+      expect(spkiB64, equals(ExtensionPackager.expectedChromeExtensionPublicKey));
+      expect(
+        ExtensionPackager.extensionIdFromPublicKey(spkiB64),
+        equals(ExtensionPackager.expectedChromeExtensionId),
       );
 
       // 2) Vetor conhecido (SHA-256("abc") = ba7816bf8f01cfea414140de5dae2223...)
