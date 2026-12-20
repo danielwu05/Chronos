@@ -93,11 +93,11 @@ run_target_check() {
   local target="$1"
   local log_file="$2"
   local rc=0
-  echo "==> [HOST] cargo check --tests --lib --bins --target $target"
+  echo "==> [HOST] cargo test --lib --bins --no-run --target $target"
   set +e
   (
     cd "$EXPORT_DIR/rust"
-    cargo check --tests --lib --bins --target "$target"
+    cargo test --lib --bins --no-run --target "$target"
   ) 2>&1 | tee "$log_file"
   rc=${PIPESTATUS[0]}
   set -e

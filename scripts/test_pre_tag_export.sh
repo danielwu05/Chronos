@@ -235,8 +235,8 @@ if [ -f "$CROSS_SCRIPT" ]; then
   if [ "$i_rc" -eq 0 ] \
     && echo "$i_out" | grep -q "windows-check: ok" \
     && echo "$i_out" | grep -q "android-check: ok" \
-    && grep -q "$CROSS_WS/rust|check --tests --lib --bins --target x86_64-pc-windows-gnu" "$i_log" \
-    && grep -q "$CROSS_WS/rust|check --tests --lib --bins --target aarch64-linux-android" "$i_log"; then
+    && grep -q "$CROSS_WS/rust|test --lib --bins --no-run --target x86_64-pc-windows-gnu" "$i_log" \
+    && grep -q "$CROSS_WS/rust|test --lib --bins --no-run --target aarch64-linux-android" "$i_log"; then
     i_ok=1
   fi
 fi
