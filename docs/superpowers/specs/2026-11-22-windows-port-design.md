@@ -64,3 +64,10 @@ comum (motor, regras, contrato, IA). Se algum contrato não servir para o Window
 
 ## Não está no escopo
 Sincronização entre dispositivos, Android, macOS.
+
+## Decisões do usuário (2026-11-23)
+1. **Chrome/Edge:** publicar a extensão na **Chrome Web Store** e na **loja do Edge** (Microsoft Edge Add-ons); o
+   instalador força a instalação pelo ID da loja (`ExtensionInstallForcelist` no registro).
+2. **Contrato de admin:** passa a valer **no próximo login**; ao ativar, o serviço **avisa o usuário e força o logoff em
+   60 segundos** (contagem visível).
+3. **Assinatura:** instalador SEM assinatura por enquanto (testes e primeiros usuários; documentar o "Mais informações → Executar mesmo assim" do SmartScreen). Reavaliar (Azure Trusted Signing ou certificado) perto de um lançamento público.

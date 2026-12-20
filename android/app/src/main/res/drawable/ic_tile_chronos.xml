@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Cronômetro (mesmo glifo "timer" do card Pomodoro), monocromático para o painel rápido. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,1h6v2L9,3zM12,5c-4.42,0 -8,3.58 -8,8s3.58,8 8,8 8,-3.58 8,-8c0,-1.85 -0.63,-3.55 -1.69,-4.9l1.4,-1.4 -1.41,-1.41 -1.4,1.4C15.55,5.63 13.85,5 12,5zM11,8h2v5h-2z" />
+</vector>

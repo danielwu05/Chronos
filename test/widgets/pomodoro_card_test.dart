@@ -265,5 +265,29 @@ void main() {
         await tester.pump();
       },
     );
+
+    testWidgets(
+      'A-10: PomodoroCard renderiza sem overflow em tela estreita de celular (320px)',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(_wrap(const PomodoroCard()));
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        final titleFinder = find.text(tr.pomodoroTitulo);
+        expect(titleFinder, findsOneWidget);
+        final textWidget = tester.widget<Text>(titleFinder);
+        expect(textWidget.maxLines, 2);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      },
+    );
   });
 }

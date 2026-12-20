@@ -41,3 +41,26 @@ impl Platform for AndroidPlatform {
         &UnsupportedBackend
     }
 }
+
+#[cfg(unix)]
+pub(crate) fn volume_free_bytes(path: &std::path::Path) -> Result<u64, String> {
+    super::statvfs_free_bytes(path)
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn log_tz(msg: &str) {
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_int};
+
+    const ANDROID_LOG_INFO: c_int = 4;
+    #[link(name = "log")]
+    extern "C" {
+        fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+    if let Ok(c_msg) = CString::new(msg.replace('\0', " ")) {
+        let tag = c"ChronosTz";
+        unsafe {
+            __android_log_write(ANDROID_LOG_INFO, tag.as_ptr(), c_msg.as_ptr());
+        }
+    }
+}

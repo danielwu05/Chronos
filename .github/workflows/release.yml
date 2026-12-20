@@ -1,9 +1,10 @@
 name: Release
 
-# Publishes a signed Chronos release when a tag vX.Y.Z is pushed (see scripts/release.sh).
+# Publishes a signed Chronos release (or pre-release for vX.Y.Z-rc.N) when a tag is pushed (see scripts/release.sh).
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -12,10 +13,17 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # OAuth client IDs of the cloud sync providers (S3), embedded by rust/build.rs. Secret = the JSON of
+  # rust/cloud_clients.example.json with real IDs (docs/nuvem-client-ids.md). Empty = providers disabled.
+  CHRONOS_CLOUD_CLIENTS: ${{ secrets.CHRONOS_CLOUD_CLIENTS }}
+
 jobs:
   linux-x64:
     # Older glibc (2.35) so the binary runs on most distros, Arch included.
     runs-on: ubuntu-22.04
+    outputs:
+      has_signed_xpi: ${{ steps.sign_fx.outputs.has_signed_xpi }}
     env:
       FLUTTER_VERSION: "3.47.9"
     steps:
@@ -26,13 +34,11 @@ jobs:
       - name: Resolve version from tag
         id: ver
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          PUBSPEC="$(grep -E '^version:' pubspec.yaml | sed -E 's/version:[[:space:]]*([0-9.]+).*/\1/')"
-          if [ "$VERSION" != "$PUBSPEC" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME não confere com pubspec.yaml ($PUBSPEC). Use scripts/release.sh."
-            exit 1
+          TAG=""
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            TAG="${{ github.ref_name }}"
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          bash scripts/ci-version.sh "$TAG" pubspec.yaml >> "$GITHUB_OUTPUT"
 
       - name: System dependencies
         run: |
@@ -54,6 +60,8 @@ jobs:
 
       - name: Build daemon (must exist before the Flutter bundle step)
         working-directory: rust
+        env:
+          CHRONOS_VERSION: ${{ steps.ver.outputs.version }}
         run: cargo build --release --bin chronos_proxy --bin chronos_vault
 
       - name: Rust tests
@@ -70,25 +78,41 @@ jobs:
           node-version: 24
 
       # Firefox release only installs Mozilla-signed add-ons. The signed XPI ships inside the
-      # bundle (chronos_extension_firefox/signed.xpi), so users need no AMO account. Version
-      # "<release>.1" never collides with the 3-part versions signed locally by developers.
+      # bundle (chronos_extension_firefox/signed.xpi), so users need no AMO account.
       - name: Sign Firefox extension (AMO, unlisted)
+        id: sign_fx
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
             echo "::warning::Segredos AMO_JWT_ISSUER/AMO_JWT_SECRET ausentes: release sem extensão do Firefox assinada."
+            echo "has_signed_xpi=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          CHRONOS_XPI_VERSION="${{ steps.ver.outputs.version }}.1" \
+          CHRONOS_XPI_VERSION="${{ steps.ver.outputs.build_name }}" \
           CHRONOS_XPI_OUT="chronos_extension_firefox/signed.xpi" \
             scripts/sign-firefox.sh
+          test -f chronos_extension_firefox/signed.xpi
+          echo "has_signed_xpi=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed Firefox XPI
+        if: steps.sign_fx.outputs.has_signed_xpi == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-signed-xpi
+          path: chronos_extension_firefox/signed.xpi
+          if-no-files-found: error
+
+      - name: Generate changelog (CHANGELOG-TAB)
+        run: python3 scripts/gen-changelog.py --current "${{ steps.ver.outputs.version }}"
 
       - name: Build Linux bundle
+        env:
+          CHRONOS_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           flutter build linux --release --no-tree-shake-icons \
-            --build-name "${{ steps.ver.outputs.version }}" \
+            --build-name "${{ steps.ver.outputs.build_name }}" \
             --dart-define=CHRONOS_VERSION=${{ steps.ver.outputs.version }}
           test -x build/linux/x64/release/bundle/chronos_app
           test -f build/linux/x64/release/bundle/chronos_proxy
@@ -99,6 +123,7 @@ jobs:
           test -f build/linux/x64/release/bundle/data/chronos_assets/chronos_extension/manifest.json
 
       - name: Package, manifest and signature
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           SIGNING_KEY: ${{ secrets.CHRONOS_UPDATE_SIGNING_KEY }}
         run: |
@@ -137,14 +162,289 @@ jobs:
           ls -la dist
 
       - name: Publish GitHub release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${{ steps.ver.outputs.version }}"
+          PRERELEASE_FLAG=()
+          if [ "${{ steps.ver.outputs.prerelease }}" = "true" ]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
           gh release create "$GITHUB_REF_NAME" \
             --title "Chronos $VERSION" \
             --notes-file dist/notes.md \
+            "${PRERELEASE_FLAG[@]}" \
             "dist/chronos-linux-x64-$VERSION.tar.gz" \
             dist/latest.json \
             dist/latest.json.sig \
             dist/install.sh
+
+  windows-x64:
+    needs: linux-x64
+    runs-on: windows-latest
+    env:
+      FLUTTER_VERSION: "3.47.9"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Download signed Firefox XPI
+        if: needs.linux-x64.outputs.has_signed_xpi == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: firefox-signed-xpi
+          path: chronos_extension_firefox
+
+      - name: Verify signed Firefox XPI artifact
+        if: needs.linux-x64.outputs.has_signed_xpi == 'true'
+        shell: bash
+        run: |
+          test -f chronos_extension_firefox/signed.xpi
+          test -s chronos_extension_firefox/signed.xpi
+          unzip -l chronos_extension_firefox/signed.xpi | grep -q 'META-INF/mozilla.rsa'
+
+      - name: Resolve version from tag
+        id: ver
+        shell: bash
+        run: |
+          TAG=""
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            TAG="${{ github.ref_name }}"
+          fi
+          bash scripts/ci-version.sh "$TAG" pubspec.yaml >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Rust tests
+        working-directory: rust
+        run: cargo test --lib --bins
+
+      - name: Generate changelog (CHANGELOG-TAB)
+        shell: bash
+        run: python scripts/gen-changelog.py --current "${{ steps.ver.outputs.version }}"
+
+      - name: Build Windows bundle
+        shell: pwsh
+        env:
+          CHRONOS_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          flutter pub get
+          flutter build windows --release --no-tree-shake-icons `
+            --build-name "${{ steps.ver.outputs.build_name }}" `
+            --dart-define=CHRONOS_VERSION=${{ steps.ver.outputs.version }}
+          if (-not (Test-Path "build/windows/x64/runner/Release/chronos_app.exe")) {
+            throw "chronos_app.exe missing"
+          }
+          if (-not (Test-Path "build/windows/x64/runner/Release/rust_lib_chronos_app.dll")) {
+            throw "rust_lib_chronos_app.dll missing"
+          }
+          if ("${{ needs.linux-x64.outputs.has_signed_xpi }}" -eq "true") {
+            if (-not (Test-Path "build/windows/x64/runner/Release/data/chronos_assets/chronos_extension_firefox/signed.xpi")) {
+              throw "signed.xpi missing in Windows Release bundle"
+            }
+          }
+
+      - name: Build chronos_guard_win.exe
+        working-directory: rust
+        env:
+          CHRONOS_VERSION: ${{ steps.ver.outputs.version }}
+        run: cargo build --release --bin chronos_guard_win
+
+      - name: Stage guard binary and build Inno Setup installer
+        shell: pwsh
+        run: |
+          $version = "${{ steps.ver.outputs.version }}"
+          Copy-Item "rust/target/release/chronos_guard_win.exe" "build/windows/x64/runner/Release/chronos_guard_win.exe" -Force
+          if (-not (Test-Path "build/windows/x64/runner/Release/chronos_guard_win.exe")) {
+            throw "chronos_guard_win.exe missing in Release bundle"
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          $isccArgs = @("/DMyAppVersion=$version")
+          if ("${{ needs.linux-x64.outputs.has_signed_xpi }}" -eq "true") {
+            if (-not (Test-Path "chronos_extension_firefox/signed.xpi")) {
+              throw "chronos_extension_firefox/signed.xpi missing before Inno Setup build"
+            }
+            $isccArgs += "/DRequireSignedXpi=1"
+          }
+          $isccArgs += "windows\installer\chronos.iss"
+          & $iscc @isccArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "iscc exited with code $LASTEXITCODE"
+          }
+          $setupExe = "dist/Chronos-Setup-$version.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "$setupExe missing"
+          }
+
+      - name: Package zip artifact
+        shell: pwsh
+        run: |
+          $version = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive `
+            -Path "build/windows/x64/runner/Release/*" `
+            -DestinationPath "dist/chronos-windows-x64-$version.zip" `
+            -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chronos-windows-x64-setup
+          path: dist/Chronos-Setup-*.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chronos-windows-x64-zip
+          path: dist/chronos-windows-x64-*.zip
+
+      - name: Upload Windows assets to GitHub release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          gh release upload "$GITHUB_REF_NAME" \
+            "dist/Chronos-Setup-$VERSION.exe" \
+            "dist/chronos-windows-x64-$VERSION.zip" \
+            --clobber
+
+  android:
+    needs: linux-x64
+    runs-on: ubuntu-22.04
+    env:
+      FLUTTER_VERSION: "3.47.9"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version from tag
+        id: ver
+        run: |
+          TAG=""
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            TAG="${{ github.ref_name }}"
+          fi
+          bash scripts/ci-version.sh "$TAG" pubspec.yaml >> "$GITHUB_OUTPUT"
+
+      - name: Require Android signing secrets on release tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          CHRONOS_ANDROID_KEYSTORE_B64: ${{ secrets.CHRONOS_ANDROID_KEYSTORE_B64 }}
+          CHRONOS_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CHRONOS_ANDROID_KEYSTORE_PASSWORD }}
+          CHRONOS_ANDROID_KEY_ALIAS: ${{ secrets.CHRONOS_ANDROID_KEY_ALIAS }}
+          CHRONOS_ANDROID_KEY_PASSWORD: ${{ secrets.CHRONOS_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$CHRONOS_ANDROID_KEYSTORE_B64" ] || [ -z "$CHRONOS_ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$CHRONOS_ANDROID_KEY_ALIAS" ] || [ -z "$CHRONOS_ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Segredos de assinatura Android ausentes (CHRONOS_ANDROID_KEYSTORE_B64, CHRONOS_ANDROID_KEYSTORE_PASSWORD, CHRONOS_ANDROID_KEY_ALIAS, CHRONOS_ANDROID_KEY_PASSWORD)."
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Prepare Android keystore
+        id: ks
+        env:
+          CHRONOS_ANDROID_KEYSTORE_B64: ${{ secrets.CHRONOS_ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$CHRONOS_ANDROID_KEYSTORE_B64" ]; then
+            echo "path=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          KS_PATH="$RUNNER_TEMP/chronos-android.jks"
+          printf '%s' "$CHRONOS_ANDROID_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KS_PATH"
+          test -s "$KS_PATH"
+          echo "path=$KS_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Generate changelog (CHANGELOG-TAB)
+        run: python3 scripts/gen-changelog.py --current "${{ steps.ver.outputs.version }}"
+
+      - name: Build and verify Android APK
+        env:
+          CHRONOS_VERSION: ${{ steps.ver.outputs.version }}
+          CHRONOS_ANDROID_KEYSTORE_PATH: ${{ steps.ks.outputs.path }}
+          CHRONOS_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CHRONOS_ANDROID_KEYSTORE_PASSWORD }}
+          CHRONOS_ANDROID_KEY_ALIAS: ${{ secrets.CHRONOS_ANDROID_KEY_ALIAS }}
+          CHRONOS_ANDROID_KEY_PASSWORD: ${{ secrets.CHRONOS_ANDROID_KEY_PASSWORD }}
+          CHRONOS_ANDROID_REQUIRE_RELEASE_SIGNING: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && 'true' || 'false' }}
+        run: |
+          flutter pub get
+          flutter build apk --release --no-tree-shake-icons \
+            --build-name "${{ steps.ver.outputs.build_name }}" \
+            --dart-define=CHRONOS_VERSION=${{ steps.ver.outputs.version }}
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK"
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            CERTS="$("$APKSIGNER" verify --print-certs "$APK")"
+            if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+              if echo "$CERTS" | grep -q 'CN=Android Debug'; then
+                echo "::error::APK assinado com chave debug em tag de release."
+                exit 1
+              fi
+            fi
+          fi
+          mkdir -p dist
+          cp "$APK" "dist/chronos-android-${{ steps.ver.outputs.version }}.apk"
+
+      - name: Clean up temporary Android keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/chronos-android.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chronos-android-apk
+          path: dist/chronos-android-*.apk
+
+      - name: Upload Android APK to GitHub release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          gh release upload "$GITHUB_REF_NAME" \
+            "dist/chronos-android-$VERSION.apk" \
+            --clobber

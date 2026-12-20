@@ -1,4 +1,4 @@
-import 'package:chronos_app/l10n/app_localizations.dart';
+import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/src/rust/api/adult.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/src/rust/frb_generated.dart';
@@ -155,6 +155,7 @@ class _AdultFilterFakeApi extends FakeRustLibApi {
 }
 
 void main() {
+  setUp(() => appLocale.value = const Locale('pt'));
   final fake = _AdultFilterFakeApi();
 
   // The real call runs `pkexec` (root password prompt): never in a test.

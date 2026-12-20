@@ -80,6 +80,8 @@ Exec=$APP_ROOT/current/chronos_app
 Icon=preferences-system-time
 Terminal=false
 Categories=Utility;
+StartupNotify=true
+StartupWMClass=com.example.chronos_app
 DESKTOP
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 

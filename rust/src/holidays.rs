@@ -137,6 +137,11 @@ pub fn save_custom_holidays(next: BTreeMap<String, String>, anti_cheat_active: b
     }
     db::set_config(CUSTOM_KEY, &serde_json::to_string(&clean).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
+    if let Some(m) = db::try_get_conn() {
+        let now = crate::trusted_time::now_secs();
+        let conn = m.lock();
+        let _ = crate::sync::reserve::recalculate_reserve_caps_on_conn(&conn, None, now);
+    }
     let _ = db::bump_state_revision();
     Ok(())
 }
@@ -149,17 +154,16 @@ pub fn holiday_name(date: Ymd) -> Option<String> {
     custom_holidays().get(&format_ymd(date)).cloned()
 }
 
-/// Today's local date (via SQLite `localtime`, consistent with the engine's weekday logic).
+/// Converts a Unix timestamp (seconds) into a local civil date `(year, month, day)`
+/// in the locked timezone.
+pub fn local_date_from_secs(ts: i64) -> Ymd {
+    let s = crate::locked_tz::local_date_str(ts);
+    parse_ymd(&s).unwrap_or_else(|| from_days(ts.div_euclid(86400)))
+}
+
+/// Today's local date in the locked timezone.
 pub fn today_local() -> Ymd {
-    let s: Option<String> = db::try_get_conn().and_then(|c| {
-        c.lock()
-            .query_row("SELECT date(?1, 'unixepoch', 'localtime')", [crate::trusted_time::now_secs()], |r| r.get(0))
-            .ok()
-    });
-    s.as_deref().and_then(parse_ymd).unwrap_or_else(|| {
-        let now = crate::trusted_time::now_secs();
-        from_days(now / 86400)
-    })
+    local_date_from_secs(crate::trusted_time::now_secs())
 }
 
 /// Upcoming holidays from `from` (inclusive), at most `limit`.
@@ -192,32 +196,56 @@ pub fn holiday_quotas() -> BTreeMap<String, i64> {
         .unwrap_or_default()
 }
 
-fn rule_daily_quota(entity_id: &str) -> Option<i64> {
+fn rule_quota_info(entity_id: &str) -> Option<(i64, Option<i64>, i32, Option<i64>)> {
     db::try_get_conn()?
         .lock()
-        .query_row("SELECT daily_quota_seconds FROM rules WHERE entity_id = ?1", [entity_id], |r| r.get(0))
+        .query_row(
+            "SELECT daily_quota_seconds, weekend_quota_seconds, is_blocked_completely, ratchet_locked_until_utc
+             FROM rules WHERE entity_id = ?1",
+            [entity_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
         .ok()
 }
 
-/// Sets (or clears with `None`) a rule's holiday quota. Under anti-cheat, raising
-/// it, or creating/removing one above the normal quota, is refused.
+/// Sets (or clears with `None`) a rule's holiday quota. Under anti-cheat or an active ratchet,
+/// raising it, enabling it on a fully blocked rule, or creating/removing one above the normal
+/// quota is refused.
 pub fn set_holiday_quota(entity_id: &str, seconds: Option<i64>, anti_cheat_active: bool) -> Result<(), String> {
     let mut all = holiday_quotas();
     let current = all.get(entity_id).copied();
     let next = seconds.filter(|s| *s > 0);
-    if anti_cheat_active {
-        // Baseline = what applies on holidays today: the holiday quota if set, else the
-        // rule's normal daily quota. Only going above it is loosening.
-        let baseline = current.or_else(|| rule_daily_quota(entity_id));
-        let more_lenient = match (baseline, next) {
-            (Some(b), Some(n)) => n > b,
-            (None, Some(_)) => true,
-            // Removing a holiday quota falls back to the normal quota: lenient if that is higher.
-            (Some(b), None) => current.is_some() && rule_daily_quota(entity_id).is_some_and(|d| d > b),
-            (None, None) => false,
+    let rule = rule_quota_info(entity_id);
+    let now = crate::trusted_time::now_secs();
+    let ratchet_active = rule.as_ref().is_some_and(|r| r.3.unwrap_or(0) > now);
+    if anti_cheat_active || ratchet_active {
+        let more_lenient = match rule {
+            Some((_, _, 1, _)) => match (current, next) {
+                (Some(c), Some(n)) => n > c,
+                (_, Some(_)) => true,
+                _ => false,
+            },
+            Some((daily, weekend, _, _)) => {
+                let eff_weekend = weekend.filter(|&w| w > 0).unwrap_or(daily);
+                let min_existing = daily.min(eff_weekend);
+                match (current, next) {
+                    (Some(c), Some(n)) => n > c,
+                    (None, Some(n)) => n > min_existing,
+                    (Some(c), None) => daily > c || eff_weekend > c,
+                    (None, None) => false,
+                }
+            }
+            None => match (current, next) {
+                (Some(c), Some(n)) => n > c,
+                (None, Some(_)) => true,
+                _ => false,
+            },
         };
         if more_lenient {
-            return Err("Modo Anti-Burla está ativo! Aumentar a cota de feriado exige desativar o Anti-Burla.".to_string());
+            if anti_cheat_active {
+                return Err("Modo Anti-Burla está ativo! Aumentar a cota de feriado exige desativar o Anti-Burla.".to_string());
+            }
+            return Err("Catraca ativa! Proibido aumentar a cota de feriado enquanto a catraca estiver trancada.".to_string());
         }
     }
     match next {
@@ -230,6 +258,12 @@ pub fn set_holiday_quota(entity_id: &str, seconds: Option<i64>, anti_cheat_activ
     }
     db::set_config(QUOTAS_KEY, &serde_json::to_string(&all).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
+    if current != next {
+        if let Some(m) = db::try_get_conn() {
+            let conn = m.lock();
+            let _ = crate::sync::reserve::recalculate_reserve_caps_on_conn(&conn, Some(entity_id), now);
+        }
+    }
     let _ = db::bump_state_revision();
     Ok(())
 }
@@ -242,6 +276,34 @@ pub fn apply_holiday_quota(entity_id: &str, base: i64) -> (i64, Option<String>) 
         return (base, None);
     };
     match holiday_name(today_local()) {
+        Some(name) => (q, Some(name)),
+        None => (base, None),
+    }
+}
+
+/// Connection-bound variant of [`apply_holiday_quota`] safe to call while holding the DB lock.
+pub(crate) fn apply_holiday_quota_on_conn(
+    conn: &rusqlite::Connection,
+    entity_id: &str,
+    base: i64,
+    today_date_str: &str,
+) -> (i64, Option<String>) {
+    let quotas: BTreeMap<String, i64> = db::get_config_on_conn(conn, QUOTAS_KEY)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let Some(q) = quotas.get(entity_id).copied() else {
+        return (base, None);
+    };
+    let Some(ymd) = parse_ymd(today_date_str) else {
+        return (base, None);
+    };
+    if let Some(n) = national_holidays(ymd.0).get(&ymd) {
+        return (q, Some(n.to_string()));
+    }
+    let custom: BTreeMap<String, String> = db::get_config_on_conn(conn, CUSTOM_KEY)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    match custom.get(&format_ymd(ymd)).cloned() {
         Some(name) => (q, Some(name)),
         None => (base, None),
     }
@@ -324,5 +386,100 @@ mod tests {
         assert_eq!(up[0].0, "2026-12-25");
 
         let _ = std::fs::remove_file(db_file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_local_date_uses_system_timezone_not_utc() {
+        extern "C" {
+            fn tzset();
+        }
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_tz = std::env::var_os("TZ");
+        struct TzGuard(Option<std::ffi::OsString>);
+        impl Drop for TzGuard {
+            fn drop(&mut self) {
+                extern "C" {
+                    fn tzset();
+                }
+                crate::locked_tz::invalidate_cache();
+                match &self.0 {
+                    Some(v) => std::env::set_var("TZ", v),
+                    None => std::env::remove_var("TZ"),
+                }
+                unsafe {
+                    tzset();
+                }
+            }
+        }
+        let _guard = TzGuard(prev_tz);
+        crate::locked_tz::invalidate_cache();
+        let _absent = crate::db::DbAbsentGuard::new();
+
+        // POSIX "BRT3" = 3 hours west of UTC (-03:00), no DST ambiguity.
+        std::env::set_var("TZ", "BRT3");
+        unsafe {
+            tzset();
+        }
+
+        // 2026-11-27 01:30:00 UTC == 2026-11-26 22:30:00 -03:00
+        let ts_late_night_brt = to_days(2026, 11, 27) * 86400 + 90 * 60;
+        assert_eq!(local_date_from_secs(ts_late_night_brt), (2026, 11, 26));
+
+        // 2026-11-27 03:05:00 UTC == 2026-11-27 00:05:00 -03:00
+        let ts_after_local_midnight = to_days(2026, 11, 27) * 86400 + 3 * 3600 + 5 * 60;
+        assert_eq!(local_date_from_secs(ts_after_local_midnight), (2026, 11, 27));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tz_lock_e3b2_1_today_holiday_follows_locked_tz() {
+        extern "C" {
+            fn tzset();
+        }
+        struct Guard(Option<std::ffi::OsString>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                extern "C" {
+                    fn tzset();
+                }
+                crate::trusted_time::clear_runtime_offset();
+                crate::locked_tz::invalidate_cache();
+                match &self.0 {
+                    Some(v) => std::env::set_var("TZ", v),
+                    None => std::env::remove_var("TZ"),
+                }
+                unsafe {
+                    tzset();
+                }
+            }
+        }
+
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = Guard(std::env::var_os("TZ"));
+        std::env::set_var("TZ", "Europe/Lisbon");
+        unsafe {
+            tzset();
+        }
+
+        db::init_db(":memory:").unwrap();
+        db::set_config(crate::locked_tz::CONFIG_KEY, "America/Sao_Paulo").unwrap();
+        crate::locked_tz::set_cache_for_test(
+            jiff::tz::TimeZone::get("America/Sao_Paulo").unwrap(),
+        );
+
+        // 2026-12-25 22:00 SP (-03:00) = 2026-12-26 01:00 UTC = 2026-12-26 01:00 Lisbon
+        let xmas_2200_sp = jiff::civil::date(2026, 12, 26)
+            .at(1, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp()
+            .as_second();
+        let sys = crate::trusted_time::system_now_secs();
+        let dev = crate::trusted_time::dev_time_offset_secs();
+        crate::trusted_time::set_runtime_offset(xmas_2200_sp - sys - dev);
+
+        assert_eq!(today_local(), (2026, 12, 25));
+        assert!(holiday_name(today_local()).is_some());
     }
 }

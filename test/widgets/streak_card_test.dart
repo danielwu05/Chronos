@@ -36,6 +36,10 @@ void main() {
   setUpAll(() => RustLib.initMock(api: fakeApi));
 
   testWidgets('displays default streak on home screen today card', (tester) async {
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
     fakeApi.streak = const StreakDto(current: 3, best: 7);
     await tester.pumpWidget(_buildHome());
     await tester.pump();
@@ -43,9 +47,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('🔥 3 dias seguidos na meta · recorde 7'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 
   testWidgets('displays singular day streak for current == 1', (tester) async {
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
     fakeApi.streak = const StreakDto(current: 1, best: 5);
     await tester.pumpWidget(_buildHome());
     await tester.pump();
@@ -53,9 +64,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('🔥 1 dia seguido na meta · recorde 5'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 
   testWidgets('displays zero days streak when streak is reset', (tester) async {
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
     fakeApi.streak = const StreakDto(current: 0, best: 10);
     await tester.pumpWidget(_buildHome());
     await tester.pump();
@@ -63,5 +81,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('🔥 0 dias seguidos na meta · recorde 10'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 }

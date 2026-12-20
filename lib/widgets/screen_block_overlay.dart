@@ -9,7 +9,9 @@ import '../theme/chronos_icons.dart';
 import '../theme/theme_context.dart';
 import 'package:window_manager/legacy.dart';
 
+import '../platform/platform_services.dart';
 import '../services/app_locale.dart';
+import '../services/focused_browser_policy.dart';
 import '../src/rust/api/adult.dart';
 import '../src/rust/api/simple.dart';
 import 'rule_icons.dart';
@@ -23,10 +25,14 @@ class ScreenBlockGuard extends StatefulWidget {
   final Widget child;
   final ScreenAlertDto? Function()? readAlert;
   final Future<List<RuleItemDto>> Function()? getRules;
+  final Future<int> Function(String ruleIdOrEntity)? getTodayAttempts;
+  final Future<void> Function(ScreenAlertDto alert)? onCompleteBreath;
+  final Future<void> Function(ScreenAlertDto alert)? onGiveUpBreath;
   final Future<void> Function(String address)? closeWindow;
   final Future<void> Function()? onCoverScreen;
   final Future<void> Function()? onDismissScreen;
   final Future<bool> Function()? isWindowVisible;
+  final Future<bool> Function(String url)? openUrlFn;
   final Duration pollInterval;
 
   const ScreenBlockGuard({
@@ -34,10 +40,14 @@ class ScreenBlockGuard extends StatefulWidget {
     required this.child,
     this.readAlert,
     this.getRules,
+    this.getTodayAttempts,
+    this.onCompleteBreath,
+    this.onGiveUpBreath,
     this.closeWindow,
     this.onCoverScreen,
     this.onDismissScreen,
     this.isWindowVisible,
+    this.openUrlFn,
     this.pollInterval = const Duration(seconds: 1),
   });
 
@@ -53,7 +63,9 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
   ScreenAlertDto? _alert;
   String? _ruleReason;
   String? _ruleIcon;
+  int _attemptsToday = 0;
   bool _wasVisible = true;
+  bool _wasMinimized = false;
   int _secondsLeft = 0;
 
   @override
@@ -80,6 +92,9 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
 
   static bool _sameWindow(ScreenAlertDto a, ScreenAlertDto b) {
     if (a.kind != b.kind) return false;
+    if (a.kind == 'breath') {
+      return a.entityId == b.entityId && a.name == b.name;
+    }
     if (a.kind != 'adult') return a.name == b.name;
     if (a.address.isNotEmpty && b.address.isNotEmpty) {
       return a.address == b.address;
@@ -103,8 +118,15 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
       _alert = alert;
       _ruleReason = null;
       _ruleIcon = null;
-      // +18: 5 s before going back; blocked app: 3 s.
-      _secondsLeft = alert.kind == 'app' ? 3 : 5;
+      _attemptsToday = 0;
+      if (alert.kind == 'breath') {
+        _secondsLeft = alert.breathSeconds.toInt().clamp(1, 60);
+      } else if (alert.kind == 'filter_guard' || alert.kind == 'filter_guard_site') {
+        _secondsLeft = 0;
+      } else {
+        // +18: 5 s before going back; blocked app/site: 3 s.
+        _secondsLeft = (alert.kind == 'app' || alert.kind == 'site') ? 3 : 5;
+      }
     });
     _startCountdown();
     _loadRuleReason(alert);
@@ -113,10 +135,16 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
         try {
           _wasVisible = await widget.isWindowVisible!();
         } catch (_) {}
+        _wasMinimized = false;
       } else {
         try {
           _wasVisible = await windowManager.isVisible();
         } catch (_) {}
+        try {
+          _wasMinimized = await windowManager.isMinimized();
+        } catch (_) {
+          _wasMinimized = false;
+        }
       }
     }
     await _coverScreen();
@@ -137,12 +165,17 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
       return;
     }
     try {
+      if (await windowManager.isMinimized()) {
+        await windowManager.restore();
+      }
       await windowManager.show();
       await windowManager.setAlwaysOnTop(true);
       await windowManager.setFullScreen(true);
       await windowManager.focus();
       // Hyprland: jump to the app's workspace so the offending window is out of view.
-      await Process.run('hyprctl', ['dispatch', 'focuswindow', 'pid:$pid']);
+      if (Platform.isLinux) {
+        await Process.run('hyprctl', ['dispatch', 'focuswindow', 'pid:$pid']);
+      }
     } catch (_) {}
   }
 
@@ -152,6 +185,7 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
       _alert = null;
       _ruleReason = null;
       _ruleIcon = null;
+      _attemptsToday = 0;
     });
     if (widget.onDismissScreen != null) {
       await widget.onDismissScreen!();
@@ -160,19 +194,69 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
     try {
       await windowManager.setFullScreen(false);
       await windowManager.setAlwaysOnTop(false);
-      if (!_wasVisible) await windowManager.hide();
+      if (!_wasVisible) {
+        await windowManager.hide();
+      } else if (_wasMinimized) {
+        await windowManager.minimize();
+      }
     } catch (_) {}
   }
 
+  Future<void> _giveUpBreath(ScreenAlertDto alert) async {
+    try {
+      if (widget.onGiveUpBreath != null) {
+        await widget.onGiveUpBreath!(alert);
+      } else {
+        final targetId = alert.entityId.isNotEmpty ? alert.entityId : alert.name;
+        await giveUpBreathPrompt(
+          entityId: targetId,
+          entity: alert.name,
+          address: alert.address,
+        );
+      }
+    } catch (_) {}
+    await _dismiss();
+  }
+
+  Future<void> _completeBreath(ScreenAlertDto alert) async {
+    try {
+      if (widget.onCompleteBreath != null) {
+        await widget.onCompleteBreath!(alert);
+      } else {
+        final targetId = alert.entityId.isNotEmpty ? alert.entityId : alert.name;
+        await completeBreathPrompt(
+          entityId: targetId,
+          entity: alert.name,
+        );
+      }
+    } catch (_) {}
+    await _dismiss();
+  }
+
   Future<void> _loadRuleReason(ScreenAlertDto alert) async {
+    if (alert.kind == 'filter_guard' || alert.kind == 'filter_guard_site') {
+      return;
+    }
     try {
       final rules = widget.getRules != null ? await widget.getRules!() : await getAllRules();
       final reason = _findRuleReason(rules, alert);
       final icon = _findRuleIcon(rules, alert);
+      int attempts = 0;
+      if (alert.kind == 'app' || alert.kind == 'site') {
+        final lookup = alert.entityId.isNotEmpty ? alert.entityId : alert.name;
+        if (lookup.isNotEmpty) {
+          try {
+            attempts = widget.getTodayAttempts != null
+                ? await widget.getTodayAttempts!(lookup)
+                : (await getTodayAttemptsCount(ruleIdOrEntity: lookup)).toInt();
+          } catch (_) {}
+        }
+      }
       if (mounted && _alert?.seq == alert.seq) {
         setState(() {
           if (reason != null && reason.isNotEmpty) _ruleReason = reason;
           if (icon != null && icon.isNotEmpty) _ruleIcon = icon;
+          _attemptsToday = attempts;
         });
       }
     } catch (_) {}
@@ -274,22 +358,62 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
       if (widget.closeWindow != null) {
         await widget.closeWindow!(address);
       } else {
-        try {
-          await Process.run('hyprctl', ['dispatch', 'closewindow', 'address:$address']);
-        } catch (_) {}
+        if (Platform.isLinux) {
+          try {
+            await Process.run('hyprctl', ['dispatch', 'closewindow', 'address:$address']);
+          } catch (_) {}
+        }
       }
     }
     await _dismiss();
   }
 
 
+  Future<void> _openInSupportedBrowser(ScreenAlertDto alert) async {
+    final spec = FocusedBrowserPolicy.serviceById(alert.entityId);
+    final url = spec?.startUrl ?? '';
+    if (url.isNotEmpty) {
+      try {
+        if (widget.openUrlFn != null) {
+          await widget.openUrlFn!(url);
+        } else {
+          await PlatformServices.current.openUrl(url);
+        }
+      } catch (_) {}
+    }
+    await _dismiss();
+  }
+
   @override
   Widget build(BuildContext context) {
     final alert = _alert;
     final isApp = alert?.kind == 'app';
+    final isSite = alert?.kind == 'site';
+    final isAppOrSite = isApp || isSite;
+    final isBreath = alert?.kind == 'breath';
+    final isFilterGuardApp = alert?.kind == 'filter_guard';
+    final isFilterGuardSite = alert?.kind == 'filter_guard_site';
+    final isFilterGuard = isFilterGuardApp || isFilterGuardSite;
     final name = (alert == null || alert.name.isEmpty) ? '?' : alert.name;
-    final title = isApp ? tr.appBloqueadoTitulo(name) : tr.conteudoAdultoDetectadoNaTela;
-    final body = isApp ? '${_reasonText(alert!.reason)} ${tr.appFechadoPeloChronos}' : tr.coberturaTelaTexto(name);
+    final title = isBreath
+        ? tr.respiroPergunta(name)
+        : (isFilterGuard
+              ? tr.filtroSemSuporteTitulo(name)
+              : (isAppOrSite ? tr.appBloqueadoTitulo(name) : tr.conteudoAdultoDetectadoNaTela));
+    final body = isBreath
+        ? tr.respiroJanelaGracaInfo
+        : (isFilterGuardSite
+              ? tr.filtroSemSuporteNavegadorMotivo
+              : (isFilterGuardApp
+                    ? tr.filtroSemSuporteDesktop(name)
+                    : (isSite
+                          ? '${_reasonText(alert!.reason, isSite: true)} ${tr.siteAbaFechadaPeloChronos}'
+                          : (isApp
+                                ? '${_reasonText(alert!.reason)} ${tr.appFechadoPeloChronos}'
+                                : tr.coberturaTelaTexto(name)))));
+    final accentColor = isFilterGuard
+        ? context.tokens.primary
+        : (isBreath ? context.tokens.warning : context.tokens.danger);
     return Stack(
       children: [
         widget.child,
@@ -305,19 +429,43 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (isBreath || isFilterGuard) ...[
+                          Container(
+                            key: ValueKey(isBreath ? 'screen_breath_badge' : 'screen_filter_guard_badge'),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: accentColor.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(context.tokens.radiusLg),
+                              border: Border.all(color: accentColor.withValues(alpha: 0.5)),
+                            ),
+                            child: Text(
+                              isBreath ? tr.respiroBadge : tr.filtroSemSuporteBadge,
+                              style: context.text.labelSmall?.copyWith(
+                                fontWeight: FontWeight.bold,
+                                color: accentColor,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                        ],
                         PhosphorIcon(
-                          isApp
+                          isBreath
                               ? (getRuleIconData(_ruleIcon, context.tokens.iconWeight) ??
-                                  styledPhosphorIcon(PhosphorIcons.prohibit, context.tokens.iconWeight))
-                              : styledPhosphorIcon(PhosphorIcons.eyeSlash, context.tokens.iconWeight),
+                                  styledPhosphorIcon(PhosphorIcons.hourglass, context.tokens.iconWeight))
+                              : (isFilterGuard
+                                    ? styledPhosphorIcon(PhosphorIcons.funnel, context.tokens.iconWeight)
+                                    : (isAppOrSite
+                                          ? (getRuleIconData(_ruleIcon, context.tokens.iconWeight) ??
+                                              styledPhosphorIcon(PhosphorIcons.prohibit, context.tokens.iconWeight))
+                                          : styledPhosphorIcon(PhosphorIcons.eyeSlash, context.tokens.iconWeight))),
                           size: 72,
-                          color: context.tokens.danger,
+                          color: accentColor,
                         ),
                         const SizedBox(height: 20),
                         Text(
                           title,
                           textAlign: TextAlign.center,
-                          style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.bold, color: context.tokens.danger),
+                          style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.bold, color: accentColor),
                         ),
                         const SizedBox(height: 12),
                         Text(
@@ -325,6 +473,26 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
                           textAlign: TextAlign.center,
                           style: context.text.titleMedium?.copyWith(color: context.tokens.mutedText),
                         ),
+                        if (isAppOrSite && _attemptsToday > 0) ...[
+                          const SizedBox(height: 12),
+                          Container(
+                            key: const ValueKey('screen_block_attempts_today'),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: context.tokens.danger.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(context.tokens.radiusSm),
+                              border: Border.all(color: context.tokens.danger.withValues(alpha: 0.35)),
+                            ),
+                            child: Text(
+                              tr.tentativasAbrirHoje(name, _attemptsToday),
+                              textAlign: TextAlign.center,
+                              style: context.text.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: context.tokens.danger,
+                              ),
+                            ),
+                          ),
+                        ],
                         if (_ruleReason != null && _ruleReason!.trim().isNotEmpty) ...[
                           const SizedBox(height: 16),
                           Container(
@@ -351,25 +519,65 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
                           spacing: 12,
                           runSpacing: 12,
                           alignment: WrapAlignment.center,
-                          children: [
-                            if (!isApp && alert.address.isNotEmpty)
-                              FilledButton.icon(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: context.tokens.danger,
-                                  foregroundColor: context.onColor(context.tokens.danger),
-                                ),
-                                icon: const Icon(Icons.close_rounded),
-                                label: Text(tr.fecharJanela),
-                                onPressed: () => _closeSourceWindow(alert.address),
-                              ),
-                            FilledButton.icon(
-                              icon: const Icon(Icons.arrow_back),
-                              label: Text(
-                                _secondsLeft > 0 ? '${tr.entendiVoltar} ($_secondsLeft)' : tr.entendiVoltar,
-                              ),
-                              onPressed: _secondsLeft > 0 ? null : _dismiss,
-                            ),
-                          ],
+                          children: isBreath
+                              ? [
+                                  FilledButton.icon(
+                                    key: const ValueKey('screen_breath_give_up'),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: context.tokens.primary,
+                                      foregroundColor: context.onColor(context.tokens.primary),
+                                    ),
+                                    icon: const Icon(Icons.close_rounded),
+                                    label: Text(tr.respiroDesistir),
+                                    onPressed: () => _giveUpBreath(alert),
+                                  ),
+                                  OutlinedButton.icon(
+                                    key: const ValueKey('screen_breath_open'),
+                                    icon: const Icon(Icons.open_in_new_rounded),
+                                    label: Text(
+                                      _secondsLeft > 0
+                                          ? '${tr.respiroAbrir} ($_secondsLeft)'
+                                          : tr.respiroAbrir,
+                                    ),
+                                    onPressed: _secondsLeft > 0 ? null : () => _completeBreath(alert),
+                                  ),
+                                ]
+                              : (isFilterGuard
+                                    ? [
+                                        if (FocusedBrowserPolicy.serviceById(alert.entityId) != null)
+                                          FilledButton.icon(
+                                            key: const ValueKey('screen_filter_guard_open_browser'),
+                                            icon: const Icon(Icons.open_in_browser_rounded),
+                                            label: Text(tr.abrirNavegadorRecomendado),
+                                            onPressed: () => _openInSupportedBrowser(alert),
+                                          ),
+                                        OutlinedButton.icon(
+                                          icon: const Icon(Icons.arrow_back),
+                                          label: Text(tr.entendiVoltar),
+                                          onPressed: _dismiss,
+                                        ),
+                                      ]
+                                    : [
+                                        if (!isAppOrSite && alert.address.isNotEmpty)
+                                          FilledButton.icon(
+                                            style: FilledButton.styleFrom(
+                                              backgroundColor: context.tokens.danger,
+                                              foregroundColor: context.onColor(context.tokens.danger),
+                                            ),
+                                            icon: const Icon(Icons.close_rounded),
+                                            label: Text(tr.fecharJanela),
+                                            onPressed: () => _closeSourceWindow(alert.address),
+                                          ),
+                                        FilledButton.icon(
+                                          icon: const Icon(Icons.arrow_back),
+                                          label: Text(
+                                            _secondsLeft > 0
+                                                ? '${tr.entendiVoltar} ($_secondsLeft)'
+                                                : tr.entendiVoltar,
+                                          ),
+                                          onPressed: _secondsLeft > 0 ? null : _dismiss,
+                                        ),
+                                      ]),
                         ),
                       ],
                     ),
@@ -382,12 +590,13 @@ class _ScreenBlockGuardState extends State<ScreenBlockGuard> {
     );
   }
 
-  static String _reasonText(String reason) => switch (reason) {
+  static String _reasonText(String reason, {bool isSite = false}) => switch (reason) {
         'window' => tr.motivoJanela,
-        'forced' => tr.motivoForcado,
+        'forced' => isSite ? tr.motivoSiteForcado : tr.motivoForcado,
         'penalty' => tr.motivoPenalidade,
         'leisure' => tr.motivoLazer,
         'pomodoro' => tr.motivoPomodoro,
+        'adult' => tr.motivoAdulto,
         _ => tr.motivoQuota,
       };
 }

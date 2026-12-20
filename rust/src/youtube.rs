@@ -35,7 +35,6 @@ const DEFAULT_CLIENT_VERSION: &str = "2.20261116.00.00";
 const VIDEO_META_TTL_SECONDS: i64 = 30 * 86400;
 const PLAYLIST_META_TTL_SECONDS: i64 = 7 * 86400;
 const MISS_RETRY_SECONDS: i64 = 120;
-const ACTIVE_TAB_FILE: &str = "/tmp/chronos_active_tab.json";
 
 fn now_utc() -> i64 {
     SystemTime::now()
@@ -53,7 +52,7 @@ pub struct YtRef {
     pub is_shorts: bool,
 }
 
-fn is_valid_video_id(id: &str) -> bool {
+pub fn is_valid_video_id(id: &str) -> bool {
     id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
@@ -659,22 +658,19 @@ pub fn parse_exemptions(groups: &[db::WhitelistGroupItem]) -> HashMap<String, Op
     out
 }
 
-fn day_start(now: i64) -> i64 {
-    now - (now % 86400)
-}
-
 pub fn exempt_seconds_today(yt_type: &str) -> i64 {
     let Some(c) = db::try_get_conn() else {
         return 0;
     };
-    c.lock()
-        .query_row(
-            "SELECT COALESCE(SUM(ended_at_utc - started_at_utc), 0) FROM yt_exempt_intervals
-             WHERE yt_type = ?1 AND started_at_utc >= ?2",
-            (yt_type, day_start(now_utc())),
-            |r| r.get(0),
-        )
-        .unwrap_or(0)
+    let conn = c.lock();
+    let (day_start, day_end, _) = db::local_day_bounds_and_date(&conn, now_utc());
+    conn.query_row(
+        "SELECT COALESCE(SUM(ended_at_utc - started_at_utc), 0) FROM yt_exempt_intervals
+         WHERE yt_type = ?1 AND started_at_utc >= ?2 AND started_at_utc < ?3",
+        (yt_type, day_start, day_end),
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
 }
 
 /// Picks the first whitelisted type of the video that is still under its cap.
@@ -698,7 +694,7 @@ pub fn active_tab_refs() -> (Option<YtRef>, Option<YtRef>) {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64;
-    let Ok(content) = std::fs::read_to_string(ACTIVE_TAB_FILE) else {
+    let Ok(content) = std::fs::read_to_string(crate::detector::WindowInfo::active_tab_file_path()) else {
         return (None, None);
     };
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else {

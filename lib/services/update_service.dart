@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../src/rust/api/updater.dart';
+import 'app_profile.dart';
 import 'app_version.dart';
 import 'chronos_guard_service.dart';
 
@@ -17,6 +18,8 @@ class UpdateInfo {
   final String archiveSha256;
   final int archiveSize;
   final String guardSha256;
+  final List<int>? manifestBytes;
+  final String? signatureB64;
 
   const UpdateInfo({
     required this.version,
@@ -26,6 +29,8 @@ class UpdateInfo {
     required this.archiveSha256,
     required this.archiveSize,
     required this.guardSha256,
+    this.manifestBytes,
+    this.signatureB64,
   });
 }
 
@@ -35,9 +40,11 @@ typedef UpdateProgress = void Function(UpdateStage stage, double? fraction);
 typedef ManifestVerifier = Future<ReleaseManifestDto> Function(List<int> manifest, String signatureB64);
 typedef FileHasher = Future<String> Function(String path);
 typedef VersionComparer = int Function(String a, String b);
+typedef PkexecRunner = Future<ProcessResult> Function(String exe, List<String> args);
 
 /// Checks GitHub Releases for signed Chronos updates and installs them into
-/// `~/.local/share/chronos/app/versions/X.Y.Z`, switching the `current` symlink atomically.
+/// `~/.local/share/chronos/app/versions/X.Y.Z`, switching the `current` symlink atomically
+/// (or `/usr/local/lib/chronos/bundle` via `pkexec chronos-guard update-app` when Guard is installed).
 class UpdateService {
   static const String platformKey = 'linux-x64';
   static const String manifestAssetName = 'latest.json';
@@ -49,9 +56,12 @@ class UpdateService {
   final String currentVersion;
   final String installRoot;
   final String guardBinaryPath;
+  final bool? guardInstalledOverride;
+  final bool? isDevOverride;
   final ManifestVerifier verifyManifest;
   final FileHasher hashFile;
   final VersionComparer compare;
+  final PkexecRunner? pkexecRunner;
   final Duration timeout;
 
   UpdateService({
@@ -60,9 +70,12 @@ class UpdateService {
     String? currentVersionOverride,
     String? installRootOverride,
     this.guardBinaryPath = ChronosGuardService.guardBinary,
+    this.guardInstalledOverride,
+    this.isDevOverride,
     ManifestVerifier? verifier,
     FileHasher? hasher,
     VersionComparer? comparer,
+    this.pkexecRunner,
     this.timeout = const Duration(seconds: 8),
   })  : currentVersion = currentVersionOverride ?? appVersion,
         installRoot = installRootOverride ?? installRootFor(),
@@ -70,6 +83,12 @@ class UpdateService {
             ((m, s) => verifyReleaseManifest(manifestJson: m, signatureB64: s)),
         hashFile = hasher ?? ((p) => sha256File(path: p)),
         compare = comparer ?? ((a, b) => compareVersions(a: a, b: b));
+
+  bool get _useGuardBundle {
+    final isDev = isDevOverride ?? ChronosProfile.isDev;
+    if (isDev) return false;
+    return guardInstalledOverride ?? File(guardBinaryPath).existsSync();
+  }
 
   HttpClient _client() => HttpClient()
     ..connectionTimeout = timeout
@@ -136,6 +155,8 @@ class UpdateService {
         archiveSha256: asset.sha256,
         archiveSize: asset.size.toInt(),
         guardSha256: manifest.guardSha256,
+        manifestBytes: manifestBytes,
+        signatureB64: signature,
       );
     } catch (_) {
       return null;
@@ -193,6 +214,42 @@ class UpdateService {
     }
 
     onProgress(UpdateStage.installing, null);
+    if (_useGuardBundle) {
+      final dlDirPath = File(archive).parent.path;
+      final manifestFile = File('$dlDirPath/$manifestAssetName');
+      final sigFile = File('$dlDirPath/$signatureAssetName');
+      try {
+        if (info.manifestBytes != null) {
+          manifestFile.writeAsBytesSync(info.manifestBytes!, flush: true);
+        }
+        if (info.signatureB64 != null) {
+          sigFile.writeAsStringSync('${info.signatureB64!}\n', flush: true);
+        }
+        final runner = pkexecRunner ?? Process.run;
+        final res = await runner('pkexec', [guardBinaryPath, 'update-app', archive]);
+        if (res.exitCode != 0) {
+          final err = res.stderr.toString().trim();
+          if (res.exitCode == 126) throw StateError(tr.autenticacaoCancelada);
+          if (res.exitCode == 127) throw StateError(tr.polkitIndisponivel);
+          throw StateError(
+            err.isNotEmpty ? err : 'chronos-guard update-app falhou (${res.exitCode})',
+          );
+        }
+        if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+          try {
+            await Process.run('systemctl', ['--user', 'restart', ChronosProfile.daemonServiceName]);
+          } catch (_) {}
+        }
+        return '$guardBundleRoot/chronos_app';
+      } finally {
+        for (final f in [File(archive), manifestFile, sigFile]) {
+          try {
+            if (f.existsSync()) f.deleteSync();
+          } catch (_) {}
+        }
+      }
+    }
+
     final finalDir = Directory(versionDir(info.version));
     final staging = Directory('${finalDir.path}.tmp');
     if (staging.existsSync()) staging.deleteSync(recursive: true);
@@ -257,6 +314,11 @@ class UpdateService {
   /// Reinstalls the root guard from the newly installed version (asks for the admin
   /// password via pkexec). Returns false when the user cancels or it fails.
   Future<bool> updateGuardFrom(UpdateInfo info) async {
+    if (_useGuardBundle) {
+      // `chronos-guard update-app` already updates `chronos-guard` and `chronos_vault`
+      // from the signed tarball; with AB active, `install-guard.sh` refuses unsigned dirs.
+      return !(await guardNeedsUpdate(info));
+    }
     final assets = '${versionDir(info.version)}/data/chronos_assets';
     final res = await ChronosGuardService.installViaPkexec(projectRootOverride: assets);
     return res.success;

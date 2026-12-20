@@ -28,6 +28,7 @@ class ChronosScaffold extends StatefulWidget {
   final PreferredSizeWidget? appBar;
   final Widget? sidebarHeader;
   final Widget? sidebarFooter;
+  final Widget? compactSidebarFooter;
 
   const ChronosScaffold({
     super.key,
@@ -39,6 +40,7 @@ class ChronosScaffold extends StatefulWidget {
     this.appBar,
     this.sidebarHeader,
     this.sidebarFooter,
+    this.compactSidebarFooter,
   });
 
   @override
@@ -114,6 +116,7 @@ class _ChronosScaffoldState extends State<ChronosScaffold> {
 
   Widget _buildMedium(BuildContext context) {
     final t = context.tokens;
+    final railFooter = widget.compactSidebarFooter ?? widget.sidebarFooter;
 
     return Scaffold(
       body: Row(
@@ -123,10 +126,23 @@ class _ChronosScaffoldState extends State<ChronosScaffold> {
             selectedIndex: widget.selectedIndex,
             onDestinationSelected: widget.onSelected,
             labelType: NavigationRailLabelType.none,
+            trailing: railFooter != null
+                ? Padding(
+                    padding: EdgeInsets.only(
+                      top: context.space(2),
+                      bottom: context.space(3),
+                    ),
+                    child: railFooter,
+                  )
+                : null,
             destinations: widget.destinations.map((d) {
               return NavigationRailDestination(
-                icon: d.icon,
-                selectedIcon: d.selectedIcon ?? d.icon,
+                icon: Semantics(label: d.label, button: true, child: d.icon),
+                selectedIcon: Semantics(
+                  label: d.label,
+                  button: true,
+                  child: d.selectedIcon ?? d.icon,
+                ),
                 label: Text(d.label),
               );
             }).toList(),
@@ -195,69 +211,66 @@ class _ChronosScaffoldState extends State<ChronosScaffold> {
 
                 return Padding(
                   padding: EdgeInsets.only(bottom: context.space(1)),
-                  child: Tooltip(
-                    message: d.label,
-                    child: Material(
-                      color: isSelected
-                          ? t.primary.withValues(alpha: 0.14)
-                          : Colors.transparent,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(t.radiusSm),
-                        side: isSelected
-                            ? BorderSide(
-                                color: t.primary.withValues(alpha: 0.5),
-                                width: t.borderWidth,
-                              )
-                            : BorderSide.none,
-                      ),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(t.radiusSm),
-                        onTap: () => widget.onSelected(idx),
-                        child: Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: context.space(3),
-                            vertical: context.space(2),
-                          ),
-                          child: Row(
-                            children: [
-                              IconTheme(
-                                data: IconThemeData(
-                                  color: isSelected ? t.primary : t.mutedText,
-                                  size: 20,
-                                ),
-                                child: isSelected
-                                    ? (d.selectedIcon ?? d.icon)
-                                    : d.icon,
+                  child: Material(
+                    color: isSelected
+                        ? t.primary.withValues(alpha: 0.14)
+                        : Colors.transparent,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(t.radiusSm),
+                      side: isSelected
+                          ? BorderSide(
+                              color: t.primary.withValues(alpha: 0.5),
+                              width: t.borderWidth,
+                            )
+                          : BorderSide.none,
+                    ),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(t.radiusSm),
+                      onTap: () => widget.onSelected(idx),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: context.space(3),
+                          vertical: context.space(2),
+                        ),
+                        child: Row(
+                          children: [
+                            IconTheme(
+                              data: IconThemeData(
+                                color: isSelected ? t.primary : t.mutedText,
+                                size: 20,
                               ),
-                              SizedBox(width: context.space(3)),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
+                              child: isSelected
+                                  ? (d.selectedIcon ?? d.icon)
+                                  : d.icon,
+                            ),
+                            SizedBox(width: context.space(3)),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    d.label,
+                                    style: context.text.bodyMedium?.copyWith(
+                                      fontWeight: isSelected
+                                          ? FontWeight.bold
+                                          : FontWeight.w500,
+                                      color: isSelected ? t.text : t.mutedText,
+                                    ),
+                                  ),
+                                  if (d.subtitle != null) ...[
+                                    SizedBox(height: context.space(1) / 2),
                                     Text(
-                                      d.label,
-                                      style: context.text.bodyMedium?.copyWith(
-                                        fontWeight: isSelected
-                                            ? FontWeight.bold
-                                            : FontWeight.w500,
-                                        color: isSelected ? t.text : t.mutedText,
+                                      d.subtitle!,
+                                      style: context.text.labelSmall?.copyWith(
+                                        color: t.mutedText.withValues(alpha: 0.8),
                                       ),
                                     ),
-                                    if (d.subtitle != null) ...[
-                                      SizedBox(height: context.space(1) / 2),
-                                      Text(
-                                        d.subtitle!,
-                                        style: context.text.labelSmall?.copyWith(
-                                          color: t.mutedText.withValues(alpha: 0.8),
-                                        ),
-                                      ),
-                                    ],
                                   ],
-                                ),
+                                ],
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ),

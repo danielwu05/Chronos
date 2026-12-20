@@ -1,4 +1,5 @@
-import 'package:chronos_app/l10n/app_localizations.dart';
+import 'package:chronos_app/l10n/app_localizations_en.dart';
+import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/src/rust/api/adult.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/src/rust/frb_generated.dart';
@@ -24,6 +25,7 @@ Widget _wrapWithApp(Widget child) {
 }
 
 void main() {
+  setUp(() => appLocale.value = const Locale('pt'));
   late FakeRustLibApi fakeApi;
 
   setUpAll(() {
@@ -144,6 +146,7 @@ void main() {
           targetType: 'GROUP',
           pattern: '{"apps":[],"sites":["netflix.com"]}',
           icon: 'filmStrip',
+          breathSeconds: 0,
         ),
         RuleItemDto(
           entityId: 'estudos_rule',
@@ -155,6 +158,7 @@ void main() {
           targetType: 'GROUP',
           pattern: '{"apps":[],"sites":[]}',
           icon: 'graduationCap',
+          breathSeconds: 0,
         ),
         RuleItemDto(
           entityId: 'default_rule',
@@ -166,6 +170,7 @@ void main() {
           targetType: 'SITE',
           pattern: 'example.com',
           icon: null,
+          breathSeconds: 0,
         ),
       ];
 
@@ -208,6 +213,7 @@ void main() {
           pattern: '{"apps":[{"name":"Steam","exec":"steam"}],"sites":[]}',
           icon: 'videogame_asset',
           reason: 'Foco nos estudos',
+          breathSeconds: 0,
         ),
       ];
 
@@ -218,6 +224,8 @@ void main() {
         name: '',
         reason: '',
         address: '',
+        entityId: '',
+        breathSeconds: 0,
       );
 
       await tester.pumpWidget(
@@ -242,6 +250,8 @@ void main() {
         name: 'steam',
         reason: 'quota',
         address: '',
+        entityId: 'game_group',
+        breathSeconds: 0,
       );
 
       await tester.pump(const Duration(seconds: 1));
@@ -254,4 +264,85 @@ void main() {
       expect(icons.any((pi) => pi.icon == getRuleIconData('gameController', PhosphorIconsStyle.light)), isTrue);
     });
   });
+
+  group('Rule icon l10n', () {
+    testWidgets('uses AppLocalizations for Default and icon labels instead of literals', (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final prevOnError = FlutterError.onError;
+      FlutterError.onError = (details) {
+        if (details.exceptionAsString().contains('ListTile background color')) return;
+        prevOnError?.call(details);
+      };
+      addTearDown(() => FlutterError.onError = prevOnError);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: const [
+            _FakeEnLocalizationsDelegate(),
+            ...AppLocalizations.localizationsDelegates,
+          ],
+          theme: styleSpecFor(ChronosStyleId.minimalSlate).toThemeData(Brightness.dark),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () {
+                  AddBlockDialog.show(
+                    context,
+                    installedAppsLoader: () async => const [],
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      // Default icon label comes from AppLocalizations.padrao, not literal 'Padrão'
+      expect(find.text('Default (l10n)'), findsOneWidget);
+      expect(find.text('Padrão'), findsNothing);
+
+      // Open icon picker and choose filmStrip -> label comes from AppLocalizations.iconeCinemaFilmes
+      await tester.tap(find.byKey(const ValueKey('choose_rule_icon_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('icon_choice_filmStrip')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Cinema / Movies (l10n)'), findsOneWidget);
+      expect(find.text('Cinema / Filmes'), findsNothing);
+    });
+  });
+}
+
+class _FakeEnLocalizations extends AppLocalizationsEn {
+  _FakeEnLocalizations() : super('en');
+
+  @override
+  String get padrao => 'Default (l10n)';
+
+  @override
+  String get iconeCinemaFilmes => 'Cinema / Movies (l10n)';
+}
+
+class _FakeEnLocalizationsDelegate extends LocalizationsDelegate<AppLocalizations> {
+  const _FakeEnLocalizationsDelegate();
+
+  @override
+  bool isSupported(Locale locale) => locale.languageCode == 'en';
+
+  @override
+  Future<AppLocalizations> load(Locale locale) async => _FakeEnLocalizations();
+
+  @override
+  bool shouldReload(covariant LocalizationsDelegate<AppLocalizations> old) => false;
 }

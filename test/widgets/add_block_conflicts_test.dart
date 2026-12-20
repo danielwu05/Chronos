@@ -18,6 +18,7 @@ class _ConfigurableConflictFake extends FakeRustLibApi {
 }
 
 void main() {
+  setUp(() => appLocale.value = const Locale('pt'));
   late _ConfigurableConflictFake fakeApi;
 
   setUpAll(() {
@@ -36,6 +37,7 @@ void main() {
         updatedAtUtc: PlatformInt64Util.from(0),
         targetType: 'GROUP',
         pattern: '{"apps":[{"name":"Steam","exec":"steam"}],"sites":[]}',
+        breathSeconds: 0,
       ),
     ];
     fakeApi.whitelistGroups = [
@@ -86,6 +88,7 @@ void main() {
         targetType: 'GROUP',
         pattern: '{"apps":[{"name":"Steam","exec":"steam"}],"sites":[]}',
         scheduleJson: '{"days":[1,3]}',
+        breathSeconds: 0,
       ),
       RuleItemDto(
         entityId: 'group_all_days',
@@ -97,6 +100,7 @@ void main() {
         targetType: 'GROUP',
         pattern: '{"apps":[{"name":"Discord","exec":"discord"}],"sites":[]}',
         scheduleJson: null,
+        breathSeconds: 0,
       ),
       RuleItemDto(
         entityId: 'group_web_mw',
@@ -109,6 +113,7 @@ void main() {
         pattern:
             '{"apps":[{"name":"YouTube","exec":"webapp://www.youtube.com/shorts"}],"sites":[]}',
         scheduleJson: '{"days":[1,3]}',
+        breathSeconds: 0,
       ),
     ];
     fakeApi.whitelistGroups = [
@@ -171,6 +176,7 @@ void main() {
       targetType: 'GROUP',
       pattern: '{"apps":[],"sites":["reddit.com"]}',
       scheduleJson: '{"days":[2,3,4]}',
+      breathSeconds: 0,
     );
 
     await tester.pumpWidget(MaterialApp(
@@ -217,6 +223,7 @@ void main() {
       targetType: 'GROUP',
       pattern: '{"apps":[],"sites":[]}',
       scheduleJson: '{"days":[2,4]}',
+      breathSeconds: 0,
     );
 
     BlockConfigResult? saved;
@@ -291,6 +298,7 @@ void main() {
         pattern:
             '{"apps":[{"name":"Steam","exec":"steam://rungameid/730"},{"name":"Discord Web","exec":"webapp://discord.com"}],"sites":[]}',
         scheduleJson: '{"days":[1,2,3,4,5]}',
+        breathSeconds: 0,
       ),
     ];
     fakeApi.whitelistGroups = [
@@ -347,6 +355,7 @@ void main() {
       targetType: 'GROUP',
       pattern: '{"apps":[],"sites":[]}',
       scheduleJson: '{"days":[6,7]}',
+      breathSeconds: 0,
     );
 
     BlockConfigResult? saved;

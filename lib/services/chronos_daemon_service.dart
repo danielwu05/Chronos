@@ -12,7 +12,147 @@ import 'package:chronos_app/services/extension_packager.dart';
 /// via `systemd --user` so Firefox proxy filtering, Chrome extension sync, and `/blocked`
 /// continue operating seamlessly even when the Flutter GUI window is closed.
 class ChronosDaemonService {
+  static const String guardBundleDir = '/usr/local/lib/chronos/bundle';
+  static const String guardBundleProxyPath = '$guardBundleDir/chronos_proxy';
+  static String? _lastDbPath;
+
+  static Future<bool> refreshDaemonAfterGuardInstall() async {
+    final db = _lastDbPath;
+    if (db == null || db.isEmpty || ChronosProfile.isDev) return false;
+    return ensureBackgroundDaemonRunning(dbPath: db);
+  }
+
   static String get serviceName => ChronosProfile.daemonServiceName;
+
+  static bool isGuardBundleInstalled({
+    bool? isDevOverride,
+    bool? guardInstalledOverride,
+    String? guardBinaryPathOverride,
+    String? bundleDirOverride,
+  }) {
+    if (isDevOverride ?? ChronosProfile.isDev) return false;
+    if (guardInstalledOverride != null) return guardInstalledOverride;
+    final guardBin = guardBinaryPathOverride ?? '/usr/local/lib/chronos/chronos-guard';
+    final bundleDir = bundleDirOverride ?? guardBundleDir;
+    return File(guardBin).existsSync() &&
+        File('$bundleDir/chronos_proxy').existsSync();
+  }
+
+  static String resolveDaemonProxyExecutablePath({
+    required String home,
+    bool? isDevOverride,
+    bool? guardInstalledOverride,
+    String? guardBinaryPathOverride,
+    String? bundleDirOverride,
+  }) {
+    final isDev = isDevOverride ?? ChronosProfile.isDev;
+    if (!isDev &&
+        isGuardBundleInstalled(
+          isDevOverride: isDev,
+          guardInstalledOverride: guardInstalledOverride,
+          guardBinaryPathOverride: guardBinaryPathOverride,
+          bundleDirOverride: bundleDirOverride,
+        )) {
+      return guardBundleProxyPath;
+    }
+    final dataDirName = isDev ? 'chronos-dev' : 'chronos';
+    return '$home/.local/share/$dataDirName/bin/chronos_proxy';
+  }
+
+  static String buildSystemdUnitContent({
+    required String proxyExePath,
+    required String dbPath,
+    required String caDir,
+    bool? isDevOverride,
+    int? qaTimescaleOverride,
+  }) {
+    final isDev = isDevOverride ?? ChronosProfile.isDev;
+    final timescale = qaTimescaleOverride ?? ChronosProfile.qaTimescale;
+    final devEnvLines = isDev
+        ? 'Environment=CHRONOS_PROFILE=dev\n${timescale > 1 ? 'Environment=CHRONOS_QA_TIMESCALE=$timescale\n' : ''}'
+        : '';
+    return '''[Unit]
+Description=Chronos Focus Filtering Proxy & Local API Daemon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=$proxyExePath --db $dbPath --ca-dir $caDir
+${devEnvLines}Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target
+''';
+  }
+
+  @visibleForTesting
+  static Future<({String proxyExePath, bool binaryUpdated, bool unitChanged})>
+      prepareDaemonServiceFiles({
+    required String dbPath,
+    String? homeOverride,
+    bool? isDevOverride,
+    bool? guardInstalledOverride,
+    String? guardBinaryPathOverride,
+    String? bundleDirOverride,
+    String? srcProxyPathOverride,
+  }) async {
+    final home = homeOverride ?? Platform.environment['HOME'] ?? '/tmp';
+    final isDev = isDevOverride ?? ChronosProfile.isDev;
+    final dataDirName = isDev ? 'chronos-dev' : 'chronos';
+    final svcName = isDev ? 'chronos-proxy-dev.service' : 'chronos-proxy.service';
+    final caDir = '$home/.local/share/chronos/ca';
+    final useGuardBundle = !isDev &&
+        isGuardBundleInstalled(
+          isDevOverride: isDev,
+          guardInstalledOverride: guardInstalledOverride,
+          guardBinaryPathOverride: guardBinaryPathOverride,
+          bundleDirOverride: bundleDirOverride,
+        );
+
+    String proxyExePath;
+    bool binaryUpdated = false;
+    if (useGuardBundle) {
+      // With Guard installed, run directly from root-only /usr/local/lib/chronos/bundle/
+      // without copying chronos_proxy into user-writable ~/.local/share/chronos/bin.
+      proxyExePath = guardBundleProxyPath;
+    } else {
+      final srcPath = srcProxyPathOverride ?? findPackagedProxyBinary();
+      if (srcPath == null) {
+        return (proxyExePath: '', binaryUpdated: false, unitChanged: false);
+      }
+      final binDir = Directory('$home/.local/share/$dataDirName/bin');
+      final installedBin = File('${binDir.path}/chronos_proxy');
+      await binDir.create(recursive: true);
+      final srcFile = File(srcPath);
+      if (srcFile.path != installedBin.path) {
+        final identical = await _areFilesIdentical(srcFile, installedBin);
+        if (!identical) {
+          final tmpBin = File('${installedBin.path}.tmp.$pid');
+          await srcFile.copy(tmpBin.path);
+          await Process.run('chmod', ['0755', tmpBin.path]);
+          await tmpBin.rename(installedBin.path);
+          binaryUpdated = true;
+        }
+      }
+      proxyExePath = installedBin.path;
+    }
+
+    final unitDir = Directory('$home/.config/systemd/user');
+    await unitDir.create(recursive: true);
+    final unitFile = File('${unitDir.path}/$svcName');
+    final desiredUnit = buildSystemdUnitContent(
+      proxyExePath: proxyExePath,
+      dbPath: dbPath,
+      caDir: caDir,
+      isDevOverride: isDev,
+    );
+    final unitChanged = !unitFile.existsSync() || unitFile.readAsStringSync() != desiredUnit;
+    if (unitChanged) {
+      await unitFile.writeAsString(desiredUnit, flush: true);
+    }
+    return (proxyExePath: proxyExePath, binaryUpdated: binaryUpdated, unitChanged: unitChanged);
+  }
 
   static String? findPackagedProxyBinary() {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
@@ -112,53 +252,20 @@ class ChronosDaemonService {
     if (Platform.environment.containsKey('FLUTTER_TEST')) {
       return false;
     }
-
-    final srcPath = findPackagedProxyBinary();
-    if (srcPath == null) {
-      return await isApiDaemonHealthy();
-    }
+    _lastDbPath = dbPath;
 
     final home = homeOverride ?? Platform.environment['HOME'] ?? '/tmp';
     _installNsfwModel(home);
-    final binDir = Directory('$home/.local/share/${ChronosProfile.dataDirName}/bin');
-    final installedBin = File('${binDir.path}/chronos_proxy');
+    final prepared = await prepareDaemonServiceFiles(
+      dbPath: dbPath,
+      homeOverride: home,
+    );
+    if (prepared.proxyExePath.isEmpty) {
+      return await isApiDaemonHealthy();
+    }
     final caDir = '$home/.local/share/chronos/ca';
-    await binDir.create(recursive: true);
-
-    bool binaryUpdated = false;
-    final srcFile = File(srcPath);
-    if (srcFile.path != installedBin.path) {
-      final identical = await _areFilesIdentical(srcFile, installedBin);
-      if (!identical) {
-        final tmpBin = File('${installedBin.path}.tmp.$pid');
-        await srcFile.copy(tmpBin.path);
-        await Process.run('chmod', ['0755', tmpBin.path]);
-        await tmpBin.rename(installedBin.path);
-        binaryUpdated = true;
-      }
-    }
-
-    final unitDir = Directory('$home/.config/systemd/user');
-    await unitDir.create(recursive: true);
-    final unitFile = File('${unitDir.path}/$serviceName');
-    final desiredUnit = '''[Unit]
-Description=Chronos Focus Filtering Proxy & Local API Daemon
-After=default.target
-
-[Service]
-Type=simple
-ExecStart=${installedBin.path} --db $dbPath --ca-dir $caDir
-${ChronosProfile.isDev ? 'Environment=CHRONOS_PROFILE=dev\n' : ''}Restart=always
-RestartSec=1
-
-[Install]
-WantedBy=default.target
-''';
-
-    bool unitChanged = !unitFile.existsSync() || unitFile.readAsStringSync() != desiredUnit;
-    if (unitChanged) {
-      await unitFile.writeAsString(desiredUnit, flush: true);
-    }
+    final binaryUpdated = prepared.binaryUpdated;
+    final unitChanged = prepared.unitChanged;
 
     try {
       final systemctlCheck = await Process.run('systemctl', ['--user', 'is-active', serviceName]);
@@ -185,9 +292,15 @@ WantedBy=default.target
     if (!await isApiDaemonHealthy()) {
       try {
         await Process.start(
-          installedBin.path,
+          prepared.proxyExePath,
           ['--db', dbPath, '--ca-dir', caDir],
-          environment: ChronosProfile.isDev ? {'CHRONOS_PROFILE': 'dev'} : null,
+          environment: ChronosProfile.isDev
+              ? {
+                  'CHRONOS_PROFILE': 'dev',
+                  if (ChronosProfile.qaTimescale > 1)
+                    'CHRONOS_QA_TIMESCALE': '${ChronosProfile.qaTimescale}',
+                }
+              : null,
           mode: ProcessStartMode.detached,
         );
         for (int i = 0; i < 15; i++) {
@@ -250,6 +363,13 @@ class ChronosDaemonEvents {
   /// Triggers listeners as if a remote daemon event arrived (also useful in tests).
   void notifyExternalChange() {
     revision.value = revision.value + 1;
+  }
+
+  /// Notifies listeners once when an in-process Rust stream observes a new [stateRevision].
+  void noteExternalRevision(int rev) {
+    if (_lastStateRevision == rev) return;
+    _lastStateRevision = rev;
+    notifyExternalChange();
   }
 
   /// Records a local appearance write from the app so the resulting daemon SSE

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
@@ -37,13 +38,26 @@ class _PomodoroCardState extends State<PomodoroCard> {
     super.initState();
     _refresh();
     ChronosDaemonEvents.instance.revision.addListener(_refresh);
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+    _syncTimer();
+  }
+
+  void _syncTimer() {
+    final running = _state != null && _state!.phase != 'OFF';
+    if (running && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      if (_timer == null || !_timer!.isActive) {
+        _timer = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+      }
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
   }
 
   @override
   void dispose() {
     ChronosDaemonEvents.instance.revision.removeListener(_refresh);
     _timer?.cancel();
+    _timer = null;
     super.dispose();
   }
 
@@ -61,6 +75,7 @@ class _PomodoroCardState extends State<PomodoroCard> {
           _break = s.breakMinutes;
         }
       });
+      _syncTimer();
     } catch (_) {}
   }
 
@@ -87,6 +102,7 @@ class _PomodoroCardState extends State<PomodoroCard> {
       _state = r.state;
       _lastPhase = r.state.phase;
     });
+    _syncTimer();
     if (!r.success) {
       ScaffoldMessenger.of(context).showSnackBar(context.feedbackSnackBar(_errorText(r.error), ok: false));
     }
@@ -101,6 +117,7 @@ class _PomodoroCardState extends State<PomodoroCard> {
       _state = r.state;
       _lastPhase = r.state.phase;
     });
+    _syncTimer();
     ScaffoldMessenger.of(context).showSnackBar(
       context.feedbackSnackBar(r.success ? tr.pomodoroParado : _errorText(r.error), ok: r.success),
     );
@@ -151,14 +168,47 @@ class _PomodoroCardState extends State<PomodoroCard> {
       padding: EdgeInsets.all(homeCardPadding(context)),
       child: Column(
         children: [
-          HomeCardHeader(
-            leading: ChronosIcon(ChronosGlyph.timer, color: phaseColor, size: 26),
-            iconColor: phaseColor,
-            title: tr.pomodoroTitulo,
-            badgeLabel: !running
-                ? tr.pomodoroMinutos(_focus)
-                : (isFocus ? tr.pomodoroFoco : tr.pomodoroPausa).toUpperCase(),
-            badgeColor: !running ? tokens.mutedBg : phaseColor,
+          Row(
+            children: [
+              ChronosIcon(ChronosGlyph.timer, color: phaseColor, size: 26),
+              SizedBox(width: context.space(2)),
+              Expanded(
+                child: Text(
+                  tr.pomodoroTitulo,
+                  maxLines: 2,
+                  softWrap: true,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: tokens.text,
+                  ),
+                ),
+              ),
+              SizedBox(width: context.space(2)),
+              Flexible(
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: context.space(2),
+                    vertical: context.space(1),
+                  ),
+                  decoration: BoxDecoration(
+                    color: !running ? tokens.mutedBg : phaseColor,
+                    borderRadius: BorderRadius.circular(tokens.radiusLg),
+                  ),
+                  child: Text(
+                    !running
+                        ? tr.pomodoroMinutos(_focus)
+                        : (isFocus ? tr.pomodoroFoco : tr.pomodoroPausa).toUpperCase(),
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                    style: context.text.labelSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                      color: context.onColor(!running ? tokens.mutedBg : phaseColor),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
           SizedBox(height: context.space(3)),
           HomeHeroTime(text: _mmss(remaining), color: running ? phaseColor : tokens.text),

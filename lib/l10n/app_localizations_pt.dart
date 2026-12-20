@@ -279,7 +279,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get seuMotorDeFocoEstritoE =>
-      'Seu motor de foco estrito e produtividade para Linux.\nComo você pretende utilizar este aplicativo?';
+      'Seu motor de foco estrito e produtividade.\nComo você pretende utilizar este aplicativo?';
 
   @override
   String get controlePessoalAutoControle => 'Controle Pessoal (Auto-Controle)';
@@ -398,7 +398,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get qualEOPapelDesteComputador =>
-      'Qual é o papel deste computador na família?';
+      'Qual é o papel deste dispositivo na família?';
 
   @override
   String get dispositivoDoResponsavelPaiMae =>
@@ -406,7 +406,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get esteComputadorTeraAutoridadeParaControlar =>
-      'Este computador terá autoridade para controlar regras e tempo de tela.';
+      'Este dispositivo terá autoridade para controlar regras e tempo de tela.';
 
   @override
   String get recebeSolicitacoesDeEmergenciaEAprovacoes =>
@@ -414,7 +414,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get conectaAoComputadorDoFilhoUsando =>
-      'Conecta ao computador do filho usando QR Code ou Senha.';
+      'Conecta ao dispositivo do filho usando QR Code ou Código de pareamento.';
 
   @override
   String get configurarComoDispositivoPai => 'Configurar como Dispositivo Pai';
@@ -425,7 +425,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get esteComputadorSeraMonitoradoEProtegido =>
-      'Este computador será monitorado e protegido contra distrações.';
+      'Este dispositivo será monitorado e protegido contra distrações.';
 
   @override
   String get asAlteracoesDeTempoDeTela =>
@@ -453,7 +453,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get conecteEsteComputadorAoAplicativoDo =>
-      'Conecte este computador ao aplicativo do responsável utilizando QR Code ou Código PIN/Senha.';
+      'Conecte este dispositivo ao aplicativo do responsável utilizando QR Code ou Código de pareamento.';
 
   @override
   String get escaneieOQrCodeOuInsira =>
@@ -1640,6 +1640,22 @@ class AppLocalizationsPt extends AppLocalizations {
       'Ativar Guard via Polkit (1 Clique)';
 
   @override
+  String get ativarGuardWindows1Clique =>
+      'Ativar proteção (1 clique, pede permissão de administrador)';
+
+  @override
+  String get atualizarGuardWindows1Clique =>
+      'Atualizar proteção (1 clique, pede permissão de administrador)';
+
+  @override
+  String get guardWindowsGravaPoliticas =>
+      'A proteção do Chronos grava políticas do sistema no Registro do Windows (com permissão de administrador) para impedir desinstalação manual e navegação anônima. Use o botão abaixo para ativar em 1 clique.';
+
+  @override
+  String get guardWindowsEtapaConfigura =>
+      'Esta etapa grava as políticas oficiais dos navegadores no Registro do Windows e instala o serviço de proteção do Chronos para travar as extensões contra burla.';
+
+  @override
   String get modoDoAplicativoCadastro => 'Modo do Aplicativo & Cadastro';
 
   @override
@@ -2794,6 +2810,9 @@ class AppLocalizationsPt extends AppLocalizations {
   String get motivoQuota => 'O limite de tempo de hoje acabou.';
 
   @override
+  String get motivoAdulto => 'Conteúdo adulto fica bloqueado o tempo todo.';
+
+  @override
   String get motivoJanela => 'Este horário está bloqueado.';
 
   @override
@@ -3511,8 +3530,15 @@ class AppLocalizationsPt extends AppLocalizations {
       'Nenhum item na lista branca.\nApps e sites na lista branca são protegidos contra bloqueios e finalizações.';
 
   @override
-  String homeStreakLabel(Object best, Object current) {
-    return '🔥 $current dias seguidos na meta · recorde $best';
+  String homeStreakLabel(int current, int best) {
+    String _temp0 = intl.Intl.pluralLogic(
+      current,
+      locale: localeName,
+      other: '🔥 $current dias seguidos na meta · recorde $best',
+      one: '🔥 1 dia seguido na meta · recorde $best',
+      zero: '🔥 0 dias seguidos na meta · recorde $best',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -3595,4 +3621,1997 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get tonsDeCinzaManualResumo => 'Manual';
+
+  @override
+  String get bloqueioBadge => 'CHRONOS • BLOQUEADO';
+
+  @override
+  String get voltarParaInicio => 'Voltar para o início';
+
+  @override
+  String get bloqueioManualAtivo => 'Bloqueio manual ativo';
+
+  @override
+  String get foraDoHorarioPermitido => 'Fora do horário permitido';
+
+  @override
+  String get ateOFimDoCicloDeFoco => 'Até o fim do ciclo de foco';
+
+  @override
+  String liberaEm(String tempo) {
+    return 'Libera em $tempo';
+  }
+
+  @override
+  String get appBloqueadoFallback => 'App bloqueado';
+
+  @override
+  String get bloqueadoPelasRegras => 'Bloqueado pelas regras do Chronos.';
+
+  @override
+  String get androidPermissoesTitulo => 'Permissões do Android';
+
+  @override
+  String androidPermissoesProgresso(int atual, int total) {
+    return 'Permissão $atual de $total';
+  }
+
+  @override
+  String get androidPermStatusFeito => 'Feito';
+
+  @override
+  String get androidPermStatusFalta => 'Falta';
+
+  @override
+  String get androidPermAbrirConfig => 'Abrir tela de permissão';
+
+  @override
+  String get androidPermVerificarNovamente => 'Verificar status';
+
+  @override
+  String get androidPermPularPorEnquanto => 'Avançar';
+
+  @override
+  String get androidPermConcluir => 'Concluir configuração';
+
+  @override
+  String get androidPermAcessibilidadeTitulo => 'Acessibilidade';
+
+  @override
+  String get androidPermAcessibilidadeDesc =>
+      'Permite ao Chronos identificar o app ou site aberto em tempo real e exibir a tela de bloqueio imediatamente quando o limite acabar.';
+
+  @override
+  String get androidPermSemAcessibilidadeAviso =>
+      'Sem Acessibilidade ativada, o Chronos só registra o tempo de uso e não consegue bloquear apps ou sites.';
+
+  @override
+  String get androidPermUsoTitulo => 'Acesso ao uso';
+
+  @override
+  String get androidPermUsoDesc =>
+      'Lê o histórico diário de uso dos aplicativos para manter o cálculo de tempo de tela preciso em segundo plano.';
+
+  @override
+  String get androidPermNotifTitulo => 'Notificações (Android 13+)';
+
+  @override
+  String get androidPermNotifDesc =>
+      'Mantém o serviço ativo em segundo plano e exibe alertas de tempo restante e proteção Anti-Burla.';
+
+  @override
+  String get androidPermBateriaTitulo => 'Ignorar otimização de bateria';
+
+  @override
+  String get androidPermBateriaDesc =>
+      'Evita que o Android encerre o monitoramento do Chronos quando o aparelho está em repouso.';
+
+  @override
+  String get androidPermVpnTitulo => 'VPN local (filtro DNS)';
+
+  @override
+  String get androidPermVpnDesc =>
+      'Bloqueia domínios proibidos localmente via DNS, sem enviar seu tráfego para servidores externos.';
+
+  @override
+  String get androidPermDeviceAdminTitulo => 'Device Admin';
+
+  @override
+  String get androidPermDeviceAdminDesc =>
+      'Impede a desinstalação do Chronos enquanto a proteção Anti-Burla ou parental estiver ativa.';
+
+  @override
+  String get androidContinuarParaPermissoes => 'Continuar para permissões';
+
+  @override
+  String get androidContinuar => 'Continuar';
+
+  @override
+  String get androidParentalProtecaoTitulo => 'Proteção parental do aparelho';
+
+  @override
+  String get androidParentalProtecaoDesc =>
+      'Escolha o nível de proteção para este dispositivo do dependente.';
+
+  @override
+  String get androidDeviceAdminOpcaoTitulo => 'Device Admin (padrão)';
+
+  @override
+  String get androidDeviceAdminOpcaoDesc =>
+      'Não exige apagar o aparelho. Protege contra desinstalação enquanto o Anti-Burla estiver ativo.';
+
+  @override
+  String get androidDeviceOwnerOpcaoTitulo => 'Device Owner (proteção forte)';
+
+  @override
+  String get androidDeviceOwnerOpcaoDesc =>
+      'Exige aparelho resetado/sem contas. Bloqueia desinstalação, modo seguro, reset de fábrica e novos usuários enquanto o modo parental valer.';
+
+  @override
+  String get androidDeviceOwnerAtivoBadge =>
+      'Device Owner já ativo neste aparelho';
+
+  @override
+  String get androidDeviceOwnerInativoBadge =>
+      'Device Owner ainda não configurado';
+
+  @override
+  String get androidDeviceOwnerGuiaTitulo =>
+      'Passo a passo para ativar o Device Owner';
+
+  @override
+  String get androidDeviceOwnerPasso1 =>
+      '1. Use um aparelho recém-resetado ou remova todas as contas Google/usuários extras nas configurações do Android.';
+
+  @override
+  String get androidDeviceOwnerPasso2 =>
+      '2. Ative a Depuração USB nas Opções do desenvolvedor e conecte o aparelho ao computador via cabo.';
+
+  @override
+  String get androidDeviceOwnerPasso3 =>
+      '3. Execute este comando no terminal do computador (com ADB):';
+
+  @override
+  String get androidDeviceOwnerPasso4 =>
+      '4. Depois, toque em Verificar status abaixo.';
+
+  @override
+  String get androidComandoAdbCopiado => 'Comando ADB copiado!';
+
+  @override
+  String get androidFirefoxPairingTitulo => 'Pareamento da extensão do Firefox';
+
+  @override
+  String get androidFirefoxPairingDesc =>
+      'No Android, a API local do Chronos exige este token secreto para autorizar a extensão do Firefox.';
+
+  @override
+  String get androidFirefoxPairingInstrucoes =>
+      '1. Instale a extensão Chronos no Firefox para Android.\n2. Abra o popup da extensão Chronos e toque em \"Token\".\n3. Cole o token abaixo e toque em \"Parear\".';
+
+  @override
+  String get androidMostrarToken => 'Mostrar token';
+
+  @override
+  String get androidOcultarToken => 'Ocultar token';
+
+  @override
+  String get androidCopiarToken => 'Copiar token';
+
+  @override
+  String get androidTokenCopiado =>
+      'Token copiado para a área de transferência!';
+
+  @override
+  String get androidTokenCarregando => 'Gerando token local...';
+
+  @override
+  String get winContratoAdminDescricaoSelfControl =>
+      'Ao confirmar, o Chronos Guard vai restringir os privilégios de administrador no Windows (removendo contas humanas do grupo Administrators, desativando a conta Administrator embutida e configurando o UAC para negar elevações) enquanto o Anti-Burla estiver ativo. As alterações valem no próximo login com logoff automático em 60 segundos. Atualizações do Chronos continuam funcionando pelo serviço do sistema. As permissões originais voltam ao concluir o desafio ou quando o Modo Nuke expirar.';
+
+  @override
+  String get winContratoAdminDescricaoParental =>
+      'Ao confirmar, o Chronos Guard vai remover os privilégios de administrador desta conta no Windows durante o contrato parental (outra conta administradora permanecerá ativa). As alterações valem no próximo login com logoff automático em 60 segundos. A liberação só ocorre com o token do responsável.';
+
+  @override
+  String get winContratoAdminAvisoLogoff =>
+      'O serviço Chronos Guard aplicará o contrato sem pedir senha e iniciará um logoff automático em 60 segundos. Salve seu trabalho antes de continuar.';
+
+  @override
+  String get winContratoAdminGuardAusente =>
+      'O serviço Chronos Guard não está em execução; o Anti-Burla será ativado no app, mas sem restrição de administrador no Windows.';
+
+  @override
+  String get winTokenResponsavelLabel => 'Token do responsável';
+
+  @override
+  String get winTokenResponsavelHint => 'Digite o token secreto do responsável';
+
+  @override
+  String get winTokenResponsavelObrigatorio =>
+      'Informe o token do responsável para o contrato parental.';
+
+  @override
+  String get winContratoParentalAtivoTitulo =>
+      'Contrato de administrador parental ativo';
+
+  @override
+  String get winContratoParentalAtivoDesc =>
+      'Para encerrar o contrato parental no Windows e restaurar os privilégios de administrador, informe o token do responsável.';
+
+  @override
+  String get winLiberarContratoAdmin => 'Liberar contrato de administrador';
+
+  @override
+  String get winContratoAdminLiberado =>
+      'Contrato de administrador encerrado. As permissões originais foram restauradas.';
+
+  @override
+  String get winLogoffDialogTitulo => 'Contrato de administrador ativado';
+
+  @override
+  String get winLogoffDialogDesc =>
+      'As restrições de administrador passam a valer no próximo login. Salve seu trabalho agora: o Chronos Guard encerrará as sessões afetadas automaticamente.';
+
+  @override
+  String winLogoffCountdown(Object p0) {
+    return 'Logoff forçado em ${p0}s';
+  }
+
+  @override
+  String get winIstoRemoveOChronosDoComputador =>
+      'Isto remove o Chronos do computador: o aplicativo, as políticas de extensão dos navegadores, o serviço Chronos Guard e o início automático (o Windows pode solicitar confirmação UAC).';
+
+  @override
+  String get winDesinstaladorConcluidoLimpezaGuard =>
+      'Políticas do Chronos Guard removidas. Caso o aplicativo permaneça instalado, remova-o em Configurações do Windows > Aplicativos.';
+
+  @override
+  String get winProtegidoPorPoliticaFirefox =>
+      'Protegido por política corporativa (policies.json) via serviço Chronos Guard.';
+
+  @override
+  String get winPoliticasAplicadasPeloServico =>
+      'No Windows, o serviço Chronos Guard aplica as políticas das lojas (Chrome/Edge) e do Firefox (policies.json) diretamente sem sudo ou terminal.';
+
+  @override
+  String get winReaplicarPoliticasServico => 'Reaplicar políticas pelo serviço';
+
+  @override
+  String get winNavegadoresConfiguradosGuard =>
+      'Políticas das lojas (Chrome/Edge) e do Firefox aplicadas pelo serviço Chronos Guard!';
+
+  @override
+  String winFalhaComunicacaoServico(Object p0) {
+    return 'Falha ao comunicar com o serviço Chronos Guard: $p0';
+  }
+
+  @override
+  String get parentalPinDialogTitulo => 'Autorização do responsável';
+
+  @override
+  String get parentalPinDialogDesc =>
+      'Para trocar o modo ou refazer o cadastro no modo parental, digite a senha do responsável definida no pareamento.';
+
+  @override
+  String get parentalPinDialogLabel => 'Senha do responsável';
+
+  @override
+  String get parentalPinConfirmar => 'Confirmar';
+
+  @override
+  String get parentalPinObrigatorio => 'Digite a senha do responsável.';
+
+  @override
+  String get parentalPinIncorreto =>
+      'Senha incorreta. As restrições continuam ativas.';
+
+  @override
+  String get resetBloqueadoNukeAtivo =>
+      'Modo Nuke ativo: não é possível trocar o modo ou refazer o cadastro enquanto o bloqueio durar.';
+
+  @override
+  String get resetBloqueadoAntiBurlaAtivo =>
+      'Conclua o desafio do Anti-Burla antes de trocar o modo ou refazer o cadastro.';
+
+  @override
+  String get tonsDeCinzaAlcanceAparelhoInteiro => 'Aparelho inteiro';
+
+  @override
+  String get tonsDeCinzaAparelhoIndisponivel =>
+      'Tons de cinza no aparelho inteiro disponível apenas no computador.';
+
+  @override
+  String get protecaoPorDnsAparelhoInteiro =>
+      'Proteção por DNS (aparelho inteiro)';
+
+  @override
+  String get oDnsFamiliaPassaAValerAparelho =>
+      'O DNS família passa a valer para o aparelho inteiro. Isso pode tirar funcionalidades de alguns apps e redes que bloqueiam DNS externo ou serviços locais.\n\nDesligar depois pode pedir autorização se o Anti-Burla estiver ativo.';
+
+  @override
+  String get disponivelApenasNoComputador => 'Disponível apenas no computador';
+
+  @override
+  String get funcionaApenasNoFirefoxAndroidComExtensao =>
+      'Funciona só no Firefox para Android com a extensão';
+
+  @override
+  String get filtrosFocoAvisoAndroid =>
+      'No Android, os filtros de página funcionam no Navegador focado do Chronos ou no Firefox com a extensão. Enquanto um filtro estiver ligado, o app nativo e outros navegadores sem suporte ficam bloqueados para aquele serviço.';
+
+  @override
+  String get extensaoProtecaoAndroidDesc =>
+      'No Android, o bloqueio de sites e aplicativos funciona nativamente através do Serviço de Acessibilidade e da VPN DNS. Filtros de página detalhados funcionam no Firefox para Android com a extensão.';
+
+  @override
+  String get tonsDeCinzaAndroidAproximacao =>
+      'Sem permissão de sistema, só dá para escurecer a tela com uma sobreposição cinza semitransparente (não tira as cores).';
+
+  @override
+  String get tonsDeCinzaAndroidFiltroSistemaAtivo =>
+      'Escala de cinza real ativa via daltonizador do sistema (monocromia). O daltonizador do Android é liga/desliga, sem controle gradual de intensidade.';
+
+  @override
+  String get tonsDeCinzaAndroidComandoAdb =>
+      'adb shell pm grant io.github.danielwu05.chronos android.permission.WRITE_SECURE_SETTINGS';
+
+  @override
+  String get tonsDeCinzaAndroidSemAcessibilidade =>
+      'Sem permissão de sistema, só dá para escurecer a tela. Ative a Acessibilidade do Chronos para escurecer ou libere WRITE_SECURE_SETTINGS via ADB para escala de cinza real.';
+
+  @override
+  String get tonsDeCinzaAndroidAdbTitulo =>
+      'Liberar escala de cinza real (uma vez, via ADB)';
+
+  @override
+  String get tonsDeCinzaAndroidAdbPassos =>
+      '1. Ative a Depuração USB nas Opções do desenvolvedor do Android e conecte ao PC.\n2. Rode uma única vez no terminal do PC:\n3. Toque em Verificar abaixo.';
+
+  @override
+  String get tonsDeCinzaAndroidVerificar => 'Verificar';
+
+  @override
+  String get tonsDeCinzaAndroidComandoCopiado => 'Comando ADB copiado.';
+
+  @override
+  String get tonsDeCinzaAndroidPermissaoAtiva =>
+      'Permissão confirmada! Escala de cinza real liberada.';
+
+  @override
+  String get tonsDeCinzaAndroidPermissaoPendente =>
+      'Permissão ainda não concedida. Rode o comando ADB e toque em Verificar.';
+
+  @override
+  String get continuar => 'Continuar';
+
+  @override
+  String get salvarRegra => 'Salvar regra';
+
+  @override
+  String get winLojasOuPacote => 'Loja / Pacote';
+
+  @override
+  String get winServicoGuardPoliticas => 'Serviço Guard (Políticas)';
+
+  @override
+  String get winServicoGuardAusente => 'Serviço Guard (Ausente)';
+
+  @override
+  String get winAtivarNoEdgeManual => 'Ativar no Edge (Manual / Loja)';
+
+  @override
+  String get winAtivarNoChromeManualLoja => 'Ativar no Chrome (Manual / Loja)';
+
+  @override
+  String get winAtivarNoFirefoxManualXpi => 'Ativar no Firefox (Manual / XPI)';
+
+  @override
+  String get winServicoGuardNaoDetectadoModoManual =>
+      'Serviço Guard não ativo (versão de desenvolvimento ou não instalado). Carregue a extensão sem compactação no Chrome/Edge ou use o arquivo XPI no Firefox.';
+
+  @override
+  String get winModoDevInstaleManualmente =>
+      'Versão de desenvolvimento: o serviço Chronos Guard não está ativo. Use a ativação manual (\'Carregar sem compactação\' no Chrome/Edge ou arquivo XPI no Firefox) nos botões abaixo.';
+
+  @override
+  String get winAguardandoLojaNavegador => 'Aguardando loja / navegador';
+
+  @override
+  String get winPoliticaAtivaAbraParaCarregar =>
+      'Política corporativa aplicada. Abra o navegador para carregar a extensão.';
+
+  @override
+  String get winRequerAtivacaoLojaManual => 'Requer ativação (loja / manual)';
+
+  @override
+  String get winPoliticaAplicadaAbraFirefox =>
+      'Política aplicada (abra o Firefox)';
+
+  @override
+  String get winAbraFirefoxParaAtivarExtensao =>
+      'Arquivo policies.json configurado. Abra o Firefox para ativar a extensão.';
+
+  @override
+  String get winRequerAtivacaoManualXpi => 'Requer ativação manual (XPI)';
+
+  @override
+  String get ativarNoMicrosoftEdge => 'Ativar no Microsoft Edge';
+
+  @override
+  String get abrirEdge => 'Abrir Edge';
+
+  @override
+  String get edgeAbertoCaminhoCopiado =>
+      'Edge aberto. O caminho da pasta foi copiado para a área de transferência.';
+
+  @override
+  String get passoModoDevEdge =>
+      'No Edge, abra edge://extensions e ative a chave \'Modo de desenvolvedor\'.';
+
+  @override
+  String get extensaoConectadaEAtiva => 'Extensão conectada e ativa.';
+
+  @override
+  String get cliqueParaVerInstrucoesAtivacao =>
+      'Clique para ver instruções de ativação da extensão.';
+
+  @override
+  String get carregarSemCompactacao => 'Carregar sem compactação';
+
+  @override
+  String get winModoDevRequerAtivacaoManual =>
+      'Modo desenvolvedor (requer ativação manual)';
+
+  @override
+  String get abrirChromeWebStore => 'Abrir Chrome Web Store';
+
+  @override
+  String get abrirEdgeAddons => 'Abrir Microsoft Edge Add-ons';
+
+  @override
+  String get winEstadoServicoGuard => 'Serviço Guard';
+
+  @override
+  String get winEstadoPoliticas => 'Políticas do sistema';
+
+  @override
+  String get winEstadoConexaoExtensao => 'Conexão da extensão';
+
+  @override
+  String get winExtensaoNaoPublicadaAviso =>
+      'Enquanto a extensão não for publicada na loja oficial ou em ambiente de desenvolvimento, utilize a opção \'Carregar sem compactação\' (Chrome/Edge) ou carregue o arquivo XPI (Firefox).';
+
+  @override
+  String get winConfiguracaoManualTitulo =>
+      'Ativação Manual de Extensões no Windows';
+
+  @override
+  String get winInstrucoesModoDev => 'Instruções do Modo Desenvolvedor';
+
+  @override
+  String get winPoliticaAtivaAguardandoInstalacao =>
+      'Políticas aplicadas no Windows. Conclua a instalação pela loja ou carregue a pasta da extensão.';
+
+  @override
+  String get winExtensaoConectadaViaLocal =>
+      'Conectada localmente via 127.0.0.1:4545';
+
+  @override
+  String get winExtensaoNaoConectada => 'Nenhuma extensão conectada no momento';
+
+  @override
+  String get winPoliticasNaoConfiguradas => 'Políticas não aplicadas';
+
+  @override
+  String get winPoliticasConfiguradasOk => 'Políticas corporativas ativas';
+
+  @override
+  String get respiroAntesDeAbrir => 'Respiro antes de abrir';
+
+  @override
+  String get respiroAntesDeAbrirDesc =>
+      'Exibe uma pausa com contagem regressiva antes de liberar o acesso. Após abrir, não pergunta novamente por 10 minutos.';
+
+  @override
+  String get respiroDesligado => 'Desligado';
+
+  @override
+  String respiroSegundos(int seconds) {
+    return '${seconds}s';
+  }
+
+  @override
+  String get respiroAplicarATodasRegras => 'Aplicar a todas as regras';
+
+  @override
+  String respiroAplicadoATodas(int seconds) {
+    return 'Respiro aplicado a todas as regras (${seconds}s).';
+  }
+
+  @override
+  String get respiroAntiBurlaBloqueado =>
+      'Anti-Burla ativo: não é permitido reduzir ou desligar o respiro.';
+
+  @override
+  String get respiroBadge => 'RESPIRO';
+
+  @override
+  String respiroPergunta(String name) {
+    return 'Ainda quer abrir $name?';
+  }
+
+  @override
+  String get respiroDesistir => 'Desistir';
+
+  @override
+  String get respiroAbrir => 'Abrir';
+
+  @override
+  String get respiroJanelaGracaInfo => 'Janela de graça de 10 min após abrir.';
+
+  @override
+  String tentativasAbrirHoje(String name, int count) {
+    return 'Você tentou abrir $name $count× hoje';
+  }
+
+  @override
+  String get metricasTentativasTitulo => 'Tentativas & Desistências';
+
+  @override
+  String get metricasTentativasHoje => 'Tentativas hoje';
+
+  @override
+  String get metricasDesistenciasHoje => 'Desistências hoje';
+
+  @override
+  String get metricasTentativas7d => 'Tentativas (7 dias)';
+
+  @override
+  String get metricasDesistencias7d => 'Desistências (7 dias)';
+
+  @override
+  String get metricasTentativasPorDia => 'Tentativas por dia';
+
+  @override
+  String get metricasTopEntidadesTentadas => 'Entidades mais tentadas';
+
+  @override
+  String get metricasSemTentativas => 'Nenhuma tentativa registrada ainda.';
+
+  @override
+  String metricasBloqueadasCount(int count) {
+    return '$count bloq.';
+  }
+
+  @override
+  String metricasDesistenciasCount(int count) {
+    return '$count desist.';
+  }
+
+  @override
+  String metricasAbertasCount(int count) {
+    return '$count abertas';
+  }
+
+  @override
+  String get lembretesDeCotaTitulo => 'Lembretes de cota configuráveis';
+
+  @override
+  String get lembretesDeCotaDesc =>
+      'Dispara 1× por dia por regra em cada limiar atingido (notificação + pílula + extensão).';
+
+  @override
+  String get lembretesPorcentagem => 'Limiares em % de uso';
+
+  @override
+  String get lembretesMinutosRestantes => 'Também por minutos restantes';
+
+  @override
+  String get lembretesAdicionarLimiar => 'Adicionar';
+
+  @override
+  String get lembretesUsarPadraoGlobal => 'Usar padrão global';
+
+  @override
+  String get lembretesSobrescreverRegra => 'Personalizar para esta regra';
+
+  @override
+  String get lembretesSalvos => 'Lembretes de cota salvos.';
+
+  @override
+  String lembreteCotaNotifTitulo(String name) {
+    return 'Lembrete de cota: $name';
+  }
+
+  @override
+  String lembreteCotaPctCorpo(int pct, int mins) {
+    String _temp0 = intl.Intl.pluralLogic(
+      mins,
+      locale: localeName,
+      other: '$mins min restantes',
+      one: '1 min restante',
+    );
+    return '$pct% da cota usada hoje ($_temp0).';
+  }
+
+  @override
+  String lembreteCotaMinCorpo(int mins) {
+    String _temp0 = intl.Intl.pluralLogic(
+      mins,
+      locale: localeName,
+      other: '$mins minutos',
+      one: '1 minuto',
+    );
+    return 'Restam apenas $_temp0 de uso hoje.';
+  }
+
+  @override
+  String duracaoMinutos(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n minutos',
+      one: '1 minuto',
+      zero: '0 minutos',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String duracaoHoras(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n horas',
+      one: '1 hora',
+      zero: '0 horas',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get dndDuranteFocoTitulo =>
+      'Ligar o Não perturbe do sistema durante o foco';
+
+  @override
+  String get dndDuranteFocoDesc =>
+      'Ativa o Não perturbe durante o foco (Pomodoro) e restaura ao sair se o Chronos o ativou.';
+
+  @override
+  String dndBackendDetectado(String backend) {
+    return 'Backend detectado: $backend';
+  }
+
+  @override
+  String get dndIndisponivelWindows =>
+      'Não disponível no Windows (sem API pública estável para o Foco). O Chronos silencia apenas as próprias notificações durante o foco.';
+
+  @override
+  String get dndNenhumBackendLinux =>
+      'Nenhum controlador de notificações compatível detectado (mako, swaync, dunst, GNOME ou KDE).';
+
+  @override
+  String get motivoSiteForcado => 'Este site está bloqueado por completo.';
+
+  @override
+  String get siteAbaFechadaPeloChronos => 'O Chronos fechou a aba.';
+
+  @override
+  String get servicoNotificacaoTitulo => 'Chronos ativo';
+
+  @override
+  String get servicoNotificacaoCorpo =>
+      'Registrando tempo de uso em segundo plano';
+
+  @override
+  String get servicoNotificacaoCanalDescricao =>
+      'Monitoramento de tempo de uso e foco do Chronos';
+
+  @override
+  String backupDescricaoEm(String path) {
+    return 'Exporte ou restaure suas regras, lista branca e preferências em $path.';
+  }
+
+  @override
+  String backupsEncontradosEm(String dirs) {
+    return 'Backups em $dirs';
+  }
+
+  @override
+  String nenhumBackupEncontradoEm(String dirs) {
+    return 'Nenhum arquivo chronos-backup-*.json encontrado em $dirs.';
+  }
+
+  @override
+  String get escolherArquivoBackup => 'Escolher arquivo';
+
+  @override
+  String enquantoOAntiBurlaEstiverAtivoAndroid(Object p0) {
+    return 'Enquanto o Anti-Burla estiver ativo:\n\n• o Administrador do dispositivo impede desinstalar o Chronos e desativa \"Forçar parada\" nas Configurações do Android;\n• o Chronos bloqueia o acesso às telas de Informações do app, Acessibilidade e Administrador;\n• regras, filtros e extensões não podem ser afrouxados;\n• limite do Android: se o sistema ou o ADB executar \"Forçar parada\", a Acessibilidade é desligada e nenhum app pode reabrir sozinho até você abrir o Chronos novamente.\n\n$p0';
+  }
+
+  @override
+  String get pilulaEsconderAppAberto =>
+      'Esconder a pílula enquanto o Chronos estiver em foco';
+
+  @override
+  String get pilulaEsconderAppAbertoDescricao =>
+      'Oculta a pílula enquanto a janela do Chronos estiver em primeiro plano; ela volta quando você troca de janela, minimiza ou fecha para a bandeja.';
+
+  @override
+  String get pilulaFlutuanteAndroid => 'Pílula flutuante na tela';
+
+  @override
+  String get pilulaFlutuanteAndroidDescricao =>
+      'Mostra uma bolha arrastável com o ícone do grupo e o tempo restante enquanto você usa um app ou site com regra. Toque para abrir o Chronos ou use o botão para esconder.';
+
+  @override
+  String get pilulaOlhoAoEsconderAndroidDescricao =>
+      'Desligado, o botão de esconder oculta a pílula até você abrir outro app ou site com regra.';
+
+  @override
+  String get pilulaEsconderAppAbertoAndroidDescricao =>
+      'Oculta a pílula enquanto o Chronos estiver em primeiro plano; ela volta ao trocar de app.';
+
+  @override
+  String get definirSenhaResponsavelTitulo =>
+      'Senha do responsável (para desbloquear o filho)';
+
+  @override
+  String get definirSenhaResponsavelHint =>
+      'Mínimo de 4 caracteres — nunca use o PIN de pareamento';
+
+  @override
+  String get confirmarSenhaResponsavelHint => 'Confirme a senha do responsável';
+
+  @override
+  String get senhasNaoConferem => 'As senhas do responsável não conferem.';
+
+  @override
+  String get senhaResponsavelCurta =>
+      'A senha do responsável deve ter pelo menos 4 caracteres.';
+
+  @override
+  String get escanearQrComCamera => 'Escanear QR Code com a câmera';
+
+  @override
+  String get codigoSeisPalavrasLabel => 'Ou digite as 6 palavras:';
+
+  @override
+  String get enderecosLocaisDisponiveis => 'Endereços locais deste dispositivo';
+
+  @override
+  String get enderecoManualLabel => 'Endereço manual (ip:porta)';
+
+  @override
+  String get enderecoManualHint => 'Ex.: 192.168.1.50:5548 ou 127.0.0.1:5548';
+
+  @override
+  String get dispositivosNaRedeLocal =>
+      'Dispositivos encontrados na rede local';
+
+  @override
+  String get gerarNovoCodigoPareamento => 'Gerar novo código';
+
+  @override
+  String codigoExpiraEm(int mins) {
+    return 'Expira em $mins min';
+  }
+
+  @override
+  String get pareamentoObrigatorioAviso =>
+      'Conclua o pareamento real com o outro dispositivo para continuar.';
+
+  @override
+  String get aguardandoConexaoDoResponsavel =>
+      'Aguardando conexão do dispositivo do responsável...';
+
+  @override
+  String pareamentoConcluidoCom(String nome) {
+    return 'Pareado com $nome!';
+  }
+
+  @override
+  String get familiaTitulo => 'Família & Dispositivos';
+
+  @override
+  String get familiaSubtitulo =>
+      'Controle parental entre aparelhos via rede local criptografada';
+
+  @override
+  String get sincronizarAgora => 'Sincronizar agora';
+
+  @override
+  String estadoConexaoSync(int port) {
+    return 'Servidor local na porta $port';
+  }
+
+  @override
+  String get dispositivosDoFilho => 'Dispositivos do(a) filho(a)';
+
+  @override
+  String get nenhumFilhoPareado => 'Nenhum dispositivo do filho pareado ainda.';
+
+  @override
+  String get familiaAlertasTitulo => 'Alertas';
+
+  @override
+  String familiaAlertasNovos(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count novos',
+      one: '1 novo',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get familiaAlertasMarcarVistos => 'Marcar como vistos';
+
+  @override
+  String get familiaAlertasVazio =>
+      'Nenhum alerta. Tentativas de burlar, Chronos parado e aparelho sem sinal aparecem aqui.';
+
+  @override
+  String get familiaAlertasMostrarTodos => 'Mostrar todos';
+
+  @override
+  String get familiaAlertasMostrarMenos => 'Mostrar menos';
+
+  @override
+  String get relatorioSemanaTitulo => 'Relatório dos últimos 7 dias';
+
+  @override
+  String relatorioTotal(String tempo) {
+    return 'Uso total: $tempo';
+  }
+
+  @override
+  String relatorioTentativas(int n) {
+    return 'Tentativas bloqueadas: $n';
+  }
+
+  @override
+  String relatorioAlertas(int n) {
+    return 'Alertas: $n';
+  }
+
+  @override
+  String relatorioRegrasAlteradas(int n) {
+    return 'Regras alteradas: $n';
+  }
+
+  @override
+  String relatorioDiasNaCota(int n) {
+    return 'Dias dentro da cota: $n/7';
+  }
+
+  @override
+  String relatorioSequencia(int n) {
+    return 'Sequência atual: $n dias';
+  }
+
+  @override
+  String get relatorioSemUso => 'Sem uso registrado nas regras parentais.';
+
+  @override
+  String ultimoContatoEm(String quando) {
+    return 'Último contato: $quando';
+  }
+
+  @override
+  String get usoHojePorRegra => 'Uso de hoje por regra';
+
+  @override
+  String tentativasHoje(int count) {
+    return 'Tentativas hoje: $count';
+  }
+
+  @override
+  String get regrasParaOFilho => 'Regras parentais';
+
+  @override
+  String get novaRegraParental => 'Nova regra parental';
+
+  @override
+  String get parearOutroDispositivo => 'Parear outro dispositivo';
+
+  @override
+  String get editarEnderecoManual => 'Editar endereço (ip:porta)';
+
+  @override
+  String get desparearDispositivo => 'Desparear';
+
+  @override
+  String get desparearConfirmarTitulo => 'Desparear dispositivo?';
+
+  @override
+  String get desparearConfirmarDesc =>
+      'Remove o vínculo nos dois aparelhos e rotaciona a chave do grupo.';
+
+  @override
+  String get definidaPeloResponsavel => 'Definida pelo responsável';
+
+  @override
+  String get regraResponsavelNaoAfrouxa =>
+      'Regras definidas pelo responsável não podem ser afrouxadas ou removidas no aparelho do filho.';
+
+  @override
+  String get apontarCameraParaQr =>
+      'Aponte a câmera para o QR Code exibido no aparelho do filho';
+
+  @override
+  String get filhoSaiuDoModoParental =>
+      'Este dispositivo saiu do modo parental.';
+
+  @override
+  String get removerAviso => 'Remover';
+
+  @override
+  String get regraParaQualFilho => 'Aplicativos instalados de:';
+
+  @override
+  String get appsDoFilhoAindaNaoRecebidos =>
+      'Nenhum aplicativo recebido deste filho ainda. Clique em \"Sincronizar agora\" com o filho conectado.';
+
+  @override
+  String get nuvemTitulo => 'Sincronização pela nuvem';
+
+  @override
+  String get nuvemDescricao =>
+      'Use a sua própria nuvem para manter os aparelhos sincronizados mesmo em redes diferentes. Tudo vai cifrado: o provedor não consegue ler os dados.';
+
+  @override
+  String get nuvemDesconectada => 'Nenhuma nuvem conectada.';
+
+  @override
+  String nuvemConectadaA(String provider, String label) {
+    return 'Conectado: $provider ($label)';
+  }
+
+  @override
+  String nuvemUltimaSync(String quando) {
+    return 'Última sincronização: $quando';
+  }
+
+  @override
+  String get nuvemNunca => 'ainda não sincronizou';
+
+  @override
+  String nuvemUltimoErro(String erro) {
+    return 'Último erro: $erro';
+  }
+
+  @override
+  String nuvemAviso(String aviso) {
+    return 'Aviso: $aviso';
+  }
+
+  @override
+  String nuvemApagamentos(int count) {
+    return 'Apagamentos detectados na nuvem: $count';
+  }
+
+  @override
+  String get nuvemGerenciadaPeloResponsavel =>
+      'A nuvem deste aparelho foi definida pelo responsável.';
+
+  @override
+  String get nuvemSincronizarAgora => 'Sincronizar agora';
+
+  @override
+  String get nuvemDesconectar => 'Desconectar';
+
+  @override
+  String get nuvemConectarWebdav => 'Conectar WebDAV (Nextcloud e outros)';
+
+  @override
+  String get nuvemWebdavUrl => 'Endereço WebDAV (https://…)';
+
+  @override
+  String get nuvemWebdavUsuario => 'Usuário';
+
+  @override
+  String get nuvemWebdavSenha => 'Senha de app';
+
+  @override
+  String get nuvemConectar => 'Conectar';
+
+  @override
+  String nuvemEntrarCom(String provider) {
+    return 'Entrar com $provider';
+  }
+
+  @override
+  String nuvemProvedorIndisponivel(String provider) {
+    return '$provider não está disponível nesta versão.';
+  }
+
+  @override
+  String get nuvemAguardandoNavegador => 'Conclua a autorização no navegador…';
+
+  @override
+  String get nuvemConfirmarDesconectar =>
+      'Desconectar a nuvem? Os aparelhos pareados serão avisados.';
+
+  @override
+  String get nuvemCamposObrigatorios => 'Preencha endereço, usuário e senha.';
+
+  @override
+  String get meusAparelhosTitulo => 'Meus aparelhos';
+
+  @override
+  String meusAparelhosSubtitulo(String provedor) {
+    return 'Aparelhos ligados à sua nuvem $provedor';
+  }
+
+  @override
+  String get meusAparelhosSemNuvem =>
+      'Conecte uma nuvem em Configurações → Sincronização pela nuvem para ver e sincronizar seus outros aparelhos.';
+
+  @override
+  String get meusAparelhosCriarTitulo => 'Criar o grupo dos seus aparelhos';
+
+  @override
+  String get meusAparelhosCriarDesc =>
+      'Esta nuvem ainda não tem um grupo. Crie a senha da sincronização: os outros aparelhos vão pedir essa senha uma vez.';
+
+  @override
+  String get meusAparelhosRecriarTitulo => 'Esta nuvem não tem o seu grupo';
+
+  @override
+  String get meusAparelhosRecriarDesc =>
+      'Este aparelho já está num grupo, mas a nuvem conectada não tem a chave dele (pasta apagada ou outra conta). Recrie o grupo aqui com uma senha da sincronização para os outros aparelhos poderem entrar.';
+
+  @override
+  String get meusAparelhosEntrarTitulo => 'Conectar este aparelho aos outros';
+
+  @override
+  String get meusAparelhosEntrarDesc =>
+      'Esta nuvem já tem um grupo de aparelhos. Digite a senha da sincronização criada no primeiro aparelho.';
+
+  @override
+  String get senhaSincronizacao => 'Senha da sincronização';
+
+  @override
+  String get confirmarSenha => 'Confirmar a senha';
+
+  @override
+  String get criarGrupo => 'Criar grupo';
+
+  @override
+  String get recriarGrupo => 'Recriar o grupo';
+
+  @override
+  String get entrarNoGrupo => 'Entrar no grupo';
+
+  @override
+  String get esteAparelho => 'Este aparelho';
+
+  @override
+  String aparelhosCount(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n aparelhos',
+      one: '1 aparelho',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get onlineAgora => 'Online agora';
+
+  @override
+  String vistoHa(String tempo) {
+    return 'Visto há $tempo';
+  }
+
+  @override
+  String hojeUso(String tempo) {
+    return 'Hoje: $tempo';
+  }
+
+  @override
+  String get renomearAparelho => 'Renomear aparelho';
+
+  @override
+  String get nomeDoAparelho => 'Nome do aparelho';
+
+  @override
+  String get tipoDoAparelho => 'Tipo';
+
+  @override
+  String get tipoDesktop => 'Computador';
+
+  @override
+  String get tipoLaptop => 'Notebook';
+
+  @override
+  String get tipoPhone => 'Celular';
+
+  @override
+  String get tipoTablet => 'Tablet';
+
+  @override
+  String get removerDaLista => 'Remover da lista';
+
+  @override
+  String removerAparelhoConfirmar(String nome) {
+    return 'Remover \"$nome\" da lista de aparelhos? Se o aparelho antigo ainda estiver na nuvem com este identificador, não voltará a aparecer aqui.';
+  }
+
+  @override
+  String filtroSemSuporteTitulo(String service) {
+    return '$service bloqueado pelo filtro';
+  }
+
+  @override
+  String filtroSemSuporteDesktop(String service) {
+    return 'O filtro do $service está ligado. Use o $service no navegador com a extensão do Chronos.';
+  }
+
+  @override
+  String get filtroSemSuporteNavegadorMotivo =>
+      'Filtro sem suporte neste navegador';
+
+  @override
+  String filtroSemSuporteAndroid(String service) {
+    return 'O filtro do $service está ligado — abra no Navegador focado.';
+  }
+
+  @override
+  String get filtroSemSuporteBadge => 'FILTRO SEM SUPORTE';
+
+  @override
+  String get navegadorSemSuporteAviso =>
+      'Navegador sem suporte. Use Chrome, Firefox, Edge, Brave ou o Navegador focado.';
+
+  @override
+  String get abrirNavegadorRecomendado => 'Abrir no navegador';
+
+  @override
+  String get abrirNoNavegadorFocado => 'Abrir no Navegador focado';
+
+  @override
+  String get navegadorFocadoTitulo => 'Navegador focado';
+
+  @override
+  String get navegadorFocadoSubtitulo =>
+      'Use suas redes aqui dentro com os filtros do Chronos ativos.';
+
+  @override
+  String get navegadorFocadoTrocarServico => 'Trocar de serviço';
+
+  @override
+  String get navegadorFocadoVoltar => 'Voltar';
+
+  @override
+  String get navegadorFocadoRecarregar => 'Recarregar';
+
+  @override
+  String get navegadorFocadoEnderecoLeitura => 'Endereço (somente leitura)';
+
+  @override
+  String get navegadorFocadoFiltroAtivo => 'Filtro ligado';
+
+  @override
+  String get navegadorFocadoSemFiltro => 'Sem filtro ligado';
+
+  @override
+  String get gruposDeOutrosAparelhos => 'Grupos de outros aparelhos';
+
+  @override
+  String get copiarParaEsteAparelho => 'Copiar para este aparelho';
+
+  @override
+  String get jaNesteAparelho => 'Já neste aparelho';
+
+  @override
+  String get semOutrosAparelhos =>
+      'Nenhum outro aparelho ligado ao grupo ainda. Conecte a mesma nuvem nos outros aparelhos e entre com a senha da sincronização.';
+
+  @override
+  String get semGruposNosOutrosAparelhos =>
+      'Nenhum grupo criado nos outros aparelhos ainda.';
+
+  @override
+  String cotaDiariaCurta(String tempo) {
+    return '$tempo/dia';
+  }
+
+  @override
+  String noAparelhoOrigem(String aparelho) {
+    return 'De $aparelho';
+  }
+
+  @override
+  String get painelFiltrosTitulo => 'Filtros de conteúdo';
+
+  @override
+  String get painelFiltrosAbrir => 'Abrir filtros de conteúdo';
+
+  @override
+  String get regrasDoResponsavelNaoAceitamToken =>
+      'Regras do responsável não aceitam token de emergência.';
+
+  @override
+  String get winFirefoxExtensaoAssinadaAusente =>
+      'Firefox: extensão assinada ausente';
+
+  @override
+  String get extensaoAusenteNotifTitulo => 'Extensão do Chronos ausente';
+
+  @override
+  String extensaoAusenteNotifCorpo(String navegador) {
+    return 'Extensão do Chronos ausente no $navegador. Reinstale para usar este navegador.';
+  }
+
+  @override
+  String get extensaoAusenteNotifBotao => 'Reinstalar extensão';
+
+  @override
+  String get respiroSemExtensaoNotifCorpo =>
+      'Abra este site num navegador com a extensão do Chronos para fazer o respiro.';
+
+  @override
+  String extensaoDesatualizadaNo(String navegador) {
+    return 'Extensão desatualizada no $navegador';
+  }
+
+  @override
+  String extensaoDesatualizadaNoVersao(
+    String navegador,
+    String reported,
+    String expected,
+  ) {
+    return 'Extensão desatualizada no $navegador (v$reported → v$expected)';
+  }
+
+  @override
+  String portaOcupadaAviso(int porta) {
+    return 'A porta $porta está ocupada por outro programa. O bloqueio nos navegadores está desligado até ela ser liberada.';
+  }
+
+  @override
+  String get dadosDanificadosTitulo => 'Os dados do Chronos estão danificados';
+
+  @override
+  String get dadosDanificadosSubtitulo =>
+      'Não foi possível abrir o banco de dados com segurança. Escolha uma opção abaixo para recuperar ou recomeçar.';
+
+  @override
+  String dadosDanificadosMotivo(String motivo) {
+    return 'Motivo: $motivo';
+  }
+
+  @override
+  String dadosDanificadosArquivo(String caminho) {
+    return 'Arquivo: $caminho';
+  }
+
+  @override
+  String dadosDanificadosBackupDisponivel(String data) {
+    return 'Backup disponível: $data';
+  }
+
+  @override
+  String get dadosDanificadosRestaurar => 'Restaurar backup automático';
+
+  @override
+  String get dadosDanificadosComecarDoZero => 'Começar do zero';
+
+  @override
+  String get dadosDanificadosConfirmarTitulo => 'Começar do zero?';
+
+  @override
+  String dadosDanificadosConfirmarMensagem(String caminho) {
+    return 'Suas regras e histórico deste aparelho serão perdidos; o arquivo danificado fica guardado em $caminho.';
+  }
+
+  @override
+  String get dadosDanificadosCancelar => 'Cancelar';
+
+  @override
+  String dadosDanificadosAindaInacessivel(String motivo) {
+    return 'Ainda não foi possível abrir o banco de dados ($motivo).';
+  }
+
+  @override
+  String get dadosDanificadosTentarDeNovo => 'Tentar de novo';
+
+  @override
+  String dadosDanificadosProtecaoAbComData(String data) {
+    return 'Indisponível enquanto o Anti-Burla estiver ativo (até $data).';
+  }
+
+  @override
+  String get dadosDanificadosProtecaoAb =>
+      'Indisponível enquanto o Anti-Burla estiver ativo.';
+
+  @override
+  String get dadosDanificadosProtecaoParental => 'Peça ao responsável.';
+
+  @override
+  String get dadosDanificadosProtecaoDesconhecida =>
+      'Indisponível: não foi possível confirmar que a proteção está desligada.';
+
+  @override
+  String get dadosDanificadosRegrasAtivas =>
+      'Suas regras continuam valendo, com metade da cota, até restaurar.';
+
+  @override
+  String sitesAdicionados(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count sites adicionados',
+      one: '1 site adicionado',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String sitesAdicionadosComRepetidos(int added, int duplicates) {
+    String _temp0 = intl.Intl.pluralLogic(
+      added,
+      locale: localeName,
+      other: '$added sites adicionados',
+      one: '1 site adicionado',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      duplicates,
+      locale: localeName,
+      other: '$duplicates repetidos ignorados',
+      one: '1 repetido ignorado',
+    );
+    return '$_temp0 ($_temp1)';
+  }
+
+  @override
+  String nenhumSiteNovoRepetidosIgnorados(int duplicates) {
+    String _temp0 = intl.Intl.pluralLogic(
+      duplicates,
+      locale: localeName,
+      other: '$duplicates repetidos ignorados',
+      one: '1 repetido ignorado',
+    );
+    return 'Nenhum site novo ($_temp0)';
+  }
+
+  @override
+  String get fusoHorario => 'Fuso horário';
+
+  @override
+  String chronosUsaOFuso(String tz) {
+    return 'O Chronos usa o fuso $tz';
+  }
+
+  @override
+  String sistemaEstaEmFuso(String tz) {
+    return 'O sistema está em $tz';
+  }
+
+  @override
+  String usarFusoDoSistema(String tz) {
+    return 'Usar o fuso do sistema ($tz)';
+  }
+
+  @override
+  String get fusoAlterado => 'Fuso horário alterado';
+
+  @override
+  String get semEspacoContinuaContando =>
+      'Sem espaço no disco: o Chronos continua contando seu uso.';
+
+  @override
+  String get chronosNaoPodeBloquearASiMesmo =>
+      'O Chronos não pode bloquear a si mesmo.';
+
+  @override
+  String get padrao => 'Padrão';
+
+  @override
+  String get buscarSimboloHint => 'Buscar símbolo...';
+
+  @override
+  String get nenhumSimboloEncontrado => 'Nenhum símbolo encontrado';
+
+  @override
+  String get categoriaIconeVideo => 'Vídeo';
+
+  @override
+  String get categoriaIconeSocial => 'Social';
+
+  @override
+  String get categoriaIconeMensagens => 'Mensagens';
+
+  @override
+  String get categoriaIconeEstudo => 'Estudo';
+
+  @override
+  String get categoriaIconeTrabalho => 'Trabalho';
+
+  @override
+  String get categoriaIconeAudio => 'Áudio';
+
+  @override
+  String get categoriaIconeCompras => 'Compras';
+
+  @override
+  String get categoriaIconeVida => 'Vida';
+
+  @override
+  String get iconeJogosConsole => 'Jogos / Console';
+
+  @override
+  String get iconeFliperamaSciFi => 'Fliperama / Sci-Fi';
+
+  @override
+  String get iconeCassinoSorte => 'Cassino / Sorte';
+
+  @override
+  String get iconeRobosIa => 'Robôs / IA';
+
+  @override
+  String get iconePuzzlePassatempo => 'Puzzle / Passatempo';
+
+  @override
+  String get iconeCinemaFilmes => 'Cinema / Filmes';
+
+  @override
+  String get iconeTvSeries => 'TV / Séries';
+
+  @override
+  String get iconeVideoPlayer => 'Vídeo / Player';
+
+  @override
+  String get iconeStreamingAoVivo => 'Streaming ao vivo';
+
+  @override
+  String get iconeYoutube => 'YouTube';
+
+  @override
+  String get iconeWebNavegador => 'Web / Navegador';
+
+  @override
+  String get iconeRedesSociais => 'Redes Sociais';
+
+  @override
+  String get iconeFotosInstagram => 'Fotos / Instagram';
+
+  @override
+  String get iconeCurtidasReacoes => 'Curtidas / Reações';
+
+  @override
+  String get iconeHashtagTendencias => 'Hashtag / Tendências';
+
+  @override
+  String get iconeMencioneUsuarios => 'Mencione / Usuários';
+
+  @override
+  String get iconeChatMensagens => 'Chat / Mensagens';
+
+  @override
+  String get iconeForunsConversas => 'Fóruns / Conversas';
+
+  @override
+  String get iconeEmailNotificacoes => 'E-mail / Notificações';
+
+  @override
+  String get iconeChamadasVoz => 'Chamadas / Voz';
+
+  @override
+  String get iconeAulasFaculdade => 'Aulas / Faculdade';
+
+  @override
+  String get iconeLeituraLivros => 'Leitura / Livros';
+
+  @override
+  String get iconeBiblioteca => 'Biblioteca';
+
+  @override
+  String get iconePesquisaMente => 'Pesquisa / Mente';
+
+  @override
+  String get iconeCalculoExatas => 'Cálculo / Exatas';
+
+  @override
+  String get iconeTrabalhoNegocios => 'Trabalho / Negócios';
+
+  @override
+  String get iconeComputadorMonitor => 'Computador / Monitor';
+
+  @override
+  String get iconeNotebook => 'Notebook';
+
+  @override
+  String get iconeTerminalCli => 'Terminal / CLI';
+
+  @override
+  String get iconeProgramacaoCodigo => 'Programação / Código';
+
+  @override
+  String get iconeFerramentasSuporte => 'Ferramentas / Suporte';
+
+  @override
+  String get iconeNotasRedacao => 'Notas / Redação';
+
+  @override
+  String get iconeMusica => 'Música';
+
+  @override
+  String get iconeFonesAudio => 'Fones / Áudio';
+
+  @override
+  String get iconeRadioNoticias => 'Rádio / Notícias';
+
+  @override
+  String get iconePodcasts => 'Podcasts';
+
+  @override
+  String get iconeVozSom => 'Voz / Som';
+
+  @override
+  String get iconeCarrinhoEcommerce => 'Carrinho / E-commerce';
+
+  @override
+  String get iconeSacolaVarejo => 'Sacola / Varejo';
+
+  @override
+  String get iconeLojasVitrine => 'Lojas / Vitrine';
+
+  @override
+  String get iconeCartaoFinancas => 'Cartão / Finanças';
+
+  @override
+  String get iconeNoticiasImprensa => 'Notícias / Imprensa';
+
+  @override
+  String get iconeArtigosTextos => 'Artigos / Textos';
+
+  @override
+  String get iconeCronometroPomodoro => 'Cronômetro / Pomodoro';
+
+  @override
+  String get iconeAlarmeDespertador => 'Alarme / Despertador';
+
+  @override
+  String get iconeArteDesign => 'Arte / Design';
+
+  @override
+  String get iconeExerciciosTreino => 'Exercícios / Treino';
+
+  @override
+  String get iconeCafePausa => 'Café / Pausa';
+
+  @override
+  String get iconeComidaRestaurantes => 'Comida / Restaurantes';
+
+  @override
+  String get iconeViagensVoos => 'Viagens / Voos';
+
+  @override
+  String get iconeExploracaoTurismo => 'Exploração / Turismo';
+
+  @override
+  String get iconeSaudeBemEstar => 'Saúde / Bem-Estar';
+
+  @override
+  String get iconeCriatividadeDestaque => 'Criatividade / Destaque';
+
+  @override
+  String extensaoDescompactadaPronta(String version, String extensionId) {
+    return 'Extensão descompactada v$version ($extensionId) pronta.';
+  }
+
+  @override
+  String pacotesCrxXpiProntos(String version, String extensionId) {
+    return 'Pacotes CRX3 v$version ($extensionId) e XPI prontos.';
+  }
+
+  @override
+  String get raizProjetoNaoEncontradaExtensao =>
+      'Raiz do projeto não encontrada para chronos_extension.';
+
+  @override
+  String diretorioExtensaoNaoEncontrado(String path) {
+    return 'Diretório da extensão não encontrado: $path';
+  }
+
+  @override
+  String get falhaCompactarPacoteExtensao =>
+      'Falha ao compactar pacote da extensão.';
+
+  @override
+  String pacotesLojasGeradosComSucesso(String version) {
+    return 'Pacotes das lojas gerados com sucesso para v$version.';
+  }
+
+  @override
+  String get politicasPrivacidadeSincronizadas =>
+      'Políticas de privacidade sincronizadas.';
+
+  @override
+  String get firefoxPolicyPipeSoWindows =>
+      'applyFirefoxPolicy via pipe disponível apenas no Windows.';
+
+  @override
+  String get politicasLojasSoWindows =>
+      'Políticas das lojas disponíveis apenas no Windows.';
+
+  @override
+  String get atualizacaoServicoSoWindows =>
+      'Atualização via serviço disponível apenas no Windows.';
+
+  @override
+  String get contratoAdminSoLinuxWindows =>
+      'Contrato de administrador disponível apenas no Linux e Windows.';
+
+  @override
+  String get novidades => 'Novidades';
+
+  @override
+  String get semNovidades => 'Sem novidades';
+
+  @override
+  String get versaoDeDesenvolvimento => 'Versão de desenvolvimento';
+
+  @override
+  String get versaoInstalada => 'instalada';
+
+  @override
+  String get novidadesDestaVersao => 'Veja as novidades desta versão';
+
+  @override
+  String get versaoDesconhecida => 'versão desconhecida';
+
+  @override
+  String get atualizeEsteAparelho => 'Atualize este aparelho';
+
+  @override
+  String get aparelhosDaFamilia => 'Aparelhos da família';
+
+  @override
+  String get aparelhosDaFamiliaSubtitulo =>
+      'Todos os aparelhos de cada filho. Ao parear um aparelho, os outros do mesmo filho entram sozinhos quando ficarem online.';
+
+  @override
+  String get aguardandoAparelhoFicarOnline =>
+      'Aguardando o aparelho ficar online';
+
+  @override
+  String get saiuDoControleParental => 'Saiu do controle parental';
+
+  @override
+  String get pendenteParearDiretoDica =>
+      'Ele entra sozinho na próxima sincronização. Se não entrar (aparelho sem nuvem ou versão antiga), pareie direto.';
+
+  @override
+  String get nuncaSincronizou => 'Ainda não sincronizou';
+
+  @override
+  String get antiBurlaDoResponsavel => 'Anti-Burla do responsável';
+
+  @override
+  String get antiBurlaDoResponsavelExplicacao =>
+      'Este aparelho está no controle parental. Só o responsável desliga o Anti-Burla, com a senha dele.';
+
+  @override
+  String get desligarComSenhaDoResponsavel =>
+      'Desligar com a senha do responsável';
+
+  @override
+  String get senhaDoResponsavel => 'Senha do responsável';
+
+  @override
+  String get janelaInicioIgualFim =>
+      'O início e o fim da janela de horário não podem ser iguais.';
+
+  @override
+  String familiaPessoasSubtitulo(String provedor) {
+    return 'Pessoas e os aparelhos de cada uma · nuvem da família: $provedor';
+  }
+
+  @override
+  String get familiaPessoasSubtituloSemNuvem =>
+      'Pessoas e os aparelhos de cada uma';
+
+  @override
+  String get familiaTituloPessoas => 'Família';
+
+  @override
+  String get convidarAparelho => 'Convidar aparelho';
+
+  @override
+  String get dependentes => 'Dependentes';
+
+  @override
+  String get responsaveis => 'Responsáveis';
+
+  @override
+  String get responsaveisDesc =>
+      'Todos veem as mesmas pessoas e regras. Cada um destrava os aparelhos com a própria senha.';
+
+  @override
+  String get novaPessoa => 'Nova pessoa';
+
+  @override
+  String pessoaResumo(int n, String tempo) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n aparelhos',
+      one: '1 aparelho',
+      zero: 'Nenhum aparelho',
+    );
+    return '$_temp0 · uso hoje $tempo';
+  }
+
+  @override
+  String alertasChip(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n alertas',
+      one: '1 alerta',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get tudoCerto => 'Tudo certo';
+
+  @override
+  String alertasNovosBanner(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n alertas novos',
+      one: '1 alerta novo',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get verAlertas => 'Ver alertas';
+
+  @override
+  String get voceSufixo => '(você)';
+
+  @override
+  String get aparelhosSemPessoa => 'Aparelhos sem pessoa';
+
+  @override
+  String get aparelhosSemPessoaDesc =>
+      'Mova cada aparelho para a pessoa que usa ele.';
+
+  @override
+  String get moverParaPessoa => 'Mover para…';
+
+  @override
+  String get semPessoa => 'Sem pessoa';
+
+  @override
+  String get desconectado => 'Desconectado';
+
+  @override
+  String get reconectar => 'Reconectar';
+
+  @override
+  String get excluir => 'Excluir';
+
+  @override
+  String get excluirAparelho => 'Excluir aparelho';
+
+  @override
+  String excluirAparelhoConfirmar(String nome) {
+    return 'Excluir $nome da lista? Para ele voltar, será preciso parear de novo.';
+  }
+
+  @override
+  String get nomeDaPessoa => 'Nome da pessoa';
+
+  @override
+  String get nenhumDependenteAinda =>
+      'Nenhum dependente ainda. Crie uma pessoa e mova os aparelhos dela para cá, ou convide um aparelho.';
+
+  @override
+  String get renomearPessoa => 'Renomear pessoa';
+
+  @override
+  String get excluirPessoa => 'Excluir pessoa';
+
+  @override
+  String excluirPessoaConfirmar(String nome) {
+    return 'Excluir $nome? Os aparelhos voltam para “Aparelhos sem pessoa”; as regras continuam.';
+  }
+
+  @override
+  String get papelDependente => 'Dependente';
+
+  @override
+  String adicionarAparelhoDe(String nome) {
+    return 'Adicionar aparelho de $nome';
+  }
+
+  @override
+  String novaRegraPara(String nome) {
+    return 'Nova regra para $nome';
+  }
+
+  @override
+  String get aparelhosDaPessoa => 'Aparelhos';
+
+  @override
+  String regrasDe(String nome) {
+    return 'Regras de $nome';
+  }
+
+  @override
+  String criadaPor(String nome) {
+    return 'Criada por $nome';
+  }
+
+  @override
+  String get nenhumAparelhoDaPessoa =>
+      'Nenhum aparelho ainda. Adicione um aparelho ou mova um aparelho sem pessoa para cá.';
+
+  @override
+  String nenhumaRegraDaPessoa(String nome) {
+    return 'Nenhuma regra para $nome ainda.';
+  }
+
+  @override
+  String get naoFoiPossivelCarregarPessoas =>
+      'Não foi possível carregar as pessoas da família.';
+
+  @override
+  String get convidarParaFamilia => 'Convidar para a família';
+
+  @override
+  String get conviteParaQuem => 'Para quem é o aparelho?';
+
+  @override
+  String get conviteOutroResponsavel => 'Outro responsável';
+
+  @override
+  String get sairDaFamilia => 'Sair da família';
+
+  @override
+  String get sairDaFamiliaConfirmar =>
+      'Este aparelho deixa de ser responsável: os outros responsáveis e os aparelhos da família são avisados e ele volta ao início (sem regras da família). Os outros responsáveis continuam cuidando da família.';
+
+  @override
+  String get conviteResponsavelAviso =>
+      'Quem entrar como responsável terá os mesmos poderes que você (convidar, aprovar, criar e afrouxar regras), menos tirar você da família.';
+
+  @override
+  String get conviteSenhaPropria => 'Sua senha de responsável';
+
+  @override
+  String get conviteSenhaPropriaDesc =>
+      'Este convite é para entrar como responsável. Crie a sua própria senha (pelo menos 4 caracteres): ela destrava os aparelhos da família.';
+
+  @override
+  String get conviteGerar => 'Gerar convite';
+
+  @override
+  String get conviteComoUsar =>
+      'No aparelho novo, abra o Chronos, toque em \"Tenho um convite\", cole o link (ou leia o QR) e digite o código.';
+
+  @override
+  String get conviteCodigoTitulo =>
+      'Código: diga em voz alta, não mande junto com o link';
+
+  @override
+  String get conviteCopiarLink => 'Copiar link';
+
+  @override
+  String get conviteLinkCopiado => 'Link copiado';
+
+  @override
+  String conviteValeAte(String hora) {
+    return 'Vale até $hora';
+  }
+
+  @override
+  String get conviteVencido => 'Este convite venceu. Gere outro.';
+
+  @override
+  String get conviteAguardandoPedido =>
+      'Aguardando o aparelho pedir para entrar…';
+
+  @override
+  String get convitePedidoTitulo => 'Pedido para entrar';
+
+  @override
+  String convitePedidoDe(String aparelho, String pessoa) {
+    return '$aparelho quer entrar como aparelho de $pessoa.';
+  }
+
+  @override
+  String convitePedidoResponsavel(String aparelho) {
+    return '$aparelho quer entrar como responsável (mesmos poderes que você).';
+  }
+
+  @override
+  String get conviteNomeDoAparelho => 'Nome do aparelho';
+
+  @override
+  String get aprovar => 'Aprovar';
+
+  @override
+  String get recusar => 'Recusar';
+
+  @override
+  String conviteAprovado(String nome) {
+    return '$nome entrou na família.';
+  }
+
+  @override
+  String get conviteRecusado => 'Pedido recusado.';
+
+  @override
+  String get conviteParearPelaRede => 'Parear pela mesma rede (alternativa)';
+
+  @override
+  String get conviteSemDependentes =>
+      'Crie primeiro a pessoa para quem é o aparelho (Nova pessoa).';
+
+  @override
+  String pedidosParaEntrar(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n pedidos para entrar na família',
+      one: '1 pedido para entrar na família',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get tenhoUmConvite => 'Tenho um convite';
+
+  @override
+  String get entrarComConvite => 'Entrar na família com convite';
+
+  @override
+  String get conviteLinkCampo => 'Link do convite';
+
+  @override
+  String get conviteLinkHint => 'Cole o link que o responsável mandou';
+
+  @override
+  String get conviteCodigoCampo => 'Código de 8 dígitos';
+
+  @override
+  String get conviteLerQr => 'Ler o QR do convite';
+
+  @override
+  String get enviarPedido => 'Enviar pedido';
+
+  @override
+  String conviteAguardandoAprovacao(String nome) {
+    return 'Aguardando $nome aprovar este aparelho…';
+  }
+
+  @override
+  String get conviteEntrou => 'Pronto! Este aparelho entrou na família.';
+
+  @override
+  String conviteEntrouDe(String pessoa) {
+    return 'Pronto! Este aparelho agora é de $pessoa.';
+  }
+
+  @override
+  String get conviteFoiRecusado => 'O responsável recusou o pedido.';
+
+  @override
+  String get cancelarPedido => 'Cancelar pedido';
+
+  @override
+  String get verPedido => 'Ver pedido';
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:chronos_app/l10n/app_localizations.dart';
 import 'package:chronos_app/theme/chronos_styles.dart';
 import 'package:chronos_app/theme/chronos_icons.dart';
 import 'package:chronos_app/widgets/rule_icons.dart';
@@ -97,10 +98,11 @@ void main() {
 
   group('Rule icons catalog and legacy mapping tests', () {
     test('Catalog contains ~48 well-defined Phosphor choices', () {
+      final pt = lookupAppLocalizations(const Locale('pt'));
       expect(kRuleIconChoices.length, greaterThanOrEqualTo(40));
       for (final choice in kRuleIconChoices) {
         expect(choice.name, isNotEmpty);
-        expect(choice.label, isNotEmpty);
+        expect(choice.localizedLabel(pt), isNotEmpty);
         expect(choice.category, isNotEmpty);
         for (final style in PhosphorIconsStyle.values) {
           final iconData = choice.iconForStyle(style);
@@ -157,12 +159,13 @@ void main() {
     });
 
     test('getRuleIconLabel returns clean label for both new and legacy names', () {
-      expect(getRuleIconLabel(null), equals('Padrão'));
-      expect(getRuleIconLabel(''), equals('Padrão'));
-      expect(getRuleIconLabel('gameController'), contains('Jogos'));
-      expect(getRuleIconLabel('sports_esports'), contains('Jogos'));
-      expect(getRuleIconLabel('brain'), contains('Pesquisa'));
-      expect(getRuleIconLabel('psychology'), contains('Pesquisa'));
+      final pt = lookupAppLocalizations(const Locale('pt'));
+      expect(getRuleIconLabel(null, pt), equals('Padrão'));
+      expect(getRuleIconLabel('', pt), equals('Padrão'));
+      expect(getRuleIconLabel('gameController', pt), contains('Jogos'));
+      expect(getRuleIconLabel('sports_esports', pt), contains('Jogos'));
+      expect(getRuleIconLabel('brain', pt), contains('Pesquisa'));
+      expect(getRuleIconLabel('psychology', pt), contains('Pesquisa'));
     });
   });
 

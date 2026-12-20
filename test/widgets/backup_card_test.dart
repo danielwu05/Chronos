@@ -251,5 +251,55 @@ void main() {
       );
       expect(importBtn.onPressed, isNull);
     });
+
+    testWidgets('mostra caminhos reais da plataforma sem ~/ ou /home/user e suporta seletor de arquivo', (tester) async {
+      const winDocs = r'C:\Users\Alice\Documents';
+      const winDownloads = r'C:\Users\Alice\Downloads';
+      const winExample = r'C:\Users\Alice\Documents\chronos-backup-20261120-1200.json';
+      String? importedPickedPath;
+
+      await tester.pumpWidget(
+        _wrap(
+          BackupCard(
+            getBackupPathsFn: () async => const BackupPathsDto(
+              exportDir: winDocs,
+              searchDirs: [winDocs, winDownloads],
+              examplePath: winExample,
+            ),
+            pickBackupFileFn: () async => r'C:\Users\Alice\Downloads\chronos-backup-picked.json',
+            importFn: (p) async {
+              importedPickedPath = p;
+              return BackupResult(
+                success: true,
+                message: 'ok',
+                path: p,
+                rulesCount: PlatformInt64Util.from(1),
+                whitelistGroupsCount: PlatformInt64Util.from(0),
+                configCount: PlatformInt64Util.from(2),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('~/'), findsNothing);
+      expect(find.textContaining('/home/user/'), findsNothing);
+      expect(find.textContaining(winDocs), findsWidgets);
+      expect(find.textContaining(winDownloads), findsWidgets);
+      expect(find.text(winExample), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(OutlinedButton, tr.escolherArquivoBackup));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(FilledButton, tr.importarConfiguracoes),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(importedPickedPath, r'C:\Users\Alice\Downloads\chronos-backup-picked.json');
+    });
   });
 }

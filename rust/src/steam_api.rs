@@ -27,16 +27,27 @@ const HTTP_TIMEOUT_SECS: u64 = 4;
 static STEAM_TLS: OnceLock<TlsConnector> = OnceLock::new();
 static RUNTIME_CRYPTO: OnceLock<()> = OnceLock::new();
 
+fn build_root_cert_store<I>(native_certs: I) -> RootCertStore
+where
+    I: IntoIterator<Item = rustls::pki_types::CertificateDer<'static>>,
+{
+    let mut root_store = RootCertStore::empty();
+    for cert in native_certs {
+        let _ = root_store.add(cert);
+    }
+    if root_store.is_empty() {
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    root_store
+}
+
 fn tls_connector() -> TlsConnector {
     RUNTIME_CRYPTO.get_or_init(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
     STEAM_TLS
         .get_or_init(|| {
-            let mut root_store = RootCertStore::empty();
-            for cert in rustls_native_certs::load_native_certs().certs {
-                let _ = root_store.add(cert);
-            }
+            let root_store = build_root_cert_store(rustls_native_certs::load_native_certs().certs);
             let mut cfg = ClientConfig::builder()
                 .with_root_certificates(root_store)
                 .with_no_client_auth();
@@ -508,7 +519,10 @@ pub fn extract_launcher_url_hint(
                     url_tags.push(decoded);
                 }
             }
-        } else if let Some(cat_pos) = segs.iter().position(|s| s.eq_ignore_ascii_case("category")) {
+        } else if let Some(cat_pos) = segs
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case("category") || s.eq_ignore_ascii_case("genre") || s.eq_ignore_ascii_case("genres"))
+        {
             if let Some(raw_cat) = segs.get(cat_pos + 1) {
                 let decoded = clean_url_tag_token(raw_cat);
                 if !decoded.is_empty() {
@@ -873,7 +887,11 @@ pub async fn fetch_server_date(host: &str) -> Result<i64, String> {
 }
 
 pub async fn fetch_url_bytes(url: &str) -> Result<Vec<u8>, String> {
-    http_request("GET", url, &[], None).await
+    http_request_with_timeout("GET", url, &[], None, HTTP_TIMEOUT_SECS).await
+}
+
+pub async fn fetch_url_bytes_with_timeout(url: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
+    http_request_with_timeout("GET", url, &[], None, timeout_secs).await
 }
 
 /// Minimal HTTP/1.1 client (rustls) with redirects, gzip/deflate and chunked decoding.
@@ -883,6 +901,16 @@ pub async fn http_request(
     url: &str,
     extra_headers: &[(&str, &str)],
     body: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    http_request_with_timeout(method, url, extra_headers, body, HTTP_TIMEOUT_SECS).await
+}
+
+pub async fn http_request_with_timeout(
+    method: &str,
+    url: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout_secs: u64,
 ) -> Result<Vec<u8>, String> {
     let mut current_url = url.to_string();
     let mut method = method.to_string();
@@ -936,7 +964,7 @@ pub async fn http_request(
             }
         };
 
-        let (status, headers, body) = tokio::time::timeout(Duration::from_secs(HTTP_TIMEOUT_SECS), fut)
+        let (status, headers, body) = tokio::time::timeout(Duration::from_secs(timeout_secs.max(1)), fut)
             .await
             .map_err(|_| format!("HTTP timeout querying {host}"))??;
 
@@ -1052,12 +1080,31 @@ pub fn builtin_fallback_tags_for_id(tag_id: i64) -> &'static [&'static str] {
         599 => &["Simulation", "Simulação"],
         492 => &["Indie"],
         1663 => &["FPS", "Tiro em Primeira Pessoa (FPS)"],
+        1774 => &["Shooter", "Tiro"],
+        3839 => &["First-Person", "Primeira Pessoa"],
+        1697 => &["Third Person", "Terceira Pessoa"],
         3859 => &["Multiplayer", "Multijogador"],
+        128 => &["Massively Multiplayer", "MMORPG"],
+        1754 => &["MMORPG"],
+        1718 => &["MOBA"],
         1775 => &["PvP", "Jogador x Jogador (PvP)"],
         4182 => &["Singleplayer", "Um Jogador"],
+        1685 => &["Co-op", "Cooperativo"],
+        3843 => &["Online Co-Op", "Cooperativo On-line"],
+        3878 => &["Competitive", "Competitivo"],
         1716 => &["Roguelike"],
+        3959 => &["Roguelite"],
         29482 => &["Souls-like", "Soulslike"],
         1662 => &["Survival", "Sobrevivência"],
+        1667 => &["Horror", "Terror"],
+        1721 => &["Psychological Horror", "Terror Psicológico"],
+        3978 => &["Survival Horror", "Terror de Sobrevivência"],
+        1695 => &["Open World", "Mundo Aberto"],
+        4231 => &["Action RPG", "RPG de Ação"],
+        1664 => &["Puzzle", "Quebra-Cabeça"],
+        1625 => &["Platformer", "Plataforma"],
+        1666 => &["Card Game", "Jogo de Cartas"],
+        493 => &["Early Access", "Acesso Antecipado"],
         4345 => &["Gore", "Violência Extrema"],
         4667 => &["Violent", "Violento"],
         _ => &[],
@@ -1141,16 +1188,20 @@ pub fn parse_store_browse_items_json(
     body: &[u8],
     tag_map: &HashMap<i64, Vec<String>>,
 ) -> Vec<GameMetadata> {
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return Vec::new();
-    };
-    let Some(items) = val
+    parse_store_browse_items_json_checked(body, tag_map).unwrap_or_default()
+}
+
+/// Parses `IStoreBrowseService/GetItems/v1` JSON, returning `None` if the payload is not
+/// valid store-items JSON (used to distinguish transient malformed responses from empty results).
+fn parse_store_browse_items_json_checked(
+    body: &[u8],
+    tag_map: &HashMap<i64, Vec<String>>,
+) -> Option<Vec<GameMetadata>> {
+    let val = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    let items = val
         .get("response")
         .and_then(|r| r.get("store_items"))
-        .and_then(|s| s.as_array())
-    else {
-        return Vec::new();
-    };
+        .and_then(|s| s.as_array())?;
 
     let mut out = Vec::new();
     for item in items {
@@ -1167,9 +1218,6 @@ pub fn parse_store_browse_items_json(
             .unwrap_or("")
             .trim()
             .to_string();
-        if title.is_empty() {
-            continue;
-        }
 
         let mut tags = Vec::new();
         let mut parsed_tag_ids = Vec::new();
@@ -1197,6 +1245,12 @@ pub fn parse_store_browse_items_json(
                         tags.push((*fallback).to_string());
                     }
                 }
+                if let Some(tname) = tobj.get("name").and_then(|v| v.as_str()) {
+                    let clean_name = tname.trim();
+                    if !clean_name.is_empty() {
+                        tags.push(clean_name.to_string());
+                    }
+                }
             }
         }
 
@@ -1219,17 +1273,21 @@ pub fn parse_store_browse_items_json(
         }
 
         append_canonical_tag_aliases(&mut tags, &parsed_tag_ids, &desc_ids);
+        let normalized_tags = db::normalize_term_list(&tags);
+        if title.is_empty() && normalized_tags.is_empty() {
+            continue;
+        }
 
         out.push(GameMetadata {
             app_id: Some(appid),
             title,
-            tags: db::normalize_term_list(&tags),
+            tags: normalized_tags,
             genres: Vec::new(),
             categories: Vec::new(),
             source: "steam_browse_service".to_string(),
         });
     }
-    out
+    Some(out)
 }
 
 pub fn parse_appdetails_json(appid: i64, body: &[u8]) -> Option<GameMetadata> {
@@ -1469,27 +1527,55 @@ fn save_tag_catalog_to_db(language: &str, tags: &[(i64, String)]) {
     let _ = tx.commit();
 }
 
-pub async fn ensure_tag_catalog_cached_async() -> HashMap<i64, Vec<String>> {
+const TAG_CATALOG_FETCH_TIMEOUT_MS: u64 = 2500;
+const STEAM_BROWSE_TIMEOUT_MS: u64 = 2500;
+const STEAM_FALLBACK_TIMEOUT_MS: u64 = 2500;
+
+async fn fetch_tag_catalog_for_lang(
+    lang: &'static str,
+    store_base: &str,
+    api_base: &str,
+) -> (Vec<(i64, String)>, bool) {
+    let pop_url = format!("{store_base}/tagdata/populartags/{lang}");
+    let mut had_error = false;
+    let mut parsed = match fetch_url_bytes_timeout(&pop_url, TAG_CATALOG_FETCH_TIMEOUT_MS).await {
+        Ok(bytes) => parse_populartags_json(&bytes),
+        Err(_) => {
+            had_error = true;
+            Vec::new()
+        }
+    };
+    if parsed.is_empty() {
+        let tag_list_url = format!("{api_base}/IStoreService/GetTagList/v1/?language={lang}");
+        match fetch_url_bytes_timeout(&tag_list_url, TAG_CATALOG_FETCH_TIMEOUT_MS).await {
+            Ok(bytes) => parsed = parse_gettaglist_json(&bytes),
+            Err(_) => had_error = true,
+        }
+    }
+    (parsed, had_error)
+}
+
+async fn ensure_tag_catalog_with_status_async() -> (HashMap<i64, Vec<String>>, bool) {
     let (mut map, needs_refresh) = load_tag_map_from_db();
-    if !needs_refresh && map.len() >= 435 {
-        return map;
+    if !needs_refresh && map.len() >= 100 {
+        return (map, false);
     }
 
     let store_base = steam_store_base();
     let api_base = steam_api_base();
-    for lang in ["english", "brazilian"] {
-        let tag_list_url = format!("{api_base}/IStoreService/GetTagList/v1/?language={lang}");
-        let mut parsed = if let Ok(bytes) = fetch_url_bytes(&tag_list_url).await {
-            parse_gettaglist_json(&bytes)
-        } else {
-            Vec::new()
-        };
-        if parsed.is_empty() {
-            let pop_url = format!("{store_base}/tagdata/populartags/{lang}");
-            if let Ok(bytes) = fetch_url_bytes(&pop_url).await {
-                parsed = parse_populartags_json(&bytes);
-            }
-        }
+    let en_task = {
+        let sb = store_base.clone();
+        let ab = api_base.clone();
+        tokio::spawn(async move { fetch_tag_catalog_for_lang("english", &sb, &ab).await })
+    };
+    let pt_task = {
+        let sb = store_base.clone();
+        let ab = api_base.clone();
+        tokio::spawn(async move { fetch_tag_catalog_for_lang("brazilian", &sb, &ab).await })
+    };
+    let (en_tags, en_err) = en_task.await.unwrap_or((Vec::new(), true));
+    let (pt_tags, pt_err) = pt_task.await.unwrap_or((Vec::new(), true));
+    for (lang, parsed) in [("english", en_tags), ("brazilian", pt_tags)] {
         if !parsed.is_empty() {
             save_tag_catalog_to_db(lang, &parsed);
             for (id, name) in parsed {
@@ -1497,12 +1583,18 @@ pub async fn ensure_tag_catalog_cached_async() -> HashMap<i64, Vec<String>> {
             }
         }
     }
-    map
+    let failed = (en_err || pt_err) && map.is_empty();
+    (map, failed)
+}
+
+pub async fn ensure_tag_catalog_cached_async() -> HashMap<i64, Vec<String>> {
+    ensure_tag_catalog_with_status_async().await.0
 }
 
 pub fn load_cached_metadata(cache_key: &str) -> Option<GameMetadata> {
     let now = now_utc();
-    let conn = db::get_conn().lock();
+    let conn_mutex = db::try_get_conn()?;
+    let conn = conn_mutex.lock();
     let row = conn
         .query_row(
             "SELECT app_id, title, tags_json, genres_json, categories_json, source, updated_at_utc
@@ -1535,8 +1627,14 @@ pub fn load_cached_metadata(cache_key: &str) -> Option<GameMetadata> {
 }
 
 pub fn save_cached_metadata(cache_key: &str, meta: &GameMetadata) {
+    if !has_nonempty_filter_terms(meta) {
+        return;
+    }
+    let Some(conn_mutex) = db::try_get_conn() else {
+        return;
+    };
     let now = now_utc();
-    let conn = db::get_conn().lock();
+    let conn = conn_mutex.lock();
     let tags_json = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".to_string());
     let genres_json = serde_json::to_string(&meta.genres).unwrap_or_else(|_| "[]".to_string());
     let categories_json =
@@ -1586,27 +1684,180 @@ fn merge_metadata(primary: GameMetadata, secondary: Option<GameMetadata>) -> Gam
     }
 }
 
-pub async fn fetch_batch_by_appids_async(app_ids: &[i64]) -> HashMap<i64, GameMetadata> {
-    let mut results = HashMap::new();
+/// Extracts balanced JSON array `[...]` starting at the first `[` in `slice`.
+fn extract_balanced_json_array(slice: &str) -> Option<&str> {
+    let start = slice.find('[')?;
+    let bytes = slice.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (idx, &b) in bytes[start..].iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&slice[start..start + idx + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parses Steam Store `/app/<id>/` HTML for `InitAppTagModal` JSON, `a.app_tag` badges,
+/// `/genre/` links, and game title. Returns `None` for agecheck/login/generic pages without tags.
+pub fn parse_steam_app_page_tags_html(appid: i64, body: &[u8]) -> Option<GameMetadata> {
+    let html = String::from_utf8_lossy(body);
+    let lower = html.to_ascii_lowercase();
+
+    let mut title = String::new();
+    for block in extract_elements_by_class(&html, "apphub_appname") {
+        let cleaned = strip_html_tags_compact(&block);
+        if !cleaned.is_empty() && !is_generic_storefront_title(&cleaned) {
+            title = cleaned;
+            break;
+        }
+    }
+    if title.is_empty() {
+        if let Some(ts) = lower.find("<title") {
+            if let Some(gt) = html[ts..].find('>') {
+                let inner_start = ts + gt + 1;
+                if let Some(te) = lower[inner_start..].find("</title>") {
+                    let raw_t = strip_html_tags_compact(&html[inner_start..inner_start + te]);
+                    let cleaned = raw_t
+                        .trim_end_matches(" on Steam")
+                        .trim_end_matches(" na Steam")
+                        .trim();
+                    if !cleaned.is_empty() && !is_generic_storefront_title(cleaned) {
+                        title = cleaned.to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    let mut raw_tags = Vec::new();
+    let mut tag_ids = Vec::new();
+    if let Some(modal_pos) = html.find("InitAppTagModal") {
+        let rest = &html[modal_pos..html.len().min(modal_pos + 64 * 1024)];
+        if let Some(arr_str) = extract_balanced_json_array(rest) {
+            if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(arr_str) {
+                for entry in arr {
+                    if let Some(tid) = entry.get("tagid").and_then(|v| v.as_i64()) {
+                        if tid > 0 {
+                            tag_ids.push(tid);
+                        }
+                    }
+                    if let Some(name) = entry.get("name").and_then(|v| v.as_str()) {
+                        let clean = name.trim();
+                        if !clean.is_empty() {
+                            raw_tags.push(clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for block in extract_elements_by_class(&html, "app_tag") {
+        let clean = strip_html_tags_compact(&block);
+        if !clean.is_empty() && clean != "+" {
+            raw_tags.push(clean);
+        }
+    }
+
+    let mut raw_genres = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find("/genre/") {
+        let hit = cursor + rel;
+        if let Some(gt) = html[hit..].find('>') {
+            let inner_start = hit + gt + 1;
+            if let Some(close) = lower[inner_start..].find("</a>") {
+                let gtxt = strip_html_tags_compact(&html[inner_start..inner_start + close]);
+                if !gtxt.is_empty() && gtxt.len() <= 48 {
+                    raw_genres.push(gtxt);
+                }
+            }
+        }
+        cursor = hit + 7;
+    }
+
+    if !tag_ids.is_empty() {
+        raw_tags.extend(lookup_tag_names_by_ids(&tag_ids, &[]));
+    }
+    let tags = canonicalize_tags_to_english(&raw_tags);
+    let genres = canonicalize_tags_to_english(&raw_genres);
+    if tags.is_empty() && genres.is_empty() {
+        return None;
+    }
+    let mut all_tags = tags;
+    append_canonical_tag_aliases(&mut all_tags, &tag_ids, &[]);
+    Some(GameMetadata {
+        app_id: Some(appid),
+        title,
+        tags: db::normalize_term_list(&all_tags),
+        genres,
+        categories: Vec::new(),
+        source: "steam_store_html".to_string(),
+    })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BatchMetadataResult {
+    pub found: HashMap<i64, GameMetadata>,
+    pub failed_ids: HashSet<i64>,
+}
+
+fn is_complete_cached_appid_meta(meta: &GameMetadata) -> bool {
+    !is_dom_learned_only(meta)
+        && has_nonempty_filter_terms(meta)
+        && (!meta.tags.is_empty() || meta.source != "steam_appdetails")
+}
+
+/// Fetches metadata for a batch of Steam AppIDs, tracking which IDs encountered transient
+/// provider failures (`failed_ids`) so callers can fail-closed without poisoning cache.
+pub async fn fetch_batch_by_appids_with_status_async(app_ids: &[i64]) -> BatchMetadataResult {
+    let mut out = BatchMetadataResult::default();
     let mut missing = Vec::new();
     let mut seen = HashSet::new();
+    let mut fallback_cached: HashMap<i64, GameMetadata> = HashMap::new();
 
     for &id in app_ids {
         if id <= 0 || !seen.insert(id) {
             continue;
         }
         if let Some(cached) = load_cached_metadata(&cache_key_appid(id)) {
-            results.insert(id, cached);
+            if is_complete_cached_appid_meta(&cached) {
+                out.found.insert(id, cached);
+            } else {
+                if has_nonempty_filter_terms(&cached) {
+                    fallback_cached.insert(id, cached);
+                }
+                missing.push(id);
+            }
         } else {
             missing.push(id);
         }
     }
 
     if missing.is_empty() {
-        return results;
+        return out;
     }
 
-    let tag_map = ensure_tag_catalog_cached_async().await;
+    let (tag_map, catalog_failed) = ensure_tag_catalog_with_status_async().await;
     let api_base = steam_api_base();
     let store_base = steam_store_base();
 
@@ -1628,59 +1879,143 @@ pub async fn fetch_batch_by_appids_async(app_ids: &[i64]) -> HashMap<i64, GameMe
         );
 
         let mut chunk_map: HashMap<i64, GameMetadata> = HashMap::new();
-        if let Ok(bytes) = fetch_url_bytes(&url).await {
-            for m in parse_store_browse_items_json(&bytes, &tag_map) {
-                if let Some(id) = m.app_id {
-                    chunk_map.insert(id, m);
+        let get_items_ok = match fetch_url_bytes_timeout(&url, STEAM_BROWSE_TIMEOUT_MS).await {
+            Ok(bytes) => match parse_store_browse_items_json_checked(&bytes, &tag_map) {
+                Some(items) => {
+                    for m in items {
+                        if let Some(id) = m.app_id {
+                            chunk_map.insert(id, m);
+                        }
+                    }
+                    true
                 }
-            }
-        }
+                None => false,
+            },
+            Err(_) => false,
+        };
 
-        // Only fall back to `api/appdetails` (concurrently!) for items missed or tagless in GetItems
-        let detail_ids: Vec<i64> = chunk
+        // Fall back concurrently to Steam Store `/app/{id}/` HTML + `api/appdetails` for any
+        // item missing or lacking user tags after GetItems.
+        let fallback_ids: Vec<i64> = chunk
             .iter()
             .copied()
             .filter(|id| {
                 chunk_map
                     .get(id)
-                    .map(|m| m.tags.is_empty() && m.genres.is_empty())
+                    .map(|m| m.tags.is_empty())
                     .unwrap_or(true)
             })
-            .take(8)
             .collect();
-        if !detail_ids.is_empty() {
+
+        let mut html_ok_ids: HashSet<i64> = HashSet::new();
+        let mut fallback_err_ids: HashSet<i64> = HashSet::new();
+
+        if !fallback_ids.is_empty() {
             let mut join_set = tokio::task::JoinSet::new();
-            for id in detail_ids {
+            let mut iter = fallback_ids.into_iter();
+            let spawn_fallback = |id: i64, store_base: String| async move {
+                let page_url = format!("{store_base}/app/{id}/?l=english");
                 let detail_url = format!("{store_base}/api/appdetails?appids={id}&l=english");
-                join_set.spawn(async move {
-                    let det = fetch_url_bytes(&detail_url)
-                        .await
-                        .ok()
-                        .and_then(|bytes| parse_appdetails_json(id, &bytes));
-                    (id, det)
+                let html_task = tokio::spawn(async move {
+                    let cookie_hdr = [(
+                        "Cookie",
+                        "birthtime=0; wants_mature_content=1; lastagecheckage=1-0-1990",
+                    )];
+                    tokio::time::timeout(
+                        Duration::from_millis(STEAM_FALLBACK_TIMEOUT_MS),
+                        http_request("GET", &page_url, &cookie_hdr, None),
+                    )
+                    .await
                 });
+                let det_task = tokio::spawn(async move {
+                    fetch_url_bytes_timeout(&detail_url, STEAM_FALLBACK_TIMEOUT_MS).await
+                });
+                let html_res = html_task.await.ok();
+                let det_res = det_task.await.ok().and_then(|r| r.ok());
+                let mut html_ok = false;
+                let mut html_meta = None;
+                if let Some(Ok(Ok(bytes))) = html_res {
+                    html_ok = true;
+                    html_meta = parse_steam_app_page_tags_html(id, &bytes);
+                }
+                let det_meta = det_res.and_then(|bytes| parse_appdetails_json(id, &bytes));
+                let merged = match (html_meta, det_meta) {
+                    (Some(h), Some(d)) => Some(merge_metadata(h, Some(d))),
+                    (Some(h), None) => Some(h),
+                    (None, Some(d)) => Some(d),
+                    (None, None) => None,
+                };
+                (id, html_ok, merged)
+            };
+
+            for _ in 0..8 {
+                if let Some(id) = iter.next() {
+                    join_set.spawn(spawn_fallback(id, store_base.clone()));
+                }
             }
             while let Some(joined) = join_set.join_next().await {
-                if let Ok((id, Some(det))) = joined {
-                    let merged = match chunk_map.remove(&id) {
-                        Some(existing) => merge_metadata(existing, Some(det)),
-                        None => det,
-                    };
-                    chunk_map.insert(id, merged);
+                if let Ok((id, html_ok, opt_meta)) = joined {
+                    if html_ok {
+                        html_ok_ids.insert(id);
+                    } else {
+                        fallback_err_ids.insert(id);
+                    }
+                    if let Some(fb) = opt_meta {
+                        let merged = match chunk_map.remove(&id) {
+                            Some(existing) => merge_metadata(existing, Some(fb)),
+                            None => fb,
+                        };
+                        chunk_map.insert(id, merged);
+                    }
+                }
+                if let Some(id) = iter.next() {
+                    join_set.spawn(spawn_fallback(id, store_base.clone()));
                 }
             }
         }
 
-        for (id, meta) in chunk_map {
-            save_cached_metadata(&cache_key_appid(id), &meta);
-            if !meta.title.is_empty() && !is_generic_storefront_title(&meta.title) {
-                save_cached_metadata(&cache_key_title(&meta.title), &meta);
+        for &id in chunk {
+            let meta_opt = chunk_map
+                .remove(&id)
+                .map(|m| merge_metadata(m, fallback_cached.remove(&id)))
+                .or_else(|| fallback_cached.remove(&id));
+
+            let has_user_tags = meta_opt.as_ref().is_some_and(|m| !m.tags.is_empty());
+            let had_provider_error =
+                !has_user_tags && ((!get_items_ok && !html_ok_ids.contains(&id)) || fallback_err_ids.contains(&id) || catalog_failed);
+
+            match meta_opt {
+                Some(meta) if !had_provider_error && has_nonempty_filter_terms(&meta) => {
+                    save_cached_metadata(&cache_key_appid(id), &meta);
+                    if !meta.title.is_empty() && !is_generic_storefront_title(&meta.title) {
+                        save_cached_metadata(&cache_key_title(&meta.title), &meta);
+                    }
+                    out.found.insert(id, meta);
+                }
+                Some(meta) => {
+                    // Partial/DOM metadata or transient error: keep in-memory for immediate rule
+                    // matching, never persist incomplete/failed metadata to SQLite.
+                    if has_nonempty_filter_terms(&meta) {
+                        out.found.insert(id, meta);
+                    }
+                    if !has_user_tags {
+                        out.failed_ids.insert(id);
+                    }
+                }
+                None => {
+                    if !get_items_ok || !html_ok_ids.contains(&id) || catalog_failed {
+                        out.failed_ids.insert(id);
+                    }
+                }
             }
-            results.insert(id, meta);
         }
     }
 
-    results
+    out
+}
+
+pub async fn fetch_batch_by_appids_async(app_ids: &[i64]) -> HashMap<i64, GameMetadata> {
+    fetch_batch_by_appids_with_status_async(app_ids).await.found
 }
 
 async fn fetch_url_bytes_timeout(url: &str, timeout_ms: u64) -> Result<Vec<u8>, String> {
@@ -1729,6 +2064,14 @@ fn has_nonempty_filter_terms(meta: &GameMetadata) -> bool {
 /// Persists DOM-extracted tags for a game page while preserving existing API
 /// metadata (`app_id`, `genres`, `categories`, and authoritative API `source`).
 pub fn save_learned_dom_metadata(title: &str, site_tags: &[String]) {
+    save_learned_dom_metadata_with_appid(None, title, site_tags);
+}
+
+pub fn save_learned_dom_metadata_with_appid(
+    app_id: Option<i64>,
+    title: &str,
+    site_tags: &[String],
+) {
     let clean_title = title.trim();
     if clean_title.is_empty() || is_generic_storefront_title(clean_title) || site_tags.is_empty() {
         return;
@@ -1741,6 +2084,9 @@ pub fn save_learned_dom_metadata(title: &str, site_tags: &[String]) {
     clear_recent_miss(&key);
 
     if let Some(mut existing) = load_cached_metadata(&key) {
+        if existing.app_id.is_none() {
+            existing.app_id = app_id.filter(|&id| id > 0);
+        }
         let mut combined_tags = existing.tags.clone();
         combined_tags.extend(canonical_tags);
         let deduped = db::normalize_term_list(&combined_tags);
@@ -1754,8 +2100,9 @@ pub fn save_learned_dom_metadata(title: &str, site_tags: &[String]) {
         return;
     }
 
+    let valid_appid = app_id.filter(|&id| id > 0);
     let learned = GameMetadata {
-        app_id: None,
+        app_id: valid_appid,
         title: clean_title.to_string(),
         tags: canonical_tags,
         genres: Vec::new(),
@@ -1763,6 +2110,11 @@ pub fn save_learned_dom_metadata(title: &str, site_tags: &[String]) {
         source: "dom_learned".to_string(),
     };
     save_cached_metadata(&key, &learned);
+    if let Some(id) = valid_appid {
+        if load_cached_metadata(&cache_key_appid(id)).is_none() {
+            save_cached_metadata(&cache_key_appid(id), &learned);
+        }
+    }
 }
 
 fn decode_html_entities_basic(raw: &str) -> String {
@@ -2241,29 +2593,33 @@ pub fn parse_itch_game_page_html(fallback_title: &str, body: &[u8]) -> GameMetad
     }
 }
 
-async fn fetch_gog_catalog_metadata(title_hint: &str) -> Option<GameMetadata> {
+#[derive(Clone, Debug, Default)]
+pub struct MetadataResolution {
+    pub metadata: Option<GameMetadata>,
+    pub transient_error: bool,
+}
+
+async fn fetch_gog_catalog_metadata(title_hint: &str) -> Result<Option<GameMetadata>, String> {
     let url = format!(
         "{}/v1/catalog?limit=5&query=like:{}",
         gog_catalog_base(),
         url_encode(title_hint)
     );
-    let bytes = fetch_url_bytes_timeout(&url, SECONDARY_PROVIDER_TIMEOUT_MS)
-        .await
-        .ok()?;
+    let bytes = fetch_url_bytes_timeout(&url, SECONDARY_PROVIDER_TIMEOUT_MS).await?;
     let candidates = parse_gog_catalog_products(&bytes);
-    candidates
+    Ok(candidates
         .into_iter()
         .map(|(m, _)| m)
-        .find(|m| is_confident_title_match(title_hint, &m.title) && has_nonempty_filter_terms(m))
+        .find(|m| is_confident_title_match(title_hint, &m.title) && has_nonempty_filter_terms(m)))
 }
 
-async fn fetch_gamedb_metadata(title_hint: &str) -> Option<GameMetadata> {
-    let bucket = gamedb_bucket_key(title_hint)?;
+async fn fetch_gamedb_metadata(title_hint: &str) -> Result<Option<GameMetadata>, String> {
+    let Some(bucket) = gamedb_bucket_key(title_hint) else {
+        return Ok(None);
+    };
     let base = gamedb_base();
     let bucket_url = format!("{base}/buckets/{bucket}.json");
-    let bucket_bytes = fetch_url_bytes_timeout(&bucket_url, SECONDARY_PROVIDER_TIMEOUT_MS)
-        .await
-        .ok()?;
+    let bucket_bytes = fetch_url_bytes_timeout(&bucket_url, SECONDARY_PROVIDER_TIMEOUT_MS).await?;
     let entries = parse_gamedb_bucket_entries(&bucket_bytes);
 
     let hint_compact = compact_alnum(title_hint);
@@ -2275,26 +2631,27 @@ async fn fetch_gamedb_metadata(title_hint: &str) -> Option<GameMetadata> {
         let c = compact_alnum(name);
         (c != hint_compact, c.len())
     });
-    let (game_id, _) = matched.into_iter().next()?;
+    let Some((game_id, _)) = matched.into_iter().next() else {
+        return Ok(None);
+    };
     let detail_url = format!("{base}/games/{game_id}.json");
-    let detail_bytes = fetch_url_bytes_timeout(&detail_url, SECONDARY_PROVIDER_TIMEOUT_MS)
-        .await
-        .ok()?;
-    parse_gamedb_game_json(&detail_bytes)
+    let detail_bytes = fetch_url_bytes_timeout(&detail_url, SECONDARY_PROVIDER_TIMEOUT_MS).await?;
+    Ok(parse_gamedb_game_json(&detail_bytes)
         .map(|(m, _)| m)
-        .filter(has_nonempty_filter_terms)
+        .filter(has_nonempty_filter_terms))
 }
 
-async fn fetch_itch_web_metadata(title_hint: &str) -> Option<GameMetadata> {
+async fn fetch_itch_web_metadata(title_hint: &str) -> Result<Option<GameMetadata>, String> {
     let base = itch_base();
     let search_url = format!("{base}/search?q={}", url_encode(title_hint));
-    let search_bytes = fetch_url_bytes_timeout(&search_url, SECONDARY_PROVIDER_TIMEOUT_MS)
-        .await
-        .ok()?;
+    let search_bytes = fetch_url_bytes_timeout(&search_url, SECONDARY_PROVIDER_TIMEOUT_MS).await?;
     let cells = parse_itch_search_cells(&search_bytes);
-    let matched = cells
+    let Some(matched) = cells
         .into_iter()
-        .find(|c| is_confident_title_match(title_hint, &c.title))?;
+        .find(|c| is_confident_title_match(title_hint, &c.title))
+    else {
+        return Ok(None);
+    };
 
     let mut page_meta = None;
     let detail_url = if matched.game_url.starts_with("http://") || matched.game_url.starts_with("https://") {
@@ -2319,34 +2676,32 @@ async fn fetch_itch_web_metadata(title_hint: &str) -> Option<GameMetadata> {
             g.extend(canonicalize_tags_to_english(&matched.genres));
             m.genres = db::normalize_term_list(&g);
         }
-        return Some(m);
+        return Ok(Some(m));
     }
 
     if !matched.genres.is_empty() {
-        return Some(GameMetadata {
+        return Ok(Some(GameMetadata {
             app_id: None,
             title: matched.title,
             tags: Vec::new(),
             genres: canonicalize_tags_to_english(&matched.genres),
             categories: Vec::new(),
             source: "itch_web".to_string(),
-        });
+        }));
     }
-    None
+    Ok(None)
 }
 
-async fn resolve_steam_by_title_async(clean_title: &str) -> Option<GameMetadata> {
+async fn resolve_steam_by_title_async(clean_title: &str) -> Result<Option<GameMetadata>, String> {
     let store_base = steam_store_base();
     let search_url = format!(
         "{store_base}/api/storesearch/?term={}&l=english&cc=us",
         url_encode(clean_title)
     );
-    let bytes = fetch_url_bytes_timeout(&search_url, SECONDARY_PROVIDER_TIMEOUT_MS)
-        .await
-        .ok()?;
+    let bytes = fetch_url_bytes_timeout(&search_url, SECONDARY_PROVIDER_TIMEOUT_MS).await?;
     let candidates = parse_storesearch_json(&bytes);
     let hint_compact = compact_alnum(clean_title);
-    let matched_id = candidates
+    let Some(matched_id) = candidates
         .iter()
         .find(|(_, name)| compact_alnum(name) == hint_compact)
         .or_else(|| {
@@ -2354,25 +2709,59 @@ async fn resolve_steam_by_title_async(clean_title: &str) -> Option<GameMetadata>
                 .iter()
                 .find(|(_, name)| is_confident_title_match(clean_title, name))
         })
-        .map(|(id, _)| *id)?;
-    let mut map = fetch_batch_by_appids_async(&[matched_id]).await;
-    map.remove(&matched_id)
+        .map(|(id, _)| *id)
+    else {
+        return Ok(None);
+    };
+    let mut batch = fetch_batch_by_appids_with_status_async(&[matched_id]).await;
+    if let Some(meta) = batch.found.remove(&matched_id) {
+        if !batch.failed_ids.contains(&matched_id) {
+            return Ok(Some(meta));
+        }
+        return Err("Steam app tag fetch incomplete".to_string());
+    }
+    if batch.failed_ids.contains(&matched_id) {
+        return Err("Steam app tag fetch failed".to_string());
+    }
+    Ok(None)
 }
 
-pub async fn resolve_game_metadata_async(
+/// Resolves game metadata by Steam AppID and/or title cascade, returning `transient_error = true`
+/// when network/provider failures prevented obtaining tags (so callers fail closed without caching misses).
+pub async fn resolve_game_metadata_with_status_async(
     app_id: Option<i64>,
     title_hint: &str,
-) -> Option<GameMetadata> {
+) -> MetadataResolution {
+    let clean_title = title_hint.trim();
     if let Some(id) = app_id.filter(|&id| id > 0) {
-        let mut map = fetch_batch_by_appids_async(&[id]).await;
-        if let Some(meta) = map.remove(&id) {
-            return Some(meta);
+        let mut batch = fetch_batch_by_appids_with_status_async(&[id]).await;
+        let meta = batch.found.remove(&id);
+        let failed = batch.failed_ids.contains(&id);
+        if let Some(ref m) = meta {
+            if !failed && has_nonempty_filter_terms(m) {
+                return MetadataResolution {
+                    metadata: Some(m.clone()),
+                    transient_error: false,
+                };
+            }
+        }
+        if failed {
+            let mut fallback = meta;
+            if fallback.is_none() && !clean_title.is_empty() && !is_generic_storefront_title(clean_title) {
+                fallback = load_cached_metadata(&cache_key_title(clean_title));
+            }
+            return MetadataResolution {
+                metadata: fallback,
+                transient_error: true,
+            };
         }
     }
 
-    let clean_title = title_hint.trim();
     if clean_title.is_empty() || is_generic_storefront_title(clean_title) {
-        return None;
+        return MetadataResolution {
+            metadata: None,
+            transient_error: false,
+        };
     }
     let t_key = cache_key_title(clean_title);
     let prev_cached = load_cached_metadata(&t_key);
@@ -2380,27 +2769,52 @@ pub async fn resolve_game_metadata_async(
     // (e.g. Lutris "Action, RPG"), so they never short-circuit the API cascade.
     if let Some(cached) = prev_cached
         .as_ref()
-        .filter(|m| has_nonempty_filter_terms(m) && !is_dom_learned_only(m))
+        .filter(|m| has_nonempty_filter_terms(m) && !is_dom_learned_only(m) && (!m.tags.is_empty() || m.source != "steam_appdetails"))
     {
-        return Some(cached.clone());
+        return MetadataResolution {
+            metadata: Some(cached.clone()),
+            transient_error: false,
+        };
     }
 
     let prev_dom_learned = prev_cached.filter(|m| is_dom_learned_only(m));
 
     if is_recent_miss(&t_key) {
-        return prev_dom_learned;
+        return MetadataResolution {
+            metadata: prev_dom_learned,
+            transient_error: false,
+        };
     }
 
-    let resolved = match resolve_steam_by_title_async(clean_title).await {
-        Some(m) if has_nonempty_filter_terms(&m) => Some(m),
-        _ => match fetch_gog_catalog_metadata(clean_title).await {
-            Some(m) => Some(m),
-            None => match fetch_gamedb_metadata(clean_title).await {
-                Some(m) => Some(m),
-                None => fetch_itch_web_metadata(clean_title).await,
-            },
-        },
-    };
+    let mut any_error = false;
+    let mut resolved: Option<GameMetadata> = None;
+
+    match resolve_steam_by_title_async(clean_title).await {
+        Ok(Some(m)) if has_nonempty_filter_terms(&m) => resolved = Some(m),
+        Ok(_) => {}
+        Err(_) => any_error = true,
+    }
+    if resolved.is_none() {
+        match fetch_gog_catalog_metadata(clean_title).await {
+            Ok(Some(m)) => resolved = Some(m),
+            Ok(None) => {}
+            Err(_) => any_error = true,
+        }
+    }
+    if resolved.is_none() {
+        match fetch_gamedb_metadata(clean_title).await {
+            Ok(Some(m)) => resolved = Some(m),
+            Ok(None) => {}
+            Err(_) => any_error = true,
+        }
+    }
+    if resolved.is_none() {
+        match fetch_itch_web_metadata(clean_title).await {
+            Ok(Some(m)) => resolved = Some(m),
+            Ok(None) => {}
+            Err(_) => any_error = true,
+        }
+    }
 
     if let Some(api_meta) = resolved {
         clear_recent_miss(&t_key);
@@ -2409,11 +2823,29 @@ pub async fn resolve_game_metadata_async(
         if !merged.title.is_empty() && !is_generic_storefront_title(&merged.title) {
             save_cached_metadata(&cache_key_title(&merged.title), &merged);
         }
-        return Some(merged);
+        return MetadataResolution {
+            metadata: Some(merged),
+            transient_error: false,
+        };
     }
 
-    record_recent_miss(&t_key);
-    prev_dom_learned
+    // Never record a miss cache entry when any provider failed with a network/HTTP error.
+    if !any_error {
+        record_recent_miss(&t_key);
+    }
+    MetadataResolution {
+        metadata: prev_dom_learned,
+        transient_error: any_error,
+    }
+}
+
+pub async fn resolve_game_metadata_async(
+    app_id: Option<i64>,
+    title_hint: &str,
+) -> Option<GameMetadata> {
+    resolve_game_metadata_with_status_async(app_id, title_hint)
+        .await
+        .metadata
 }
 
 /// True when a cache entry was learned only from a storefront page's DOM and has
@@ -3002,6 +3434,92 @@ pub fn match_game_against_filters(
     None
 }
 
+pub fn has_active_tag_rules(filters: &db::FocusFilters) -> bool {
+    filters.launcher_filter_enabled && !filters.launcher_blocked_tags.is_empty()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppBlockDecision {
+    pub blocked: bool,
+    pub match_type: Option<String>,
+    pub matched_term: Option<String>,
+    pub reason: String,
+    pub transient_error: bool,
+}
+
+/// Single unified blocking decision shared across proxy navigation, JSON/HTML filters,
+/// and `/api/launchers/resolve`.
+///
+/// Fails closed (`blocked = true`) when tag rules are active, no tags are known for the
+/// app, and metadata/tag resolution failed due to a transient network/provider error.
+pub fn decide_app_block(
+    title: &str,
+    site_tags: &[String],
+    resolution: &MetadataResolution,
+    filters: &db::FocusFilters,
+    fallback_source_label: &str,
+) -> AppBlockDecision {
+    if !filters.launcher_filter_enabled
+        || (filters.launcher_blocked_tags.is_empty() && filters.launcher_blocked_names.is_empty())
+    {
+        return AppBlockDecision {
+            blocked: false,
+            match_type: None,
+            matched_term: None,
+            reason: String::new(),
+            transient_error: false,
+        };
+    }
+
+    if let Some((kind, term)) =
+        match_game_against_filters(title, site_tags, resolution.metadata.as_ref(), filters)
+    {
+        let reason = if kind == "NOME" {
+            format!("Bloqueado pelo filtro de nome \"{term}\"")
+        } else {
+            let (_, steam_lang) = db::get_steam_language_and_country();
+            let disp = display_name_for_canonical_tag(&term, steam_lang);
+            let src_label = resolution
+                .metadata
+                .as_ref()
+                .map(|m| source_display_label(&m.source))
+                .unwrap_or(fallback_source_label);
+            format!("Bloqueado pela tag \"{disp}\" ({src_label})")
+        };
+        return AppBlockDecision {
+            blocked: true,
+            match_type: Some(kind),
+            matched_term: Some(term),
+            reason,
+            transient_error: false,
+        };
+    }
+
+    let has_known_tags = !site_tags.is_empty()
+        || resolution.metadata.as_ref().is_some_and(|m| {
+            !m.tags.is_empty() || (!m.genres.is_empty() && m.source != "steam_appdetails")
+        });
+
+    if !has_known_tags && resolution.transient_error && has_active_tag_rules(filters) {
+        return AppBlockDecision {
+            blocked: true,
+            match_type: Some("FAIL_CLOSED".to_string()),
+            matched_term: None,
+            reason: "Tags não verificadas (falha ao consultar Steam/provedor; bloqueado por segurança)"
+                .to_string(),
+            transient_error: true,
+        };
+    }
+
+    AppBlockDecision {
+        blocked: false,
+        match_type: None,
+        matched_term: None,
+        reason: String::new(),
+        transient_error: resolution.transient_error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3427,5 +3945,134 @@ mod tests {
         });
 
         let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn test_steam_html_tag_parser_fail_closed_and_no_negative_cache_on_network_error() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_steam_failclosed_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).expect("init temp db");
+
+        // 1. Steam /app/<id>/ HTML parser extracts InitAppTagModal + a.app_tag + /genre/ links
+        let steam_html = br#"
+        <html><head><title>Elden Ring on Steam</title></head><body>
+          <div id="appHubAppName" class="apphub_AppName">Elden Ring</div>
+          <div class="popular_tags">
+            <a class="app_tag">Souls-like</a>
+            <a class="app_tag">Dark Fantasy</a>
+          </div>
+          <div class="details_block"><a href="https://store.steampowered.com/genre/RPG/">RPG</a></div>
+          <script>InitAppTagModal(1245620, [{"tagid":29482,"name":"Souls-like"},{"tagid":122,"name":"RPG"}]);</script>
+        </body></html>"#;
+        let parsed = parse_steam_app_page_tags_html(1245620, steam_html).expect("parsed steam html");
+        assert_eq!(parsed.title, "Elden Ring");
+        assert!(parsed.tags.iter().any(|t| t == "Souls-like"));
+        assert!(parsed.genres.iter().any(|g| g == "RPG"));
+
+        // Age-gate / empty HTML without tags must return None
+        assert!(parse_steam_app_page_tags_html(999, b"<html><body>Sign in</body></html>").is_none());
+
+        struct EnvGuard(&'static [&'static str]);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                for k in self.0 {
+                    std::env::remove_var(k);
+                }
+            }
+        }
+        let _env_guard = EnvGuard(&[
+            "CHRONOS_STEAM_STORE_BASE",
+            "CHRONOS_STEAM_API_BASE",
+            "CHRONOS_GOG_CATALOG_BASE",
+            "CHRONOS_GAMEDB_BASE",
+            "CHRONOS_ITCH_BASE",
+        ]);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let fail_mode = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let fail_srv = fail_mode.clone();
+
+        rt.block_on(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let base = format!("http://127.0.0.1:{port}");
+            std::env::set_var("CHRONOS_STEAM_STORE_BASE", &base);
+            std::env::set_var("CHRONOS_STEAM_API_BASE", &base);
+            std::env::set_var("CHRONOS_GOG_CATALOG_BASE", &base);
+            std::env::set_var("CHRONOS_GAMEDB_BASE", &base);
+            std::env::set_var("CHRONOS_ITCH_BASE", &base);
+
+            let srv = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let is_fail = fail_srv.load(std::sync::atomic::Ordering::Relaxed);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/");
+
+                        let (status, ct, body): (&str, &str, String) = if is_fail {
+                            ("503 Service Unavailable", "text/plain", "upstream error".to_string())
+                        } else if path.starts_with("/tagdata/populartags/") {
+                            ("200 OK", "application/json", r#"[{"tagid":19,"name":"Action"},{"tagid":1664,"name":"Puzzle"}]"#.to_string())
+                        } else if path.starts_with("/IStoreBrowseService/GetItems/") {
+                            (
+                                "200 OK",
+                                "application/json",
+                                r#"{"response":{"store_items":[{"appid":777001,"name":"Portal 2","tagids":[19,1664]}]}}"#.to_string(),
+                            )
+                        } else {
+                            ("200 OK", "application/json", "{}".to_string())
+                        };
+
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+
+            let mut filters = db::FocusFilters::default();
+            filters.launcher_filter_enabled = true;
+            filters.launcher_blocked_tags = vec!["Hentai".to_string()];
+
+            // 2. While tag lookup fails (503), app 777001 must FAIL CLOSED and NOT be cached!
+            let res_fail = resolve_game_metadata_with_status_async(Some(777001), "Portal 2").await;
+            assert!(res_fail.transient_error, "503 must set transient_error=true");
+            assert!(res_fail.metadata.is_none());
+            let dec_fail = decide_app_block("Portal 2", &[], &res_fail, &filters, "Steam API");
+            assert!(dec_fail.blocked, "unknown tags + network error must fail closed");
+            assert_eq!(dec_fail.match_type.as_deref(), Some("FAIL_CLOSED"));
+            assert!(lookup_cached_only(Some(777001), "Portal 2").is_none(), "must never cache empty/failed entry");
+
+            // 3. Once network recovers, retry immediately succeeds (not poisoned by miss cache) and allows safe app
+            fail_mode.store(false, std::sync::atomic::Ordering::Relaxed);
+            let res_ok = resolve_game_metadata_with_status_async(Some(777001), "Portal 2").await;
+            assert!(!res_ok.transient_error);
+            assert!(res_ok.metadata.is_some());
+            let dec_ok = decide_app_block("Portal 2", &[], &res_ok, &filters, "Steam API");
+            assert!(!dec_ok.blocked, "clean app Portal 2 without blocked tag must be allowed");
+
+            srv.abort();
+        });
+
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn build_root_cert_store_falls_back_to_webpki_roots_when_native_empty() {
+        let store = build_root_cert_store(std::iter::empty());
+        assert!(!store.is_empty());
     }
 }

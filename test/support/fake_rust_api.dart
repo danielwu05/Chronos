@@ -1,3 +1,4 @@
+import 'package:chronos_app/services/self_guard.dart';
 import 'package:chronos_app/src/rust/api/adult.dart';
 import 'package:chronos_app/src/rust/api/backup.dart';
 import 'package:chronos_app/src/rust/api/grayscale.dart';
@@ -5,6 +6,7 @@ import 'package:chronos_app/src/rust/api/history.dart';
 import 'package:chronos_app/src/rust/api/pomodoro.dart';
 import 'package:chronos_app/src/rust/api/holidays.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
+import 'package:chronos_app/src/rust/api/sync.dart';
 import 'package:chronos_app/src/rust/api/tamper.dart';
 import 'package:chronos_app/src/rust/api/youtube.dart';
 import 'package:chronos_app/src/rust/frb_generated.dart';
@@ -20,6 +22,19 @@ class FakeRustLibApi implements RustLibApi {
   String _themeMode = 'dark';
   String _uiStyle = '';
   String _primaryLanguage = 'pt-BR';
+  String databaseHealthValue = 'ok';
+  String? databaseBackupInfoValue;
+  String protectionStateOutsideDbValue = 'none';
+  bool hasLoadedRulesSnapshotValue = false;
+  bool setupDatabaseResult = true;
+  bool isOnboardedValue = true;
+  String? restoreError;
+  String? startFreshError;
+  String startFreshArchivedPath = '/home/user/Documents/chronos.db.corrupt-20261206-1700';
+  int setupCalls = 0;
+  int restoreCalls = 0;
+  int startFreshCalls = 0;
+  int reportDbCorruptTamperCalls = 0;
   List<RuleItemDto>? rules;
   List<WhitelistGroupDto>? whitelistGroups;
   StreakDto? streak;
@@ -61,6 +76,66 @@ class FakeRustLibApi implements RustLibApi {
   @override
   Future<void> crateApiSimpleInitApp() async {}
 
+  @override
+  Future<bool> crateApiSimpleSetupDatabase({required String appDataDir}) async {
+    setupCalls++;
+    return setupDatabaseResult;
+  }
+
+  @override
+  Future<String> crateApiSimpleDatabaseHealth() async => databaseHealthValue;
+
+  @override
+  Future<String> crateApiSimpleProtectionStateOutsideDb() async =>
+      protectionStateOutsideDbValue;
+
+  @override
+  Future<void> crateApiSimpleSetAndroidProtectionStateOutsideDb({
+    required String state,
+  }) async {
+    protectionStateOutsideDbValue = state;
+  }
+
+  @override
+  Future<bool> crateApiSimpleReportDbCorruptTamper({
+    required String reason,
+  }) async {
+    reportDbCorruptTamperCalls++;
+    return protectionStateOutsideDbValue != 'none';
+  }
+
+  @override
+  Future<String?> crateApiSimpleDatabaseBackupInfo() async => databaseBackupInfoValue;
+
+  @override
+  Future<void> crateApiSimpleLoadRulesSnapshotJson({required String json}) async {}
+
+  @override
+  Future<bool> crateApiSimpleHasLoadedRulesSnapshot() async =>
+      hasLoadedRulesSnapshotValue;
+
+  @override
+  Future<void> crateApiSimpleRestoreDatabaseFromBackup() async {
+    restoreCalls++;
+    if (restoreError != null) {
+      throw Exception(restoreError);
+    }
+    databaseHealthValue = 'ok';
+    setupDatabaseResult = true;
+  }
+
+  @override
+  Future<String> crateApiSimpleStartFreshDatabase() async {
+    startFreshCalls++;
+    if (startFreshError != null) {
+      throw Exception(startFreshError);
+    }
+    databaseHealthValue = 'missing';
+    setupDatabaseResult = true;
+    isOnboardedValue = false;
+    return startFreshArchivedPath;
+  }
+
   /// A running FOCUS phase, so screens render the "timer running" state (the denser one).
   @override
   Future<PomodoroStateDto> crateApiPomodoroGetPomodoroState() async => PomodoroStateDto(
@@ -81,6 +156,16 @@ class FakeRustLibApi implements RustLibApi {
           sizeBytes: PlatformInt64Util.from(4096),
         ),
       ];
+
+  @override
+  BackupPathsDto crateApiBackupGetBackupPaths() => const BackupPathsDto(
+        exportDir: '/home/user/Documents',
+        searchDirs: ['/home/user/Documents', '/home/user/Downloads'],
+        examplePath: '/home/user/Documents/chronos-backup-20261120-1200.json',
+      );
+
+  @override
+  Future<void> crateApiSimpleSetUserExportDir({required String exportDir}) async {}
 
   @override
   void crateApiSimpleSetChronosProfile({required bool dev}) {}
@@ -129,8 +214,8 @@ class FakeRustLibApi implements RustLibApi {
 
   @override
   Future<OnboardingStateDto> crateApiSimpleGetOnboardingState() async {
-    return const OnboardingStateDto(
-      isOnboarded: true,
+    return OnboardingStateDto(
+      isOnboarded: isOnboardedValue,
       appMode: 'strict',
       deviceRole: 'standalone',
       deviceId: 'fake-device-1',
@@ -193,6 +278,7 @@ class FakeRustLibApi implements RustLibApi {
         pattern: 'youtube.com',
         weekendQuotaSeconds: 3600,
         scheduleJson: null,
+        breathSeconds: 0,
       ),
       RuleItemDto(
         entityId: 'reddit.com',
@@ -206,6 +292,7 @@ class FakeRustLibApi implements RustLibApi {
         pattern: 'reddit.com',
         weekendQuotaSeconds: null,
         scheduleJson: null,
+        breathSeconds: 0,
       ),
       RuleItemDto(
         entityId: 'steam',
@@ -219,6 +306,7 @@ class FakeRustLibApi implements RustLibApi {
         pattern: 'steam',
         weekendQuotaSeconds: null,
         scheduleJson: null,
+        breathSeconds: 0,
       ),
     ];
   }
@@ -238,6 +326,7 @@ class FakeRustLibApi implements RustLibApi {
         emergencyTokensRemaining: 2,
         isWeekend: false,
         weekendQuotaSeconds: 3600,
+        breathSeconds: 0,
       ),
       SiteStatusDto(
         entityId: 'reddit.com',
@@ -251,8 +340,45 @@ class FakeRustLibApi implements RustLibApi {
         emergencyTokensRemaining: 2,
         isWeekend: false,
         weekendQuotaSeconds: null,
+        breathSeconds: 0,
       ),
     ];
+  }
+
+  @override
+  bool crateApiSimpleMatchWhitelistItemsTarget({
+    required String items,
+    required String target,
+    required String title,
+  }) {
+    final host = Uri.tryParse(target.contains('://') ? target : 'https://$target')
+            ?.host
+            .toLowerCase()
+            .replaceFirst(RegExp(r'^www\.'), '') ??
+        '';
+    final pat = items.trim().toLowerCase();
+    return host.isNotEmpty && (host == pat || host.endsWith('.$pat'));
+  }
+
+  @override
+  bool crateApiSimpleMatchSiteRuleTarget({
+    required String entityId,
+    required String targetType,
+    required String pattern,
+    required String target,
+    required String title,
+  }) {
+    final t = targetType.toUpperCase();
+    if (t != 'SITE' && t != 'KEYWORD' && t != 'SITE_GROUP' && t != 'GROUP') {
+      return false;
+    }
+    final host = Uri.tryParse(target.contains('://') ? target : 'https://$target')
+            ?.host
+            .toLowerCase()
+            .replaceFirst(RegExp(r'^www\.'), '') ??
+        '';
+    final p = (pattern.trim().isEmpty ? entityId : pattern).trim().toLowerCase();
+    return host.isNotEmpty && (host == p || host.endsWith('.$p'));
   }
 
   @override
@@ -463,6 +589,12 @@ class FakeRustLibApi implements RustLibApi {
   }
 
   @override
+  Future<InstalledAppsReportDto> crateApiSimpleGetInstalledApplicationsReport() async {
+    final apps = await crateApiSimpleGetInstalledApplications();
+    return InstalledAppsReportDto(apps: apps, error: null);
+  }
+
+  @override
   Future<ActionFeedback> crateApiSimpleToggleEntityBlock({
     required String entityId,
     required bool blocked,
@@ -540,14 +672,55 @@ class FakeRustLibApi implements RustLibApi {
   int crateApiUpdaterCompareVersions({required String a, required String b}) =>
       a.compareTo(b);
 
+  final List<Map<String, String>> recordedExtensionHeartbeats = [];
+
   @override
   List<ExtensionReportDto> crateApiSimpleGetExtensionReports() => const [];
+
+  @override
+  void crateApiSimpleRecordExtensionHeartbeat({
+    required String browser,
+    required String version,
+  }) {
+    recordedExtensionHeartbeats.add({'browser': browser, 'version': version});
+  }
 
   @override
   bool crateApiSimpleGetDesktopPillEnabled() => true;
 
   @override
   bool crateApiSimpleGetDesktopPillAutohide() => false;
+
+  bool _pillAutoHideFullscreen = true;
+  bool _pillHideWhenAppOpen = false;
+  bool? lastPillAppVisible;
+
+  @override
+  bool crateApiSimpleGetDesktopPillAutoHideFullscreen() => _pillAutoHideFullscreen;
+
+  @override
+  Future<ActionFeedback> crateApiSimpleSetDesktopPillAutoHideFullscreen({
+    required bool enabled,
+  }) async {
+    _pillAutoHideFullscreen = enabled;
+    return const ActionFeedback(success: true, message: '');
+  }
+
+  @override
+  bool crateApiSimpleGetDesktopPillHideWhenAppOpen() => _pillHideWhenAppOpen;
+
+  @override
+  Future<ActionFeedback> crateApiSimpleSetDesktopPillHideWhenAppOpen({
+    required bool enabled,
+  }) async {
+    _pillHideWhenAppOpen = enabled;
+    return const ActionFeedback(success: true, message: '');
+  }
+
+  @override
+  void crateApiSimpleSetDesktopPillAppVisible({required bool visible}) {
+    lastPillAppVisible = visible;
+  }
 
   @override
   Future<List<SteamTagSuggestionDto>>
@@ -618,7 +791,16 @@ class FakeRustLibApi implements RustLibApi {
       const [];
 
   @override
+  Future<void> crateApiAdultLogAdultAttempt({
+    required String url,
+    required String kind,
+  }) async {}
+
+  @override
   bool crateApiAdultScreenAiSupported() => false;
+
+  @override
+  String? crateApiAdultAdultDomainListPath() => null;
 
   @override
   String crateApiTamperGetTamperReaction() => 'restore';
@@ -657,11 +839,295 @@ class FakeRustLibApi implements RustLibApi {
           reason: existing.reason,
           icon: icon,
           updatedAtUtc: existing.updatedAtUtc,
+          breathSeconds: existing.breathSeconds,
         );
       }
     }
     return const ActionFeedback(success: true, message: '');
   }
+
+  int globalBreathSeconds = 0;
+
+  @override
+  PlatformInt64 crateApiSimpleGetGlobalBreathSeconds() =>
+      PlatformInt64Util.from(globalBreathSeconds);
+
+  @override
+  Future<ActionFeedback> crateApiSimpleSetRuleBreathSeconds({
+    required String entityId,
+    required PlatformInt64 breathSeconds,
+  }) async =>
+      const ActionFeedback(success: true, message: '');
+
+  @override
+  Future<ActionFeedback> crateApiSimpleApplyGlobalBreathSeconds({
+    required PlatformInt64 breathSeconds,
+  }) async {
+    globalBreathSeconds = breathSeconds.toInt();
+    return const ActionFeedback(success: true, message: '');
+  }
+
+  @override
+  Future<ActionFeedback> crateApiSimpleStartBreathPrompt({
+    required String entityId,
+  }) async =>
+      const ActionFeedback(success: true, message: '');
+
+  @override
+  Future<ActionFeedback> crateApiSimpleCompleteBreathPrompt({
+    required String entityId,
+    String? entity,
+  }) async =>
+      const ActionFeedback(success: true, message: '');
+
+  @override
+  Future<ActionFeedback> crateApiSimpleGiveUpBreathPrompt({
+    required String entityId,
+    String? entity,
+    required String address,
+  }) async =>
+      const ActionFeedback(success: true, message: '');
+
+  @override
+  Future<bool> crateApiSimpleRecordOpenAttempt({
+    required String entity,
+    required String ruleId,
+    required String kind,
+  }) async =>
+      true;
+
+  @override
+  Future<PlatformInt64> crateApiSimpleGetTodayAttemptsCount({
+    required String ruleIdOrEntity,
+  }) async =>
+      PlatformInt64Util.from(0);
+
+  @override
+  Future<AttemptsSummaryDto> crateApiSimpleGetAttemptsSummary({int? days}) async =>
+      const AttemptsSummaryDto(
+        totalToday: 0,
+        blockedToday: 0,
+        gaveUpToday: 0,
+        openedToday: 0,
+        total7D: 0,
+        gaveUp7D: 0,
+        dailyBreakdown7D: [],
+        topEntities7D: [],
+      );
+
+  @override
+  Future<QuotaReminderConfigDto> crateApiSimpleGetGlobalQuotaReminders() async =>
+      QuotaReminderConfigDto(
+        enabled: true,
+        percentThresholds: Int64List.fromList([50, 80, 95]),
+        remainingMinutesEnabled: true,
+        remainingMinutes: Int64List.fromList([5]),
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSimpleSetGlobalQuotaReminders({
+    required QuotaReminderConfigDto config,
+  }) async =>
+      const ActionFeedback(success: true, message: '');
+
+  @override
+  Future<RuleQuotaReminderConfigDto> crateApiSimpleGetRuleQuotaReminders({
+    required String entityId,
+  }) async =>
+      RuleQuotaReminderConfigDto(
+        useGlobal: true,
+        config: QuotaReminderConfigDto(
+          enabled: true,
+          percentThresholds: Int64List.fromList([50, 80, 95]),
+          remainingMinutesEnabled: true,
+          remainingMinutes: Int64List.fromList([5]),
+        ),
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSimpleSetRuleQuotaReminders({
+    required String entityId,
+    required bool useGlobal,
+    required QuotaReminderConfigDto config,
+  }) async =>
+      const ActionFeedback(success: true, message: '');
+
+  @override
+  Future<List<QuotaReminderEventDto>>
+      crateApiSimpleEvaluateQuotaRemindersForEntity({
+    required String entityId,
+    required String displayName,
+    required PlatformInt64 dailyQuotaSeconds,
+    required PlatformInt64 consumedSeconds,
+    required PlatformInt64 remainingSeconds,
+  }) async =>
+          const [];
+
+  @override
+  Future<List<QuotaReminderEventDto>>
+      crateApiSimpleGetQuotaReminderEventsSince({
+    required PlatformInt64 afterSeq,
+  }) async =>
+          const [];
+
+  @override
+  Future<FocusDndStatusDto> crateApiSimpleGetFocusDndStatus() async =>
+      const FocusDndStatusDto(
+        available: true,
+        backend: 'mako',
+        enabledDuringFocus: false,
+        systemDndActive: false,
+        managedByChronos: false,
+        reason: 'ok',
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSimpleSetFocusDndEnabled({
+    required bool enabled,
+  }) async =>
+      const ActionFeedback(success: true, message: '');
+
+  @override
+  Future<bool> crateApiSimpleShouldSilenceOwnNotifications() async => false;
+
+  @override
+  Future<PairingSessionDto> crateApiSyncStartChildPairing() async =>
+      PairingSessionDto(
+        active: true,
+        sessionId: 'sess-1',
+        pinCode: '12345678',
+        formattedPin: '1234-5678',
+        wordCode: 'agua-azul-barco-brisa-casa-chama',
+        qrPayload: 'chronos://pair?v=2&id=fake-device-1&code=12345678',
+        addresses: const ['127.0.0.1:5548'],
+        expiresAtUtc: PlatformInt64Util.from(4000000000),
+        lockoutRemainingSecs: PlatformInt64Util.from(0),
+      );
+
+  @override
+  Future<PairingSessionDto> crateApiSyncRegenerateChildPairing() =>
+      crateApiSyncStartChildPairing();
+
+  @override
+  Future<ActionFeedback> crateApiSyncStopChildPairing() async =>
+      const ActionFeedback(success: true, message: '');
+
+  @override
+  Future<ActionFeedback> crateApiSyncPairWithChild({
+    required String qrOrCode,
+    String? manualAddress,
+    required String guardianPassword,
+  }) async =>
+      const ActionFeedback(success: true, message: 'Pareado!');
+
+  @override
+  Future<SyncStatusDto> crateApiSyncGetSyncStatus() async => SyncStatusDto(
+        deviceId: 'fake-device-1',
+        appMode: 'SELF_CONTROL',
+        deviceRole: 'NONE',
+        isPaired: false,
+        syncPort: 5548,
+        serverListening: true,
+        localAddresses: const ['127.0.0.1:5548'],
+        lastSyncUtc: PlatformInt64Util.from(0),
+        keyEpoch: BigInt.zero,
+        pairedDevices: const [],
+        discoveredPeers: const [],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSyncSyncNow() async =>
+      const ActionFeedback(success: true, message: 'ok');
+
+  @override
+  Future<ActionFeedback> crateApiSyncUpdatePairedDeviceAddress({
+    required String deviceId,
+    required String address,
+  }) async =>
+      const ActionFeedback(success: true, message: 'ok');
+
+  @override
+  Future<ActionFeedback> crateApiSyncUnpairDevice({
+    required String deviceId,
+    String? guardianPassword,
+  }) async =>
+      const ActionFeedback(success: true, message: 'ok');
+
+  @override
+  Future<ActionFeedback> crateApiSyncVerifyGuardianPassword({
+    required String password,
+  }) async =>
+      const ActionFeedback(success: false, message: 'Senha incorreta');
+
+  @override
+  Future<List<String>> crateApiSyncGetGuardianManagedRuleIds() async =>
+      const [];
+
+  @override
+  Future<List<ChildDeviceOverviewDto>>
+      crateApiSyncGetFamilyChildrenOverview() async => const [];
+
+  @override
+  Future<List<FamilyDeviceGroupDto>> crateApiSyncGetFamilyDeviceGroups() async => const [];
+
+  @override
+  Future<ActionFeedback> crateApiSyncEnsureWindowsSyncFirewall() async =>
+      const ActionFeedback(success: true, message: 'ok');
+
+  @override
+  Future<ActionFeedback> crateApiSyncPublishLocalInstalledApps({
+    required List<SyncInstalledAppInput> apps,
+  }) async =>
+      const ActionFeedback(success: true, message: '');
+
+  @override
+  Future<List<InstalledAppDto>> crateApiSyncGetChildInstalledApps({
+    required String deviceId,
+  }) async =>
+      const [];
+
+  @override
+  Future<void> crateApiSyncSetLocalDeviceName({required String name}) async {}
+
+  @override
+  Stream<PlatformInt64> crateApiSyncWatchStateRevision() =>
+      const Stream<PlatformInt64>.empty();
+
+  @override
+  Future<List<DeviceGroupRuleDto>> crateApiSyncGetOtherDeviceRules() async =>
+      const [];
+
+  @override
+  Future<ActionFeedback> crateApiSyncCopyRuleToThisDevice({
+    required String sourceDeviceId,
+    required String entityId,
+  }) async =>
+      const ActionFeedback(success: true, message: 'Grupo copiado para este aparelho.');
+
+  @override
+  Future<ActionFeedback> crateApiSyncRemoveRuleFromThisDevice({
+    required String entityId,
+  }) async =>
+      const ActionFeedback(success: true, message: 'Grupo removido deste aparelho.');
+
+  @override
+  bool crateApiSimpleIsChronosSelfTarget({required String raw}) =>
+      SelfGuard.isChronosTarget(raw);
+
+  @override
+  Future<TzStatusDto> crateApiSimpleGetTzStatus() async => const TzStatusDto(
+        locked: 'America/Sao_Paulo',
+        system: 'America/Sao_Paulo',
+        differs: false,
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSimpleSetLockedTz({required String name}) async =>
+      const ActionFeedback(success: true, message: 'ok');
+
+  // M3-5c: telas da Família consultam se dá para sair (padrão: não).
+  @override
+  Future<bool> crateApiPeopleCanLeaveFamily() async => false;
 
   @override
   dynamic noSuchMethod(Invocation invocation) {

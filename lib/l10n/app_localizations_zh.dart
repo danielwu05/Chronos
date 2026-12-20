@@ -1510,6 +1510,20 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ativarGuardViaPolkit1Clique => '通过 Polkit 开启 Guard（一键）';
 
   @override
+  String get ativarGuardWindows1Clique => '开启保护（一键，需要管理员权限）';
+
+  @override
+  String get atualizarGuardWindows1Clique => '更新保护（一键，需要管理员权限）';
+
+  @override
+  String get guardWindowsGravaPoliticas =>
+      'Chronos 保护会在 Windows 注册表中写入系统策略（需要管理员权限），防止手动卸载和无痕浏览。点击下方按钮一键开启。';
+
+  @override
+  String get guardWindowsEtapaConfigura =>
+      '此步骤会在 Windows 注册表中写入浏览器官方策略，并安装 Chronos 保护服务，锁定扩展以防绕过。';
+
+  @override
   String get modoDoAplicativoCadastro => '应用模式与设置';
 
   @override
@@ -2571,6 +2585,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get motivoQuota => '今天的时间额度已用完。';
 
   @override
+  String get motivoAdulto => '成人内容始终被拦截。';
+
+  @override
   String get motivoJanela => '当前时段已被屏蔽。';
 
   @override
@@ -3250,8 +3267,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get nenhumItemNaListaBranca => '白名单中没有项目。\n白名单中的应用程序和网站受到保护，不会被阻止或终止。';
 
   @override
-  String homeStreakLabel(Object best, Object current) {
-    return '🔥 连续达成目标 $current 天 · 纪录 $best';
+  String homeStreakLabel(int current, int best) {
+    String _temp0 = intl.Intl.pluralLogic(
+      current,
+      locale: localeName,
+      other: '🔥 连续达成目标 $current 天 · 纪录 $best',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -3329,6 +3351,1913 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get tonsDeCinzaManualResumo => '手动';
+
+  @override
+  String get bloqueioBadge => 'CHRONOS • 已屏蔽';
+
+  @override
+  String get voltarParaInicio => '返回主屏幕';
+
+  @override
+  String get bloqueioManualAtivo => '手动屏蔽已开启';
+
+  @override
+  String get foraDoHorarioPermitido => '不在允许时段内';
+
+  @override
+  String get ateOFimDoCicloDeFoco => '直到专注周期结束';
+
+  @override
+  String liberaEm(String tempo) {
+    return '$tempo后解锁';
+  }
+
+  @override
+  String get appBloqueadoFallback => '已屏蔽的应用';
+
+  @override
+  String get bloqueadoPelasRegras => '已被 Chronos 规则屏蔽。';
+
+  @override
+  String get androidPermissoesTitulo => 'Android 权限';
+
+  @override
+  String androidPermissoesProgresso(int atual, int total) {
+    return '第 $atual 项权限，共 $total 项';
+  }
+
+  @override
+  String get androidPermStatusFeito => '已完成';
+
+  @override
+  String get androidPermStatusFalta => '未开启';
+
+  @override
+  String get androidPermAbrirConfig => '打开权限设置';
+
+  @override
+  String get androidPermVerificarNovamente => '重新检查';
+
+  @override
+  String get androidPermPularPorEnquanto => '下一步';
+
+  @override
+  String get androidPermConcluir => '完成设置';
+
+  @override
+  String get androidPermAcessibilidadeTitulo => '无障碍服务';
+
+  @override
+  String get androidPermAcessibilidadeDesc =>
+      '允许 Chronos 实时识别当前打开的应用或网站，并在限额耗尽时立即显示拦截界面。';
+
+  @override
+  String get androidPermSemAcessibilidadeAviso =>
+      '未开启无障碍服务时，Chronos 仅会记录使用时长，无法拦截应用或网站。';
+
+  @override
+  String get androidPermUsoTitulo => '使用情况访问权限';
+
+  @override
+  String get androidPermUsoDesc => '读取每日应用使用统计数据，以在后台保持准确的屏幕时间计算。';
+
+  @override
+  String get androidPermNotifTitulo => '通知权限 (Android 13+)';
+
+  @override
+  String get androidPermNotifDesc => '保持后台监控服务运行，并显示剩余时间与防绕过提醒。';
+
+  @override
+  String get androidPermBateriaTitulo => '忽略电池优化';
+
+  @override
+  String get androidPermBateriaDesc => '防止 Android 在设备休眠时终止 Chronos 监控服务。';
+
+  @override
+  String get androidPermVpnTitulo => '本地 VPN（DNS 过滤）';
+
+  @override
+  String get androidPermVpnDesc => '通过本地 DNS 拦截受限域名，不会将流量发送至外部服务器。';
+
+  @override
+  String get androidPermDeviceAdminTitulo => '设备管理器';
+
+  @override
+  String get androidPermDeviceAdminDesc => '在防绕过或家长控制开启期间防止卸载 Chronos。';
+
+  @override
+  String get androidContinuarParaPermissoes => '继续设置权限';
+
+  @override
+  String get androidContinuar => '继续';
+
+  @override
+  String get androidParentalProtecaoTitulo => '家长设备保护模式';
+
+  @override
+  String get androidParentalProtecaoDesc => '为此受监管设备选择保护级别。';
+
+  @override
+  String get androidDeviceAdminOpcaoTitulo => '设备管理器（默认）';
+
+  @override
+  String get androidDeviceAdminOpcaoDesc => '无需重置设备。在防绕过开启期间防止卸载。';
+
+  @override
+  String get androidDeviceOwnerOpcaoTitulo => '设备所有者（强保护）';
+
+  @override
+  String get androidDeviceOwnerOpcaoDesc =>
+      '需要已恢复出厂且无账号的设备。家长模式期间阻止卸载、安全模式、恢复出厂设置及新增用户。';
+
+  @override
+  String get androidDeviceOwnerAtivoBadge => '此设备已激活设备所有者';
+
+  @override
+  String get androidDeviceOwnerInativoBadge => '尚未配置设备所有者';
+
+  @override
+  String get androidDeviceOwnerGuiaTitulo => '启用设备所有者分步指南';
+
+  @override
+  String get androidDeviceOwnerPasso1 =>
+      '1. 使用刚恢复出厂的设备，或在系统设置中移除所有 Google 账号及其他用户。';
+
+  @override
+  String get androidDeviceOwnerPasso2 => '2. 在开发者选项中开启 USB 调试，并将设备连接至电脑。';
+
+  @override
+  String get androidDeviceOwnerPasso3 => '3. 在电脑终端运行以下命令（需安装 ADB）：';
+
+  @override
+  String get androidDeviceOwnerPasso4 => '4. 完成后点击下方的“重新检查”。';
+
+  @override
+  String get androidComandoAdbCopiado => 'ADB 命令已复制！';
+
+  @override
+  String get androidFirefoxPairingTitulo => 'Firefox 扩展配对';
+
+  @override
+  String get androidFirefoxPairingDesc =>
+      '在 Android 上，Chronos 本地 API 需要此密钥令牌来授权 Firefox 扩展。';
+
+  @override
+  String get androidFirefoxPairingInstrucoes =>
+      '1. 在 Firefox for Android 中安装 Chronos 扩展。\n2. 打开 Chronos 扩展弹窗并点击 \"Token\"。\n3. 粘贴下方令牌并点击配对。';
+
+  @override
+  String get androidMostrarToken => '显示令牌';
+
+  @override
+  String get androidOcultarToken => '隐藏令牌';
+
+  @override
+  String get androidCopiarToken => '复制令牌';
+
+  @override
+  String get androidTokenCopiado => '令牌已复制到剪贴板！';
+
+  @override
+  String get androidTokenCarregando => '正在生成本地令牌...';
+
+  @override
+  String get winContratoAdminDescricaoSelfControl =>
+      '确认后，Chronos Guard 将在防绕过开启期间限制 Windows 管理员权限（将普通用户从 Administrators 组移除、禁用内置 Administrator 账户并将 UAC 设为自动拒绝提权）。限制将在下次登录时生效，并在 60 秒后自动注销当前会话。Chronos 更新将继续通过系统服务运行。完成挑战或强力锁定模式到期后，将恢复原有权限。';
+
+  @override
+  String get winContratoAdminDescricaoParental =>
+      '确认后，Chronos Guard 将在家长契约期间移除此 Windows 账户的管理员权限（另一个管理员账户将保持启用）。更改将在下次登录时生效，并在 60 秒后自动注销。仅可通过监护人令牌解除。';
+
+  @override
+  String get winContratoAdminAvisoLogoff =>
+      'Chronos Guard 服务将在不弹出密码框的情况下应用契约，并启动 60 秒自动注销倒计时。请先保存您的工作。';
+
+  @override
+  String get winContratoAdminGuardAusente =>
+      'Chronos Guard 服务未运行；应用内防绕过将开启，但不会应用 Windows 管理员权限限制。';
+
+  @override
+  String get winTokenResponsavelLabel => '监护人令牌';
+
+  @override
+  String get winTokenResponsavelHint => '请输入监护人密钥令牌';
+
+  @override
+  String get winTokenResponsavelObrigatorio => '请输入家长契约所需的监护人令牌。';
+
+  @override
+  String get winContratoParentalAtivoTitulo => '家长管理员契约已生效';
+
+  @override
+  String get winContratoParentalAtivoDesc =>
+      '要在 Windows 上结束家长契约并恢复管理员权限，请输入监护人令牌。';
+
+  @override
+  String get winLiberarContratoAdmin => '解除管理员契约';
+
+  @override
+  String get winContratoAdminLiberado => '管理员契约已解除，原有权限已恢复。';
+
+  @override
+  String get winLogoffDialogTitulo => '管理员契约已启用';
+
+  @override
+  String get winLogoffDialogDesc =>
+      '管理员权限限制将在下次登录时生效。请立即保存您的工作：Chronos Guard 将自动注销受影响的会话。';
+
+  @override
+  String winLogoffCountdown(Object p0) {
+    return '将在 $p0 秒后强制注销';
+  }
+
+  @override
+  String get winIstoRemoveOChronosDoComputador =>
+      '此操作将从电脑移除 Chronos：应用程序、浏览器扩展策略、Chronos Guard 服务及开机自启（Windows 可能会请求 UAC 确认）。';
+
+  @override
+  String get winDesinstaladorConcluidoLimpezaGuard =>
+      'Chronos Guard 策略已移除。如果应用仍在系统中，请在 Windows 设置 > 应用中卸载。';
+
+  @override
+  String get winProtegidoPorPoliticaFirefox =>
+      '已通过 Chronos Guard 服务应用企业策略 (policies.json) 保护。';
+
+  @override
+  String get winPoliticasAplicadasPeloServico =>
+      '在 Windows 上，Chronos Guard 服务会直接应用 Chrome/Edge 商店策略和 Firefox policies.json，无需 sudo 或终端命令。';
+
+  @override
+  String get winReaplicarPoliticasServico => '通过服务重新应用策略';
+
+  @override
+  String get winNavegadoresConfiguradosGuard =>
+      'Chronos Guard 服务已应用 Chrome/Edge 商店策略及 Firefox 策略！';
+
+  @override
+  String winFalhaComunicacaoServico(Object p0) {
+    return '与 Chronos Guard 服务通信失败：$p0';
+  }
+
+  @override
+  String get parentalPinDialogTitulo => '家长授权';
+
+  @override
+  String get parentalPinDialogDesc => '要在家长模式下切换模式或重新设置，请输入监护人的配对 PIN 码或主密码。';
+
+  @override
+  String get parentalPinDialogLabel => '家长 PIN 码或密码';
+
+  @override
+  String get parentalPinConfirmar => '确认';
+
+  @override
+  String get parentalPinObrigatorio => '请输入家长 PIN 码或密码。';
+
+  @override
+  String get parentalPinIncorreto => 'PIN 码或密码错误。限制仍然有效。';
+
+  @override
+  String get resetBloqueadoNukeAtivo => '核弹模式已开启：锁定期内无法切换模式或重新设置。';
+
+  @override
+  String get resetBloqueadoAntiBurlaAtivo => '请先完成防绕过挑战，再切换模式或重新设置。';
+
+  @override
+  String get tonsDeCinzaAlcanceAparelhoInteiro => '整台设备';
+
+  @override
+  String get tonsDeCinzaAparelhoIndisponivel => '整台设备灰度仅在电脑上可用。';
+
+  @override
+  String get protecaoPorDnsAparelhoInteiro => 'DNS 保护（整台设备）';
+
+  @override
+  String get oDnsFamiliaPassaAValerAparelho =>
+      '家庭 DNS 将应用于整台设备。这可能会影响某些阻止外部 DNS 或本地服务的应用和网络。\n\n如果防作弊已启用，稍后关闭可能需要授权。';
+
+  @override
+  String get disponivelApenasNoComputador => '仅在电脑上可用';
+
+  @override
+  String get funcionaApenasNoFirefoxAndroidComExtensao =>
+      '仅在安装了扩展的 Firefox Android 版中有效';
+
+  @override
+  String get filtrosFocoAvisoAndroid =>
+      '在 Android 上，页面过滤器（Shorts、Reels、评论、信息流和网页灰度）仅在安装了 Chronos 扩展的 Firefox Android 版中有效。对整个设备的网站和应用通用拦截依然有效。';
+
+  @override
+  String get extensaoProtecaoAndroidDesc =>
+      '在 Android 上，网站和应用拦截通过无障碍服务和 DNS VPN 原生运行。详细页面过滤器在安装了扩展的 Firefox Android 版中有效。';
+
+  @override
+  String get tonsDeCinzaAndroidAproximacao =>
+      '当前通过无障碍半透明灰色遮罩近似实现黑白模式。若需 Android 系统级真实灰度滤镜，请启用设备所有者或通过 ADB 授予 WRITE_SECURE_SETTINGS。';
+
+  @override
+  String get tonsDeCinzaAndroidFiltroSistemaAtivo =>
+      '系统色彩滤镜已启用（accessibility_display_daltonizer）。';
+
+  @override
+  String get tonsDeCinzaAndroidComandoAdb =>
+      'adb shell pm grant io.github.danielwu05.chronos android.permission.WRITE_SECURE_SETTINGS';
+
+  @override
+  String get tonsDeCinzaAndroidSemAcessibilidade =>
+      '请启用 Chronos 无障碍服务（或授予 WRITE_SECURE_SETTINGS / 设备所有者）以应用全屏灰度模式。';
+
+  @override
+  String get tonsDeCinzaAndroidAdbTitulo => '解锁真正的灰度（一次，通过 ADB）';
+
+  @override
+  String get tonsDeCinzaAndroidAdbPassos =>
+      '1. 在 Android 开发者选项中开启 USB 调试并连接电脑。\n2. 在电脑终端中运行一次：\n3. 点击下方的“检查”。';
+
+  @override
+  String get tonsDeCinzaAndroidVerificar => '检查';
+
+  @override
+  String get tonsDeCinzaAndroidComandoCopiado => 'ADB 命令已复制。';
+
+  @override
+  String get tonsDeCinzaAndroidPermissaoAtiva => '权限已确认！真正的灰度已解锁。';
+
+  @override
+  String get tonsDeCinzaAndroidPermissaoPendente => '尚未授予权限。请运行 ADB 命令后点击“检查”。';
+
+  @override
+  String get continuar => '继续';
+
+  @override
+  String get salvarRegra => '保存规则';
+
+  @override
+  String get winLojasOuPacote => '商店 / 安装包';
+
+  @override
+  String get winServicoGuardPoliticas => 'Guard 服务 (策略)';
+
+  @override
+  String get winServicoGuardAusente => 'Guard 服务 (未安装)';
+
+  @override
+  String get winAtivarNoEdgeManual => '在 Edge 中启用 (手动 / 商店)';
+
+  @override
+  String get winAtivarNoChromeManualLoja => '在 Chrome 中启用 (手动 / 商店)';
+
+  @override
+  String get winAtivarNoFirefoxManualXpi => '在 Firefox 中启用 (手动 / XPI)';
+
+  @override
+  String get winServicoGuardNaoDetectadoModoManual =>
+      'Guard 服务未运行 (开发版本或未安装)。请在 Chrome/Edge 中以未打包方式加载扩展，或在 Firefox 中使用 XPI 文件。';
+
+  @override
+  String get winModoDevInstaleManualmente =>
+      '开发版本：Chronos Guard 服务未运行。请使用下方按钮进行手动激活 (在 Chrome/Edge 中“加载已解压的扩展程序”或在 Firefox 中使用 XPI)。';
+
+  @override
+  String get winAguardandoLojaNavegador => '等待商店 / 浏览器';
+
+  @override
+  String get winPoliticaAtivaAbraParaCarregar => '企业策略已应用。请打开浏览器以加载扩展。';
+
+  @override
+  String get winRequerAtivacaoLojaManual => '需要激活 (商店 / 手动)';
+
+  @override
+  String get winPoliticaAplicadaAbraFirefox => '策略已应用 (打开 Firefox)';
+
+  @override
+  String get winAbraFirefoxParaAtivarExtensao =>
+      'policies.json 已配置。请打开 Firefox 以激活扩展。';
+
+  @override
+  String get winRequerAtivacaoManualXpi => '需要手动激活 (XPI)';
+
+  @override
+  String get ativarNoMicrosoftEdge => '在 Microsoft Edge 中启用';
+
+  @override
+  String get abrirEdge => '打开 Edge';
+
+  @override
+  String get edgeAbertoCaminhoCopiado => '已打开 Edge。扩展文件夹路径已复制到剪贴板。';
+
+  @override
+  String get passoModoDevEdge => '在 Edge 中打开 edge://extensions 并开启“开发人员模式”。';
+
+  @override
+  String get extensaoConectadaEAtiva => '扩展已连接并激活。';
+
+  @override
+  String get cliqueParaVerInstrucoesAtivacao => '点击查看扩展激活说明。';
+
+  @override
+  String get carregarSemCompactacao => '加载已解压的扩展程序';
+
+  @override
+  String get winModoDevRequerAtivacaoManual => '开发者模式 (需要手动激活)';
+
+  @override
+  String get abrirChromeWebStore => '打开 Chrome 应用商店';
+
+  @override
+  String get abrirEdgeAddons => '打开 Microsoft Edge 加载项';
+
+  @override
+  String get winEstadoServicoGuard => 'Guard 服务';
+
+  @override
+  String get winEstadoPoliticas => '系统策略';
+
+  @override
+  String get winEstadoConexaoExtensao => '扩展连接';
+
+  @override
+  String get winExtensaoNaoPublicadaAviso =>
+      '当扩展尚未在官方商店发布或处于开发环境中时，请使用“加载已解压的扩展程序”(Chrome/Edge) 或加载 XPI 文件 (Firefox)。';
+
+  @override
+  String get winConfiguracaoManualTitulo => 'Windows 扩展手动激活';
+
+  @override
+  String get winInstrucoesModoDev => '开发者模式说明';
+
+  @override
+  String get winPoliticaAtivaAguardandoInstalacao =>
+      '策略已在 Windows 中应用。请通过商店完成安装或加载扩展文件夹。';
+
+  @override
+  String get winExtensaoConectadaViaLocal => '通过 127.0.0.1:4545 本地连接';
+
+  @override
+  String get winExtensaoNaoConectada => '当前未连接扩展';
+
+  @override
+  String get winPoliticasNaoConfiguradas => '未应用策略';
+
+  @override
+  String get winPoliticasConfiguradasOk => '企业策略已激活';
+
+  @override
+  String get respiroAntesDeAbrir => '打开前缓冲呼吸';
+
+  @override
+  String get respiroAntesDeAbrirDesc => '在开放访问前显示倒计时暂停。打开后 10 分钟内不再询问。';
+
+  @override
+  String get respiroDesligado => '关闭';
+
+  @override
+  String respiroSegundos(int seconds) {
+    return '$seconds秒';
+  }
+
+  @override
+  String get respiroAplicarATodasRegras => '应用到所有规则';
+
+  @override
+  String respiroAplicadoATodas(int seconds) {
+    return '已将缓冲呼吸应用到所有规则 ($seconds秒)。';
+  }
+
+  @override
+  String get respiroAntiBurlaBloqueado => '防绕过已启用：不允许缩短或关闭缓冲呼吸。';
+
+  @override
+  String get respiroBadge => '缓冲';
+
+  @override
+  String respiroPergunta(String name) {
+    return '仍要打开 $name 吗？';
+  }
+
+  @override
+  String get respiroDesistir => '放弃';
+
+  @override
+  String get respiroAbrir => '打开';
+
+  @override
+  String get respiroJanelaGracaInfo => '打开后享有 10 分钟宽限期。';
+
+  @override
+  String tentativasAbrirHoje(String name, int count) {
+    return '今天您尝试打开 $name $count 次';
+  }
+
+  @override
+  String get metricasTentativasTitulo => '尝试与放弃次数';
+
+  @override
+  String get metricasTentativasHoje => '今日尝试';
+
+  @override
+  String get metricasDesistenciasHoje => '今日放弃';
+
+  @override
+  String get metricasTentativas7d => '尝试（7 天）';
+
+  @override
+  String get metricasDesistencias7d => '放弃（7 天）';
+
+  @override
+  String get metricasTentativasPorDia => '每日尝试次数';
+
+  @override
+  String get metricasTopEntidadesTentadas => '最常尝试打开的项目';
+
+  @override
+  String get metricasSemTentativas => '尚无尝试记录。';
+
+  @override
+  String metricasBloqueadasCount(int count) {
+    return '$count 次拦截';
+  }
+
+  @override
+  String metricasDesistenciasCount(int count) {
+    return '$count 次放弃';
+  }
+
+  @override
+  String metricasAbertasCount(int count) {
+    return '$count 次打开';
+  }
+
+  @override
+  String get lembretesDeCotaTitulo => '可配置配额提醒';
+
+  @override
+  String get lembretesDeCotaDesc => '每条规则达到各阈值时每天触发 1 次（通知 + 悬浮胶囊 + 扩展）。';
+
+  @override
+  String get lembretesPorcentagem => '使用率百分比阈值';
+
+  @override
+  String get lembretesMinutosRestantes => '同时按剩余分钟提醒';
+
+  @override
+  String get lembretesAdicionarLimiar => '添加';
+
+  @override
+  String get lembretesUsarPadraoGlobal => '使用全局默认';
+
+  @override
+  String get lembretesSobrescreverRegra => '为此规则自定义';
+
+  @override
+  String get lembretesSalvos => '配额提醒已保存。';
+
+  @override
+  String lembreteCotaNotifTitulo(String name) {
+    return '配额提醒：$name';
+  }
+
+  @override
+  String lembreteCotaPctCorpo(int pct, int mins) {
+    return '今日配额已使用 $pct%（剩余 $mins 分钟）。';
+  }
+
+  @override
+  String lembreteCotaMinCorpo(int mins) {
+    return '今日剩余可用时间仅 $mins 分钟。';
+  }
+
+  @override
+  String duracaoMinutos(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n 分钟',
+      one: '1 分钟',
+      zero: '0 分钟',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String duracaoHoras(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n 小时',
+      one: '1 小时',
+      zero: '0 小时',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get dndDuranteFocoTitulo => '专注期间开启系统勿扰模式';
+
+  @override
+  String get dndDuranteFocoDesc => '专注（番茄钟）期间开启勿扰模式，并在退出时由 Chronos 恢复原状态。';
+
+  @override
+  String dndBackendDetectado(String backend) {
+    return '检测到的后端：$backend';
+  }
+
+  @override
+  String get dndIndisponivelWindows =>
+      '在 Windows 上不可用（无稳定的公开专注/勿扰 API）。Chronos 仅在专注期间静音自身通知。';
+
+  @override
+  String get dndNenhumBackendLinux =>
+      '未检测到兼容的通知守护进程（mako、swaync、dunst、GNOME 或 KDE）。';
+
+  @override
+  String get motivoSiteForcado => '此网站已被完全屏蔽。';
+
+  @override
+  String get siteAbaFechadaPeloChronos => 'Chronos 已关闭该标签页。';
+
+  @override
+  String get servicoNotificacaoTitulo => 'Chronos 运行中';
+
+  @override
+  String get servicoNotificacaoCorpo => '正在后台记录使用时间';
+
+  @override
+  String get servicoNotificacaoCanalDescricao => 'Chronos 使用时间与专注监控';
+
+  @override
+  String backupDescricaoEm(String path) {
+    return '导出或恢复 $path 中的规则、白名单和偏好设置。';
+  }
+
+  @override
+  String backupsEncontradosEm(String dirs) {
+    return '$dirs 中的备份';
+  }
+
+  @override
+  String nenhumBackupEncontradoEm(String dirs) {
+    return '在 $dirs 中未找到 chronos-backup-*.json 文件。';
+  }
+
+  @override
+  String get escolherArquivoBackup => '选择文件';
+
+  @override
+  String enquantoOAntiBurlaEstiverAtivoAndroid(Object p0) {
+    return '防绕过开启期间：\n\n• 设备管理器会阻止卸载 Chronos，并在 Android 设置中禁用“强行停止”；\n• Chronos 会拦截“应用信息”、无障碍和设备管理器设置页面；\n• 规则、过滤和扩展不能放宽；\n• Android 平台限制：若通过系统或 ADB 强行停止，无障碍会被关闭且应用无法自动重启，需重新打开 Chronos。\n\n$p0';
+  }
+
+  @override
+  String get pilulaEsconderAppAberto => '打开 Chronos 时隐藏胶囊';
+
+  @override
+  String get pilulaEsconderAppAbertoDescricao => '主窗口可见时隐藏胶囊；最小化或关闭到托盘后恢复显示。';
+
+  @override
+  String get pilulaFlutuanteAndroid => '屏幕悬浮时间胶囊';
+
+  @override
+  String get pilulaFlutuanteAndroidDescricao =>
+      '在使用受限应用或网站时显示可拖动的时间胶囊（含分组图标与剩余时间）。点击打开 Chronos，或使用按钮隐藏。';
+
+  @override
+  String get pilulaOlhoAoEsconderAndroidDescricao =>
+      '关闭时，点击隐藏按钮会暂时隐藏胶囊，直到切换到下一个受限应用或网站时再出现。';
+
+  @override
+  String get pilulaEsconderAppAbertoAndroidDescricao =>
+      'Chronos 在前台打开时隐藏悬浮胶囊；返回受限应用时重新显示。';
+
+  @override
+  String get definirSenhaResponsavelTitulo => '监护人密码（用于给孩子解锁）';
+
+  @override
+  String get definirSenhaResponsavelHint => '至少 4 个字符——不要使用配对 PIN';
+
+  @override
+  String get confirmarSenhaResponsavelHint => '确认监护人密码';
+
+  @override
+  String get senhasNaoConferem => '两次输入的监护人密码不一致。';
+
+  @override
+  String get senhaResponsavelCurta => '监护人密码至少需要 4 个字符。';
+
+  @override
+  String get escanearQrComCamera => '用相机扫描二维码';
+
+  @override
+  String get codigoSeisPalavrasLabel => '或输入 6 个单词：';
+
+  @override
+  String get enderecosLocaisDisponiveis => '此设备的本地地址';
+
+  @override
+  String get enderecoManualLabel => '手动地址（ip:端口）';
+
+  @override
+  String get enderecoManualHint => '例如：192.168.1.50:5548 或 127.0.0.1:5548';
+
+  @override
+  String get dispositivosNaRedeLocal => '在本地网络中找到的设备';
+
+  @override
+  String get gerarNovoCodigoPareamento => '生成新代码';
+
+  @override
+  String codigoExpiraEm(int mins) {
+    return '$mins 分钟后过期';
+  }
+
+  @override
+  String get pareamentoObrigatorioAviso => '请先与另一台设备完成配对再继续。';
+
+  @override
+  String get aguardandoConexaoDoResponsavel => '正在等待监护人设备连接...';
+
+  @override
+  String pareamentoConcluidoCom(String nome) {
+    return '已与 $nome 配对！';
+  }
+
+  @override
+  String get familiaTitulo => '家庭与设备';
+
+  @override
+  String get familiaSubtitulo => '通过加密的本地网络在设备之间进行家长控制';
+
+  @override
+  String get sincronizarAgora => '立即同步';
+
+  @override
+  String estadoConexaoSync(int port) {
+    return '本地服务器端口 $port';
+  }
+
+  @override
+  String get dispositivosDoFilho => '孩子的设备';
+
+  @override
+  String get nenhumFilhoPareado => '尚未配对孩子的设备。';
+
+  @override
+  String get familiaAlertasTitulo => '提醒';
+
+  @override
+  String familiaAlertasNovos(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 条新提醒',
+      one: '1 条新提醒',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get familiaAlertasMarcarVistos => '标记为已读';
+
+  @override
+  String get familiaAlertasVazio => '暂无提醒。绕过尝试、Chronos 停止运行和设备失联都会显示在这里。';
+
+  @override
+  String get familiaAlertasMostrarTodos => '显示全部';
+
+  @override
+  String get familiaAlertasMostrarMenos => '收起';
+
+  @override
+  String get relatorioSemanaTitulo => '最近 7 天报告';
+
+  @override
+  String relatorioTotal(String tempo) {
+    return '总使用时间：$tempo';
+  }
+
+  @override
+  String relatorioTentativas(int n) {
+    return '被拦截的尝试：$n';
+  }
+
+  @override
+  String relatorioAlertas(int n) {
+    return '提醒：$n';
+  }
+
+  @override
+  String relatorioRegrasAlteradas(int n) {
+    return '修改的规则：$n';
+  }
+
+  @override
+  String relatorioDiasNaCota(int n) {
+    return '配额内天数：$n/7';
+  }
+
+  @override
+  String relatorioSequencia(int n) {
+    return '当前连续：$n 天';
+  }
+
+  @override
+  String get relatorioSemUso => '家长规则中没有使用记录。';
+
+  @override
+  String ultimoContatoEm(String quando) {
+    return '最后联系：$quando';
+  }
+
+  @override
+  String get usoHojePorRegra => '今日各规则使用情况';
+
+  @override
+  String tentativasHoje(int count) {
+    return '今日尝试：$count';
+  }
+
+  @override
+  String get regrasParaOFilho => '家长规则';
+
+  @override
+  String get novaRegraParental => '新建家长规则';
+
+  @override
+  String get parearOutroDispositivo => '配对其他设备';
+
+  @override
+  String get editarEnderecoManual => '编辑地址（ip:端口）';
+
+  @override
+  String get desparearDispositivo => '取消配对';
+
+  @override
+  String get desparearConfirmarTitulo => '取消配对此设备？';
+
+  @override
+  String get desparearConfirmarDesc => '将在两台设备上移除关联，并轮换群组密钥。';
+
+  @override
+  String get definidaPeloResponsavel => '由监护人设定';
+
+  @override
+  String get regraResponsavelNaoAfrouxa => '监护人设定的规则不能在孩子的设备上放宽或删除。';
+
+  @override
+  String get apontarCameraParaQr => '将相机对准孩子设备上显示的二维码';
+
+  @override
+  String get filhoSaiuDoModoParental => '此设备已退出家长模式。';
+
+  @override
+  String get removerAviso => '移除';
+
+  @override
+  String get regraParaQualFilho => '已安装应用来自：';
+
+  @override
+  String get appsDoFilhoAindaNaoRecebidos => '尚未收到此孩子的应用。请在孩子设备连接时点击“立即同步”。';
+
+  @override
+  String get nuvemTitulo => '云同步';
+
+  @override
+  String get nuvemDescricao => '使用你自己的云，让设备即使在不同网络中也保持同步。所有数据都经过加密：服务商无法读取。';
+
+  @override
+  String get nuvemDesconectada => '未连接云。';
+
+  @override
+  String nuvemConectadaA(String provider, String label) {
+    return '已连接：$provider（$label）';
+  }
+
+  @override
+  String nuvemUltimaSync(String quando) {
+    return '上次同步：$quando';
+  }
+
+  @override
+  String get nuvemNunca => '尚未同步';
+
+  @override
+  String nuvemUltimoErro(String erro) {
+    return '最近错误：$erro';
+  }
+
+  @override
+  String nuvemAviso(String aviso) {
+    return '警告：$aviso';
+  }
+
+  @override
+  String nuvemApagamentos(int count) {
+    return '在云中检测到的删除：$count';
+  }
+
+  @override
+  String get nuvemGerenciadaPeloResponsavel => '此设备的云由监护人设定。';
+
+  @override
+  String get nuvemSincronizarAgora => '立即同步';
+
+  @override
+  String get nuvemDesconectar => '断开连接';
+
+  @override
+  String get nuvemConectarWebdav => '连接 WebDAV（Nextcloud 等）';
+
+  @override
+  String get nuvemWebdavUrl => 'WebDAV 地址（https://…）';
+
+  @override
+  String get nuvemWebdavUsuario => '用户名';
+
+  @override
+  String get nuvemWebdavSenha => '应用密码';
+
+  @override
+  String get nuvemConectar => '连接';
+
+  @override
+  String nuvemEntrarCom(String provider) {
+    return '使用 $provider 登录';
+  }
+
+  @override
+  String nuvemProvedorIndisponivel(String provider) {
+    return '此版本不支持 $provider。';
+  }
+
+  @override
+  String get nuvemAguardandoNavegador => '请在浏览器中完成授权…';
+
+  @override
+  String get nuvemConfirmarDesconectar => '断开云连接？已配对的设备将收到通知。';
+
+  @override
+  String get nuvemCamposObrigatorios => '请填写地址、用户名和密码。';
+
+  @override
+  String get meusAparelhosTitulo => '我的设备';
+
+  @override
+  String meusAparelhosSubtitulo(String provedor) {
+    return '已连接到你的 $provedor 云的设备';
+  }
+
+  @override
+  String get meusAparelhosSemNuvem => '在“设置 → 云同步”中连接云，即可查看并同步你的其他设备。';
+
+  @override
+  String get meusAparelhosCriarTitulo => '创建你的设备群组';
+
+  @override
+  String get meusAparelhosCriarDesc => '此云还没有群组。请创建同步密码：其他设备会要求输入一次。';
+
+  @override
+  String get meusAparelhosRecriarTitulo => '此云中没有你的群组';
+
+  @override
+  String get meusAparelhosRecriarDesc =>
+      '此设备已在一个群组中，但已连接的云中没有它的密钥（文件夹被删除或使用了其他账户）。请在此用同步密码重新创建群组，以便其他设备加入。';
+
+  @override
+  String get meusAparelhosEntrarTitulo => '将此设备连接到其他设备';
+
+  @override
+  String get meusAparelhosEntrarDesc => '此云已有设备群组。请输入在第一台设备上创建的同步密码。';
+
+  @override
+  String get senhaSincronizacao => '同步密码';
+
+  @override
+  String get confirmarSenha => '确认密码';
+
+  @override
+  String get criarGrupo => '创建群组';
+
+  @override
+  String get recriarGrupo => '重新创建群组';
+
+  @override
+  String get entrarNoGrupo => '加入群组';
+
+  @override
+  String get esteAparelho => '此设备';
+
+  @override
+  String aparelhosCount(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n 台设备',
+      one: '1 台设备',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get onlineAgora => '当前在线';
+
+  @override
+  String vistoHa(String tempo) {
+    return '$tempo前在线';
+  }
+
+  @override
+  String hojeUso(String tempo) {
+    return '今日：$tempo';
+  }
+
+  @override
+  String get renomearAparelho => '重命名设备';
+
+  @override
+  String get nomeDoAparelho => '设备名称';
+
+  @override
+  String get tipoDoAparelho => '类型';
+
+  @override
+  String get tipoDesktop => '台式机';
+
+  @override
+  String get tipoLaptop => '笔记本电脑';
+
+  @override
+  String get tipoPhone => '手机';
+
+  @override
+  String get tipoTablet => '平板';
+
+  @override
+  String get removerDaLista => '从列表中移除';
+
+  @override
+  String removerAparelhoConfirmar(String nome) {
+    return '从设备列表中移除“$nome”？如果旧设备仍以此标识存在于云中，它将不会再出现在这里。';
+  }
+
+  @override
+  String filtroSemSuporteTitulo(String service) {
+    return '$service 已被过滤器拦截';
+  }
+
+  @override
+  String filtroSemSuporteDesktop(String service) {
+    return '$service 过滤器已开启。请在安装了 Chronos 扩展的浏览器中使用 $service。';
+  }
+
+  @override
+  String get filtroSemSuporteNavegadorMotivo => '此浏览器不支持该过滤器';
+
+  @override
+  String filtroSemSuporteAndroid(String service) {
+    return '$service 过滤器已开启——请在专注浏览器中打开。';
+  }
+
+  @override
+  String get filtroSemSuporteBadge => '过滤器不受支持';
+
+  @override
+  String get navegadorSemSuporteAviso =>
+      '不支持此浏览器。请使用 Chrome、Firefox、Edge、Brave 或专注浏览器。';
+
+  @override
+  String get abrirNavegadorRecomendado => '在浏览器中打开';
+
+  @override
+  String get abrirNoNavegadorFocado => '在专注浏览器中打开';
+
+  @override
+  String get navegadorFocadoTitulo => '专注浏览器';
+
+  @override
+  String get navegadorFocadoSubtitulo => '在这里使用你的社交网络，Chronos 过滤器保持开启。';
+
+  @override
+  String get navegadorFocadoTrocarServico => '切换服务';
+
+  @override
+  String get navegadorFocadoVoltar => '返回';
+
+  @override
+  String get navegadorFocadoRecarregar => '重新加载';
+
+  @override
+  String get navegadorFocadoEnderecoLeitura => '地址（只读）';
+
+  @override
+  String get navegadorFocadoFiltroAtivo => '过滤器已开启';
+
+  @override
+  String get navegadorFocadoSemFiltro => '未开启过滤器';
+
+  @override
+  String get gruposDeOutrosAparelhos => '其他设备的群组';
+
+  @override
+  String get copiarParaEsteAparelho => '复制到此设备';
+
+  @override
+  String get jaNesteAparelho => '已在此设备上';
+
+  @override
+  String get semOutrosAparelhos => '尚无其他设备加入群组。请在其他设备上连接同一个云并输入同步密码。';
+
+  @override
+  String get semGruposNosOutrosAparelhos => '其他设备上尚未创建群组。';
+
+  @override
+  String cotaDiariaCurta(String tempo) {
+    return '$tempo/天';
+  }
+
+  @override
+  String noAparelhoOrigem(String aparelho) {
+    return '来自 $aparelho';
+  }
+
+  @override
+  String get painelFiltrosTitulo => '内容过滤器';
+
+  @override
+  String get painelFiltrosAbrir => '打开内容过滤器';
+
+  @override
+  String get regrasDoResponsavelNaoAceitamToken => '监护人规则不接受紧急令牌。';
+
+  @override
+  String get winFirefoxExtensaoAssinadaAusente => 'Firefox：缺少已签名的扩展';
+
+  @override
+  String get extensaoAusenteNotifTitulo => '缺少 Chronos 扩展';
+
+  @override
+  String extensaoAusenteNotifCorpo(String navegador) {
+    return '$navegador 中缺少 Chronos 扩展。请重新安装后再使用此浏览器。';
+  }
+
+  @override
+  String get extensaoAusenteNotifBotao => '重新安装扩展';
+
+  @override
+  String get respiroSemExtensaoNotifCorpo =>
+      '请在安装了 Chronos 扩展的浏览器中打开此网站，以完成缓冲呼吸。';
+
+  @override
+  String extensaoDesatualizadaNo(String navegador) {
+    return '$navegador 中的扩展已过期';
+  }
+
+  @override
+  String extensaoDesatualizadaNoVersao(
+    String navegador,
+    String reported,
+    String expected,
+  ) {
+    return '$navegador 中的扩展已过期（v$reported → v$expected）';
+  }
+
+  @override
+  String portaOcupadaAviso(int porta) {
+    return '端口 $porta 被其他程序占用。在端口释放之前，浏览器拦截处于关闭状态。';
+  }
+
+  @override
+  String get dadosDanificadosTitulo => 'Chronos 数据已损坏';
+
+  @override
+  String get dadosDanificadosSubtitulo => '无法安全打开数据库。请在下方选择恢复或重新开始。';
+
+  @override
+  String dadosDanificadosMotivo(String motivo) {
+    return '原因：$motivo';
+  }
+
+  @override
+  String dadosDanificadosArquivo(String caminho) {
+    return '文件：$caminho';
+  }
+
+  @override
+  String dadosDanificadosBackupDisponivel(String data) {
+    return '可用备份：$data';
+  }
+
+  @override
+  String get dadosDanificadosRestaurar => '恢复自动备份';
+
+  @override
+  String get dadosDanificadosComecarDoZero => '重新开始';
+
+  @override
+  String get dadosDanificadosConfirmarTitulo => '重新开始？';
+
+  @override
+  String dadosDanificadosConfirmarMensagem(String caminho) {
+    return '此设备上的规则和历史记录将丢失；损坏的文件保存在 $caminho。';
+  }
+
+  @override
+  String get dadosDanificadosCancelar => '取消';
+
+  @override
+  String dadosDanificadosAindaInacessivel(String motivo) {
+    return '仍无法打开数据库（$motivo）。';
+  }
+
+  @override
+  String get dadosDanificadosTentarDeNovo => '重试';
+
+  @override
+  String dadosDanificadosProtecaoAbComData(String data) {
+    return '防绕过开启期间不可用（直到 $data）。';
+  }
+
+  @override
+  String get dadosDanificadosProtecaoAb => '防绕过开启期间不可用。';
+
+  @override
+  String get dadosDanificadosProtecaoParental => '请联系监护人。';
+
+  @override
+  String get dadosDanificadosProtecaoDesconhecida => '不可用：无法确认保护已关闭。';
+
+  @override
+  String get dadosDanificadosRegrasAtivas => '在恢复之前，你的规则仍然有效，配额减半。';
+
+  @override
+  String sitesAdicionados(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '已添加 $count 个网站',
+      one: '已添加 1 个网站',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String sitesAdicionadosComRepetidos(int added, int duplicates) {
+    String _temp0 = intl.Intl.pluralLogic(
+      added,
+      locale: localeName,
+      other: '已添加 $added 个网站',
+      one: '已添加 1 个网站',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      duplicates,
+      locale: localeName,
+      other: '忽略 $duplicates 个重复项',
+      one: '忽略 1 个重复项',
+    );
+    return '$_temp0（$_temp1）';
+  }
+
+  @override
+  String nenhumSiteNovoRepetidosIgnorados(int duplicates) {
+    String _temp0 = intl.Intl.pluralLogic(
+      duplicates,
+      locale: localeName,
+      other: '忽略 $duplicates 个重复项',
+      one: '忽略 1 个重复项',
+    );
+    return '没有新网站（$_temp0）';
+  }
+
+  @override
+  String get fusoHorario => '时区';
+
+  @override
+  String chronosUsaOFuso(String tz) {
+    return 'Chronos 使用时区 $tz';
+  }
+
+  @override
+  String sistemaEstaEmFuso(String tz) {
+    return '系统时区为 $tz';
+  }
+
+  @override
+  String usarFusoDoSistema(String tz) {
+    return '使用系统时区（$tz）';
+  }
+
+  @override
+  String get fusoAlterado => '时区已更改';
+
+  @override
+  String get semEspacoContinuaContando => '磁盘空间不足：Chronos 会继续记录你的使用时间。';
+
+  @override
+  String get chronosNaoPodeBloquearASiMesmo => 'Chronos 不能拦截自己。';
+
+  @override
+  String get padrao => 'Padrão';
+
+  @override
+  String get buscarSimboloHint => 'Buscar símbolo...';
+
+  @override
+  String get nenhumSimboloEncontrado => 'Nenhum símbolo encontrado';
+
+  @override
+  String get categoriaIconeVideo => 'Vídeo';
+
+  @override
+  String get categoriaIconeSocial => 'Social';
+
+  @override
+  String get categoriaIconeMensagens => 'Mensagens';
+
+  @override
+  String get categoriaIconeEstudo => 'Estudo';
+
+  @override
+  String get categoriaIconeTrabalho => 'Trabalho';
+
+  @override
+  String get categoriaIconeAudio => 'Áudio';
+
+  @override
+  String get categoriaIconeCompras => 'Compras';
+
+  @override
+  String get categoriaIconeVida => 'Vida';
+
+  @override
+  String get iconeJogosConsole => 'Jogos / Console';
+
+  @override
+  String get iconeFliperamaSciFi => 'Fliperama / Sci-Fi';
+
+  @override
+  String get iconeCassinoSorte => 'Cassino / Sorte';
+
+  @override
+  String get iconeRobosIa => 'Robôs / IA';
+
+  @override
+  String get iconePuzzlePassatempo => 'Puzzle / Passatempo';
+
+  @override
+  String get iconeCinemaFilmes => 'Cinema / Filmes';
+
+  @override
+  String get iconeTvSeries => 'TV / Séries';
+
+  @override
+  String get iconeVideoPlayer => 'Vídeo / Player';
+
+  @override
+  String get iconeStreamingAoVivo => 'Streaming ao vivo';
+
+  @override
+  String get iconeYoutube => 'YouTube';
+
+  @override
+  String get iconeWebNavegador => 'Web / Navegador';
+
+  @override
+  String get iconeRedesSociais => 'Redes Sociais';
+
+  @override
+  String get iconeFotosInstagram => 'Fotos / Instagram';
+
+  @override
+  String get iconeCurtidasReacoes => 'Curtidas / Reações';
+
+  @override
+  String get iconeHashtagTendencias => 'Hashtag / Tendências';
+
+  @override
+  String get iconeMencioneUsuarios => 'Mencione / Usuários';
+
+  @override
+  String get iconeChatMensagens => 'Chat / Mensagens';
+
+  @override
+  String get iconeForunsConversas => 'Fóruns / Conversas';
+
+  @override
+  String get iconeEmailNotificacoes => 'E-mail / Notificações';
+
+  @override
+  String get iconeChamadasVoz => 'Chamadas / Voz';
+
+  @override
+  String get iconeAulasFaculdade => 'Aulas / Faculdade';
+
+  @override
+  String get iconeLeituraLivros => 'Leitura / Livros';
+
+  @override
+  String get iconeBiblioteca => 'Biblioteca';
+
+  @override
+  String get iconePesquisaMente => 'Pesquisa / Mente';
+
+  @override
+  String get iconeCalculoExatas => 'Cálculo / Exatas';
+
+  @override
+  String get iconeTrabalhoNegocios => 'Trabalho / Negócios';
+
+  @override
+  String get iconeComputadorMonitor => 'Computador / Monitor';
+
+  @override
+  String get iconeNotebook => 'Notebook';
+
+  @override
+  String get iconeTerminalCli => 'Terminal / CLI';
+
+  @override
+  String get iconeProgramacaoCodigo => 'Programação / Código';
+
+  @override
+  String get iconeFerramentasSuporte => 'Ferramentas / Suporte';
+
+  @override
+  String get iconeNotasRedacao => 'Notas / Redação';
+
+  @override
+  String get iconeMusica => 'Música';
+
+  @override
+  String get iconeFonesAudio => 'Fones / Áudio';
+
+  @override
+  String get iconeRadioNoticias => 'Rádio / Notícias';
+
+  @override
+  String get iconePodcasts => 'Podcasts';
+
+  @override
+  String get iconeVozSom => 'Voz / Som';
+
+  @override
+  String get iconeCarrinhoEcommerce => 'Carrinho / E-commerce';
+
+  @override
+  String get iconeSacolaVarejo => 'Sacola / Varejo';
+
+  @override
+  String get iconeLojasVitrine => 'Lojas / Vitrine';
+
+  @override
+  String get iconeCartaoFinancas => 'Cartão / Finanças';
+
+  @override
+  String get iconeNoticiasImprensa => 'Notícias / Imprensa';
+
+  @override
+  String get iconeArtigosTextos => 'Artigos / Textos';
+
+  @override
+  String get iconeCronometroPomodoro => 'Cronômetro / Pomodoro';
+
+  @override
+  String get iconeAlarmeDespertador => 'Alarme / Despertador';
+
+  @override
+  String get iconeArteDesign => 'Arte / Design';
+
+  @override
+  String get iconeExerciciosTreino => 'Exercícios / Treino';
+
+  @override
+  String get iconeCafePausa => 'Café / Pausa';
+
+  @override
+  String get iconeComidaRestaurantes => 'Comida / Restaurantes';
+
+  @override
+  String get iconeViagensVoos => 'Viagens / Voos';
+
+  @override
+  String get iconeExploracaoTurismo => 'Exploração / Turismo';
+
+  @override
+  String get iconeSaudeBemEstar => 'Saúde / Bem-Estar';
+
+  @override
+  String get iconeCriatividadeDestaque => 'Criatividade / Destaque';
+
+  @override
+  String extensaoDescompactadaPronta(String version, String extensionId) {
+    return 'Extensão descompactada v$version ($extensionId) pronta.';
+  }
+
+  @override
+  String pacotesCrxXpiProntos(String version, String extensionId) {
+    return 'Pacotes CRX3 v$version ($extensionId) e XPI prontos.';
+  }
+
+  @override
+  String get raizProjetoNaoEncontradaExtensao =>
+      'Raiz do projeto não encontrada para chronos_extension.';
+
+  @override
+  String diretorioExtensaoNaoEncontrado(String path) {
+    return 'Diretório da extensão não encontrado: $path';
+  }
+
+  @override
+  String get falhaCompactarPacoteExtensao =>
+      'Falha ao compactar pacote da extensão.';
+
+  @override
+  String pacotesLojasGeradosComSucesso(String version) {
+    return 'Pacotes das lojas gerados com sucesso para v$version.';
+  }
+
+  @override
+  String get politicasPrivacidadeSincronizadas =>
+      'Políticas de privacidade sincronizadas.';
+
+  @override
+  String get firefoxPolicyPipeSoWindows =>
+      'applyFirefoxPolicy via pipe disponível apenas no Windows.';
+
+  @override
+  String get politicasLojasSoWindows =>
+      'Políticas das lojas disponíveis apenas no Windows.';
+
+  @override
+  String get atualizacaoServicoSoWindows =>
+      'Atualização via serviço disponível apenas no Windows.';
+
+  @override
+  String get contratoAdminSoLinuxWindows =>
+      'Contrato de administrador disponível apenas no Linux e Windows.';
+
+  @override
+  String get novidades => 'Novidades';
+
+  @override
+  String get semNovidades => 'Sem novidades';
+
+  @override
+  String get versaoDeDesenvolvimento => 'Versão de desenvolvimento';
+
+  @override
+  String get versaoInstalada => 'instalada';
+
+  @override
+  String get novidadesDestaVersao => 'Veja as novidades desta versão';
+
+  @override
+  String get versaoDesconhecida => 'versão desconhecida';
+
+  @override
+  String get atualizeEsteAparelho => 'Atualize este aparelho';
+
+  @override
+  String get aparelhosDaFamilia => 'Aparelhos da família';
+
+  @override
+  String get aparelhosDaFamiliaSubtitulo =>
+      'Todos os aparelhos de cada filho. Ao parear um aparelho, os outros do mesmo filho entram sozinhos quando ficarem online.';
+
+  @override
+  String get aguardandoAparelhoFicarOnline =>
+      'Aguardando o aparelho ficar online';
+
+  @override
+  String get saiuDoControleParental => 'Saiu do controle parental';
+
+  @override
+  String get pendenteParearDiretoDica =>
+      'Ele entra sozinho na próxima sincronização. Se não entrar (aparelho sem nuvem ou versão antiga), pareie direto.';
+
+  @override
+  String get nuncaSincronizou => 'Ainda não sincronizou';
+
+  @override
+  String get antiBurlaDoResponsavel => 'Anti-Burla do responsável';
+
+  @override
+  String get antiBurlaDoResponsavelExplicacao =>
+      'Este aparelho está no controle parental. Só o responsável desliga o Anti-Burla, com a senha dele.';
+
+  @override
+  String get desligarComSenhaDoResponsavel =>
+      'Desligar com a senha do responsável';
+
+  @override
+  String get senhaDoResponsavel => 'Senha do responsável';
+
+  @override
+  String get janelaInicioIgualFim =>
+      'O início e o fim da janela de horário não podem ser iguais.';
+
+  @override
+  String familiaPessoasSubtitulo(String provedor) {
+    return 'Pessoas e os aparelhos de cada uma · nuvem da família: $provedor';
+  }
+
+  @override
+  String get familiaPessoasSubtituloSemNuvem =>
+      'Pessoas e os aparelhos de cada uma';
+
+  @override
+  String get familiaTituloPessoas => 'Família';
+
+  @override
+  String get convidarAparelho => 'Convidar aparelho';
+
+  @override
+  String get dependentes => 'Dependentes';
+
+  @override
+  String get responsaveis => 'Responsáveis';
+
+  @override
+  String get responsaveisDesc =>
+      'Todos veem as mesmas pessoas e regras. Cada um destrava os aparelhos com a própria senha.';
+
+  @override
+  String get novaPessoa => 'Nova pessoa';
+
+  @override
+  String pessoaResumo(int n, String tempo) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n aparelhos',
+      one: '1 aparelho',
+      zero: 'Nenhum aparelho',
+    );
+    return '$_temp0 · uso hoje $tempo';
+  }
+
+  @override
+  String alertasChip(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n alertas',
+      one: '1 alerta',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get tudoCerto => 'Tudo certo';
+
+  @override
+  String alertasNovosBanner(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n alertas novos',
+      one: '1 alerta novo',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get verAlertas => 'Ver alertas';
+
+  @override
+  String get voceSufixo => '(você)';
+
+  @override
+  String get aparelhosSemPessoa => 'Aparelhos sem pessoa';
+
+  @override
+  String get aparelhosSemPessoaDesc =>
+      'Mova cada aparelho para a pessoa que usa ele.';
+
+  @override
+  String get moverParaPessoa => 'Mover para…';
+
+  @override
+  String get semPessoa => 'Sem pessoa';
+
+  @override
+  String get desconectado => 'Desconectado';
+
+  @override
+  String get reconectar => 'Reconectar';
+
+  @override
+  String get excluir => 'Excluir';
+
+  @override
+  String get excluirAparelho => 'Excluir aparelho';
+
+  @override
+  String excluirAparelhoConfirmar(String nome) {
+    return 'Excluir $nome da lista? Para ele voltar, será preciso parear de novo.';
+  }
+
+  @override
+  String get nomeDaPessoa => 'Nome da pessoa';
+
+  @override
+  String get nenhumDependenteAinda =>
+      'Nenhum dependente ainda. Crie uma pessoa e mova os aparelhos dela para cá, ou convide um aparelho.';
+
+  @override
+  String get renomearPessoa => 'Renomear pessoa';
+
+  @override
+  String get excluirPessoa => 'Excluir pessoa';
+
+  @override
+  String excluirPessoaConfirmar(String nome) {
+    return 'Excluir $nome? Os aparelhos voltam para “Aparelhos sem pessoa”; as regras continuam.';
+  }
+
+  @override
+  String get papelDependente => 'Dependente';
+
+  @override
+  String adicionarAparelhoDe(String nome) {
+    return 'Adicionar aparelho de $nome';
+  }
+
+  @override
+  String novaRegraPara(String nome) {
+    return 'Nova regra para $nome';
+  }
+
+  @override
+  String get aparelhosDaPessoa => 'Aparelhos';
+
+  @override
+  String regrasDe(String nome) {
+    return 'Regras de $nome';
+  }
+
+  @override
+  String criadaPor(String nome) {
+    return 'Criada por $nome';
+  }
+
+  @override
+  String get nenhumAparelhoDaPessoa =>
+      'Nenhum aparelho ainda. Adicione um aparelho ou mova um aparelho sem pessoa para cá.';
+
+  @override
+  String nenhumaRegraDaPessoa(String nome) {
+    return 'Nenhuma regra para $nome ainda.';
+  }
+
+  @override
+  String get naoFoiPossivelCarregarPessoas =>
+      'Não foi possível carregar as pessoas da família.';
+
+  @override
+  String get convidarParaFamilia => 'Convidar para a família';
+
+  @override
+  String get conviteParaQuem => 'Para quem é o aparelho?';
+
+  @override
+  String get conviteOutroResponsavel => 'Outro responsável';
+
+  @override
+  String get sairDaFamilia => 'Sair da família';
+
+  @override
+  String get sairDaFamiliaConfirmar =>
+      'Este aparelho deixa de ser responsável: os outros responsáveis e os aparelhos da família são avisados e ele volta ao início (sem regras da família). Os outros responsáveis continuam cuidando da família.';
+
+  @override
+  String get conviteResponsavelAviso =>
+      'Quem entrar como responsável terá os mesmos poderes que você (convidar, aprovar, criar e afrouxar regras), menos tirar você da família.';
+
+  @override
+  String get conviteSenhaPropria => 'Sua senha de responsável';
+
+  @override
+  String get conviteSenhaPropriaDesc =>
+      'Este convite é para entrar como responsável. Crie a sua própria senha (pelo menos 4 caracteres): ela destrava os aparelhos da família.';
+
+  @override
+  String get conviteGerar => 'Gerar convite';
+
+  @override
+  String get conviteComoUsar =>
+      'No aparelho novo, abra o Chronos, toque em \"Tenho um convite\", cole o link (ou leia o QR) e digite o código.';
+
+  @override
+  String get conviteCodigoTitulo =>
+      'Código: diga em voz alta, não mande junto com o link';
+
+  @override
+  String get conviteCopiarLink => 'Copiar link';
+
+  @override
+  String get conviteLinkCopiado => 'Link copiado';
+
+  @override
+  String conviteValeAte(String hora) {
+    return 'Vale até $hora';
+  }
+
+  @override
+  String get conviteVencido => 'Este convite venceu. Gere outro.';
+
+  @override
+  String get conviteAguardandoPedido =>
+      'Aguardando o aparelho pedir para entrar…';
+
+  @override
+  String get convitePedidoTitulo => 'Pedido para entrar';
+
+  @override
+  String convitePedidoDe(String aparelho, String pessoa) {
+    return '$aparelho quer entrar como aparelho de $pessoa.';
+  }
+
+  @override
+  String convitePedidoResponsavel(String aparelho) {
+    return '$aparelho quer entrar como responsável (mesmos poderes que você).';
+  }
+
+  @override
+  String get conviteNomeDoAparelho => 'Nome do aparelho';
+
+  @override
+  String get aprovar => 'Aprovar';
+
+  @override
+  String get recusar => 'Recusar';
+
+  @override
+  String conviteAprovado(String nome) {
+    return '$nome entrou na família.';
+  }
+
+  @override
+  String get conviteRecusado => 'Pedido recusado.';
+
+  @override
+  String get conviteParearPelaRede => 'Parear pela mesma rede (alternativa)';
+
+  @override
+  String get conviteSemDependentes =>
+      'Crie primeiro a pessoa para quem é o aparelho (Nova pessoa).';
+
+  @override
+  String pedidosParaEntrar(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n pedidos para entrar na família',
+      one: '1 pedido para entrar na família',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get tenhoUmConvite => 'Tenho um convite';
+
+  @override
+  String get entrarComConvite => 'Entrar na família com convite';
+
+  @override
+  String get conviteLinkCampo => 'Link do convite';
+
+  @override
+  String get conviteLinkHint => 'Cole o link que o responsável mandou';
+
+  @override
+  String get conviteCodigoCampo => 'Código de 8 dígitos';
+
+  @override
+  String get conviteLerQr => 'Ler o QR do convite';
+
+  @override
+  String get enviarPedido => 'Enviar pedido';
+
+  @override
+  String conviteAguardandoAprovacao(String nome) {
+    return 'Aguardando $nome aprovar este aparelho…';
+  }
+
+  @override
+  String get conviteEntrou => 'Pronto! Este aparelho entrou na família.';
+
+  @override
+  String conviteEntrouDe(String pessoa) {
+    return 'Pronto! Este aparelho agora é de $pessoa.';
+  }
+
+  @override
+  String get conviteFoiRecusado => 'O responsável recusou o pedido.';
+
+  @override
+  String get cancelarPedido => 'Cancelar pedido';
+
+  @override
+  String get verPedido => 'Ver pedido';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -4838,6 +6767,20 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get ativarGuardViaPolkit1Clique => '通過 Polkit 開啟 Guard（一鍵）';
 
   @override
+  String get ativarGuardWindows1Clique => '開啟保護（一鍵，需要管理員許可權）';
+
+  @override
+  String get atualizarGuardWindows1Clique => '更新保護（一鍵，需要管理員許可權）';
+
+  @override
+  String get guardWindowsGravaPoliticas =>
+      'Chronos 保護會在 Windows 登錄檔中寫入系統策略（需要管理員許可權），防止手動解除安裝和無痕瀏覽。點選下方按鈕一鍵開啟。';
+
+  @override
+  String get guardWindowsEtapaConfigura =>
+      '此步驟會在 Windows 登錄檔中寫入瀏覽器官方策略，並安裝 Chronos 保護服務，鎖定擴充套件以防繞過。';
+
+  @override
   String get modoDoAplicativoCadastro => '應用模式與設定';
 
   @override
@@ -5900,6 +7843,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get motivoQuota => '今天的時間額度已用完。';
 
   @override
+  String get motivoAdulto => '成人內容始終被攔截。';
+
+  @override
   String get motivoJanela => '當前時段已被遮蔽。';
 
   @override
@@ -6517,11 +8463,11 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get contratoAdminDescricaoSelfControl =>
-      '確認後，在防繞過啟用期间，Chronos Guard 会暂时限制你的管理員權限（將你的帳戶移出 wheel/sudo 等管理員組）。日常維護仍然允許（系統更新、掛載磁碟、網路、印表機和常用服務）。完整 root 權限（su、sudo -i、以 root 執行編輯器）以及对 Chronos 的變更將被阻止。完成挑戰或核彈模式到期後，原有權限会自动恢復。';
+      '確認後，在防繞過啟用期間，Chronos Guard 會暫時限制你的管理員權限（將你的帳戶移出 wheel/sudo 等管理員組）。日常維護仍然允許（系統更新、掛載磁碟、網路、印表機和常用服務）。完整 root 權限（su、sudo -i、以 root 執行編輯器）以及對 Chronos 的變更將被阻止。完成挑戰或核彈模式到期後，原有權限會自動恢復。';
 
   @override
   String get contratoAdminDescricaoParental =>
-      '確認後，在家长協議期间，Chronos Guard 会限制此帳戶的管理員權限。日常維護仍然允許（系統更新、掛載磁碟、網路、印表機和常用服務）。只有在監護人授權後才会解除。';
+      '確認後，在家長協議期間，Chronos Guard 會限制此帳戶的管理員權限。日常維護仍然允許（系統更新、掛載磁碟、網路、印表機和常用服務）。只有在監護人授權後纔會解除。';
 
   @override
   String get contratoAdminAvisoSenha => '系統將只詢問一次管理員密碼（Chronos 從不儲存它）。';
@@ -6531,7 +8477,7 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get contratoAdminGuardAusente =>
-      'Chronos Guard 尚未安裝；防繞過將在不限制系統管理員權限的情况下啟用。';
+      'Chronos Guard 尚未安裝；防繞過將在不限制系統管理員權限的情況下啟用。';
 
   @override
   String get contratoAdminAplicado => '管理員協議已套用。';
@@ -6570,17 +8516,22 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
       '在螢幕共享期間焦點視窗處於全螢幕狀態時自動隱藏膠囊。';
 
   @override
-  String get adicionarItensAListaBranca => '添加项目到白名单';
+  String get adicionarItensAListaBranca => '添加項目到白名單';
 
   @override
-  String get itensDaListaBranca => '白名单项目';
+  String get itensDaListaBranca => '白名單項目';
 
   @override
-  String get nenhumItemNaListaBranca => '白名单中没有项目。\n白名单中的应用程序和网站受到保护，不会被阻止或终止。';
+  String get nenhumItemNaListaBranca => '白名單中沒有項目。\n白名單中的應用程序和網站受到保護，不會被阻止或終止。';
 
   @override
-  String homeStreakLabel(Object best, Object current) {
-    return '🔥 连续达成目标 $current 天 · 纪录 $best';
+  String homeStreakLabel(int current, int best) {
+    String _temp0 = intl.Intl.pluralLogic(
+      current,
+      locale: localeName,
+      other: '🔥 連續達成目標 $current 天 · 紀錄 $best',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -6658,4 +8609,1307 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get tonsDeCinzaManualResumo => '手動';
+
+  @override
+  String get bloqueioBadge => 'CHRONOS • 已封鎖';
+
+  @override
+  String get voltarParaInicio => '返回主畫面';
+
+  @override
+  String get bloqueioManualAtivo => '手動封鎖已開啟';
+
+  @override
+  String get foraDoHorarioPermitido => '不在允許時段內';
+
+  @override
+  String get ateOFimDoCicloDeFoco => '直到專注週期結束';
+
+  @override
+  String liberaEm(String tempo) {
+    return '$tempo後解鎖';
+  }
+
+  @override
+  String get appBloqueadoFallback => '已封鎖的應用程式';
+
+  @override
+  String get bloqueadoPelasRegras => '已被 Chronos 規則封鎖。';
+
+  @override
+  String get androidPermissoesTitulo => 'Android 權限';
+
+  @override
+  String androidPermissoesProgresso(int atual, int total) {
+    return '第 $atual 項權限，共 $total 項';
+  }
+
+  @override
+  String get androidPermStatusFeito => '已完成';
+
+  @override
+  String get androidPermStatusFalta => '未開啟';
+
+  @override
+  String get androidPermAbrirConfig => '開啟權限設定';
+
+  @override
+  String get androidPermVerificarNovamente => '重新檢查';
+
+  @override
+  String get androidPermPularPorEnquanto => '下一步';
+
+  @override
+  String get androidPermConcluir => '完成設定';
+
+  @override
+  String get androidPermAcessibilidadeTitulo => '無障礙服務';
+
+  @override
+  String get androidPermAcessibilidadeDesc =>
+      '允許 Chronos 即時辨識目前開啟的應用程式或網站，並在限額耗盡時立即顯示封鎖畫面。';
+
+  @override
+  String get androidPermSemAcessibilidadeAviso =>
+      '未開啟無障礙服務時，Chronos 僅會記錄使用時間，無法封鎖應用程式或網站。';
+
+  @override
+  String get androidPermUsoTitulo => '使用情況存取權限';
+
+  @override
+  String get androidPermUsoDesc => '讀取每日應用程式使用統計資料，以在背景維持準確的螢幕時間計算。';
+
+  @override
+  String get androidPermNotifTitulo => '通知權限 (Android 13+)';
+
+  @override
+  String get androidPermNotifDesc => '維持背景監控服務運作，並顯示剩餘時間與防繞過提醒。';
+
+  @override
+  String get androidPermBateriaTitulo => '忽略電池最佳化';
+
+  @override
+  String get androidPermBateriaDesc => '防止 Android 在裝置休眠時終止 Chronos 監控服務。';
+
+  @override
+  String get androidPermVpnTitulo => '本機 VPN（DNS 過濾）';
+
+  @override
+  String get androidPermVpnDesc => '透過本機 DNS 封鎖受限網域，不會將流量傳送至外部伺服器。';
+
+  @override
+  String get androidPermDeviceAdminTitulo => '裝置管理員';
+
+  @override
+  String get androidPermDeviceAdminDesc => '在防繞過或家長控制開啟期間防止解除安裝 Chronos。';
+
+  @override
+  String get androidContinuarParaPermissoes => '繼續設定權限';
+
+  @override
+  String get androidContinuar => '繼續';
+
+  @override
+  String get androidParentalProtecaoTitulo => '家長裝置保護模式';
+
+  @override
+  String get androidParentalProtecaoDesc => '為此受監管裝置選擇保護等級。';
+
+  @override
+  String get androidDeviceAdminOpcaoTitulo => '裝置管理員（預設）';
+
+  @override
+  String get androidDeviceAdminOpcaoDesc => '無需重設裝置。在防繞過開啟期間防止解除安裝。';
+
+  @override
+  String get androidDeviceOwnerOpcaoTitulo => '裝置擁有者（強保護）';
+
+  @override
+  String get androidDeviceOwnerOpcaoDesc =>
+      '需要已恢復原廠且無帳號的裝置。家長模式期間阻止解除安裝、安全模式、恢復原廠設定及新增使用者。';
+
+  @override
+  String get androidDeviceOwnerAtivoBadge => '此裝置已啟用裝置擁有者';
+
+  @override
+  String get androidDeviceOwnerInativoBadge => '尚未設定裝置擁有者';
+
+  @override
+  String get androidDeviceOwnerGuiaTitulo => '啟用裝置擁有者步驟指南';
+
+  @override
+  String get androidDeviceOwnerPasso1 =>
+      '1. 使用剛恢復原廠設定的裝置，或在系統設定中移除所有 Google 帳號及其他使用者。';
+
+  @override
+  String get androidDeviceOwnerPasso2 => '2. 在開發人員選項中開啟 USB 偵錯，並將裝置連接至電腦。';
+
+  @override
+  String get androidDeviceOwnerPasso3 => '3. 在電腦終端機執行以下指令（需安裝 ADB）：';
+
+  @override
+  String get androidDeviceOwnerPasso4 => '4. 完成後點擊下方的「重新檢查」。';
+
+  @override
+  String get androidComandoAdbCopiado => 'ADB 指令已複製！';
+
+  @override
+  String get androidFirefoxPairingTitulo => 'Firefox 擴充功能配對';
+
+  @override
+  String get androidFirefoxPairingDesc =>
+      '在 Android 上，Chronos 本機 API 需要此金鑰權杖來授權 Firefox 擴充功能。';
+
+  @override
+  String get androidFirefoxPairingInstrucoes =>
+      '1. 在 Firefox for Android 中安裝 Chronos 擴充功能。\n2. 開啟 Chronos 擴充功能彈窗並點擊 \"Token\"。\n3. 貼上下方權杖並點擊配對。';
+
+  @override
+  String get androidMostrarToken => '顯示權杖';
+
+  @override
+  String get androidOcultarToken => '隱藏權杖';
+
+  @override
+  String get androidCopiarToken => '複製權杖';
+
+  @override
+  String get androidTokenCopiado => '權杖已複製到剪貼簿！';
+
+  @override
+  String get androidTokenCarregando => '正在產生本機權杖...';
+
+  @override
+  String get winContratoAdminDescricaoSelfControl =>
+      '確認後，Chronos Guard 將在防繞過開啟期間限制 Windows 管理員權限（將一般帳戶從 Administrators 群組移除、停用內建 Administrator 帳戶並將 UAC 設為自動拒絕提權）。限制將於下次登入時生效，並在 60 秒後自動登出目前工作階段。Chronos 更新將繼續透過系統服務執行。完成挑戰或強力鎖定模式到期後，將還原原有權限。';
+
+  @override
+  String get winContratoAdminDescricaoParental =>
+      '確認後，Chronos Guard 將在家長契約期間移除此 Windows 帳戶的管理員權限（另一個管理員帳戶將保持啟用）。變更將於下次登入時生效，並在 60 秒後自動登出。僅可透過監護人權杖解除。';
+
+  @override
+  String get winContratoAdminAvisoLogoff =>
+      'Chronos Guard 服務將在不彈出密碼視窗的情況下套用契約，並啟動 60 秒自動登出倒數。繼續前請先儲存您的工作。';
+
+  @override
+  String get winContratoAdminGuardAusente =>
+      'Chronos Guard 服務未執行；應用程式內防繞過將會開啟，但不會套用 Windows 管理員權限限制。';
+
+  @override
+  String get winTokenResponsavelLabel => '監護人權杖';
+
+  @override
+  String get winTokenResponsavelHint => '請輸入監護人秘密權杖';
+
+  @override
+  String get winTokenResponsavelObrigatorio => '請輸入家長契約所需的監護人權杖。';
+
+  @override
+  String get winContratoParentalAtivoTitulo => '家長管理員契約已生效';
+
+  @override
+  String get winContratoParentalAtivoDesc =>
+      '若要在 Windows 上結束家長契約並還原管理員權限，請輸入監護人權杖。';
+
+  @override
+  String get winLiberarContratoAdmin => '解除管理員契約';
+
+  @override
+  String get winContratoAdminLiberado => '管理員契約已解除，原有權限已還原。';
+
+  @override
+  String get winLogoffDialogTitulo => '管理員契約已啟用';
+
+  @override
+  String get winLogoffDialogDesc =>
+      '管理員權限限制將於下次登入時生效。請立即儲存您的工作：Chronos Guard 將自動登出受影響的工作階段。';
+
+  @override
+  String winLogoffCountdown(Object p0) {
+    return '將於 $p0 秒後強制登出';
+  }
+
+  @override
+  String get winIstoRemoveOChronosDoComputador =>
+      '此操作將從電腦移除 Chronos：應用程式、瀏覽器擴充功能政策、Chronos Guard 服務及開機自動啟動（Windows 可能會要求 UAC 確認）。';
+
+  @override
+  String get winDesinstaladorConcluidoLimpezaGuard =>
+      'Chronos Guard 政策已移除。如果應用程式仍在系統中，請在 Windows 設定 > 應用程式中解除安裝。';
+
+  @override
+  String get winProtegidoPorPoliticaFirefox =>
+      '已透過 Chronos Guard 服務套用企業政策 (policies.json) 保護。';
+
+  @override
+  String get winPoliticasAplicadasPeloServico =>
+      '在 Windows 上，Chronos Guard 服務會直接套用 Chrome/Edge 商店政策與 Firefox policies.json，無需 sudo 或終端機指令。';
+
+  @override
+  String get winReaplicarPoliticasServico => '透過服務重新套用政策';
+
+  @override
+  String get winNavegadoresConfiguradosGuard =>
+      'Chronos Guard 服務已套用 Chrome/Edge 商店政策及 Firefox 政策！';
+
+  @override
+  String winFalhaComunicacaoServico(Object p0) {
+    return '與 Chronos Guard 服務通訊失敗：$p0';
+  }
+
+  @override
+  String get parentalPinDialogTitulo => '家長授權';
+
+  @override
+  String get parentalPinDialogDesc => '若要在家長模式下切換模式或重新設定，請輸入監護人的配對 PIN 碼或主密碼。';
+
+  @override
+  String get parentalPinDialogLabel => '家長 PIN 碼或密碼';
+
+  @override
+  String get parentalPinConfirmar => '確認';
+
+  @override
+  String get parentalPinObrigatorio => '請輸入家長 PIN 碼或密碼。';
+
+  @override
+  String get parentalPinIncorreto => 'PIN 碼或密碼錯誤。限制仍然有效。';
+
+  @override
+  String get resetBloqueadoNukeAtivo => '核彈模式已開啟：鎖定期間無法切換模式或重新設定。';
+
+  @override
+  String get resetBloqueadoAntiBurlaAtivo => '請先完成防繞過挑戰，再切換模式或重新設定。';
+
+  @override
+  String get tonsDeCinzaAlcanceAparelhoInteiro => '整台裝置';
+
+  @override
+  String get tonsDeCinzaAparelhoIndisponivel => '整台裝置灰階僅在電腦上可用。';
+
+  @override
+  String get protecaoPorDnsAparelhoInteiro => 'DNS 保護（整台裝置）';
+
+  @override
+  String get oDnsFamiliaPassaAValerAparelho =>
+      '家庭 DNS 將套用至整台裝置。這可能會影響某些封鎖外部 DNS 或本地服務的應用程式與網路。\n\n如果防作弊已啟用，稍後關閉可能需要授權。';
+
+  @override
+  String get disponivelApenasNoComputador => '僅在電腦上可用';
+
+  @override
+  String get funcionaApenasNoFirefoxAndroidComExtensao =>
+      '僅在安裝了擴充功能的 Firefox Android 版中有效';
+
+  @override
+  String get filtrosFocoAvisoAndroid =>
+      '在 Android 上，頁面過濾器（Shorts、Reels、評論、動態消息和網頁灰階）僅在安裝了 Chronos 擴充功能的 Firefox Android 版中有效。對整台裝置的網站與應用程式通用封鎖依然有效。';
+
+  @override
+  String get extensaoProtecaoAndroidDesc =>
+      '在 Android 上，網站與應用程式封鎖透過無障礙服務和 DNS VPN 原生運作。詳細頁面過濾器在安裝了擴充功能的 Firefox Android 版中有效。';
+
+  @override
+  String get tonsDeCinzaAndroidAproximacao =>
+      '目前透過無障礙半透明灰色遮罩近似實現灰階模式。若需 Android 系統級真實灰階濾鏡，請啟用裝置擁有者或透過 ADB 授予 WRITE_SECURE_SETTINGS。';
+
+  @override
+  String get tonsDeCinzaAndroidFiltroSistemaAtivo =>
+      '系統色彩濾鏡已啟用（accessibility_display_daltonizer）。';
+
+  @override
+  String get tonsDeCinzaAndroidComandoAdb =>
+      'adb shell pm grant io.github.danielwu05.chronos android.permission.WRITE_SECURE_SETTINGS';
+
+  @override
+  String get tonsDeCinzaAndroidSemAcessibilidade =>
+      '請啟用 Chronos 無障礙服務（或授予 WRITE_SECURE_SETTINGS / 裝置擁有者）以套用全螢幕灰階模式。';
+
+  @override
+  String get tonsDeCinzaAndroidAdbTitulo => '解鎖真正的灰度（一次，通過 ADB）';
+
+  @override
+  String get tonsDeCinzaAndroidAdbPassos =>
+      '1. 在 Android 開發者選項中開啟 USB 除錯並連線電腦。\n2. 在電腦終端中執行一次：\n3. 點選下方的“檢查”。';
+
+  @override
+  String get tonsDeCinzaAndroidVerificar => '檢查';
+
+  @override
+  String get tonsDeCinzaAndroidComandoCopiado => 'ADB 命令已複製。';
+
+  @override
+  String get tonsDeCinzaAndroidPermissaoAtiva => '許可權已確認！真正的灰度已解鎖。';
+
+  @override
+  String get tonsDeCinzaAndroidPermissaoPendente =>
+      '尚未授予許可權。請執行 ADB 命令後點擊“檢查”。';
+
+  @override
+  String get continuar => '繼續';
+
+  @override
+  String get salvarRegra => '儲存規則';
+
+  @override
+  String get winLojasOuPacote => '商店 / 安裝包';
+
+  @override
+  String get winServicoGuardPoliticas => 'Guard 服務 (政策)';
+
+  @override
+  String get winServicoGuardAusente => 'Guard 服務 (未安裝)';
+
+  @override
+  String get winAtivarNoEdgeManual => '在 Edge 中啟用 (手動 / 商店)';
+
+  @override
+  String get winAtivarNoChromeManualLoja => '在 Chrome 中啟用 (手動 / 商店)';
+
+  @override
+  String get winAtivarNoFirefoxManualXpi => '在 Firefox 中啟用 (手動 / XPI)';
+
+  @override
+  String get winServicoGuardNaoDetectadoModoManual =>
+      'Guard 服務未執行 (開發版本或未安裝)。請在 Chrome/Edge 中以未封裝方式載入擴充功能，或在 Firefox 中使用 XPI 檔案。';
+
+  @override
+  String get winModoDevInstaleManualmente =>
+      '開發版本：Chronos Guard 服務未執行。請使用下方按鈕進行手動啟用 (在 Chrome/Edge 中「載入未封裝項目」或在 Firefox 中使用 XPI)。';
+
+  @override
+  String get winAguardandoLojaNavegador => '等待商店 / 瀏覽器';
+
+  @override
+  String get winPoliticaAtivaAbraParaCarregar => '企業政策已套用。請開啟瀏覽器以載入擴充功能。';
+
+  @override
+  String get winRequerAtivacaoLojaManual => '需要啟用 (商店 / 手動)';
+
+  @override
+  String get winPoliticaAplicadaAbraFirefox => '政策已套用 (開啟 Firefox)';
+
+  @override
+  String get winAbraFirefoxParaAtivarExtensao =>
+      'policies.json 已設定。請開啟 Firefox 以啟用擴充功能。';
+
+  @override
+  String get winRequerAtivacaoManualXpi => '需要手動啟用 (XPI)';
+
+  @override
+  String get ativarNoMicrosoftEdge => '在 Microsoft Edge 中啟用';
+
+  @override
+  String get abrirEdge => '開啟 Edge';
+
+  @override
+  String get edgeAbertoCaminhoCopiado => '已開啟 Edge。擴充功能資料夾路徑已複製到剪貼簿。';
+
+  @override
+  String get passoModoDevEdge => '在 Edge 中開啟 edge://extensions 並開啟「開發人員模式」。';
+
+  @override
+  String get extensaoConectadaEAtiva => '擴充功能已連線並啟用。';
+
+  @override
+  String get cliqueParaVerInstrucoesAtivacao => '點擊查看擴充功能啟用說明。';
+
+  @override
+  String get carregarSemCompactacao => '載入未封裝項目';
+
+  @override
+  String get winModoDevRequerAtivacaoManual => '開發者模式 (需要手動啟用)';
+
+  @override
+  String get abrirChromeWebStore => '開啟 Chrome 線上應用程式商店';
+
+  @override
+  String get abrirEdgeAddons => '開啟 Microsoft Edge 外掛程式';
+
+  @override
+  String get winEstadoServicoGuard => 'Guard 服務';
+
+  @override
+  String get winEstadoPoliticas => '系統原則';
+
+  @override
+  String get winEstadoConexaoExtensao => '擴充功能連線';
+
+  @override
+  String get winExtensaoNaoPublicadaAviso =>
+      '當擴充功能尚未在官方商店發布或處於開發環境中時，請使用「載入未封裝項目」(Chrome/Edge) 或載入 XPI 檔案 (Firefox)。';
+
+  @override
+  String get winConfiguracaoManualTitulo => 'Windows 擴充功能手動啟用';
+
+  @override
+  String get winInstrucoesModoDev => '開發者模式說明';
+
+  @override
+  String get winPoliticaAtivaAguardandoInstalacao =>
+      '原則已在 Windows 中套用。請透過商店完成安裝或載入擴充功能資料夾。';
+
+  @override
+  String get winExtensaoConectadaViaLocal => '透過 127.0.0.1:4545 本地連線';
+
+  @override
+  String get winExtensaoNaoConectada => '目前未連線擴充功能';
+
+  @override
+  String get winPoliticasNaoConfiguradas => '未套用原則';
+
+  @override
+  String get winPoliticasConfiguradasOk => '企業原則已啟用';
+
+  @override
+  String get respiroAntesDeAbrir => '開啟前緩衝呼吸';
+
+  @override
+  String get respiroAntesDeAbrirDesc => '在開放存取前顯示倒數暫停。開啟後 10 分鐘內不再詢問。';
+
+  @override
+  String get respiroDesligado => '關閉';
+
+  @override
+  String respiroSegundos(int seconds) {
+    return '$seconds秒';
+  }
+
+  @override
+  String get respiroAplicarATodasRegras => '套用到所有規則';
+
+  @override
+  String respiroAplicadoATodas(int seconds) {
+    return '已將緩衝呼吸套用到所有規則 ($seconds秒)。';
+  }
+
+  @override
+  String get respiroAntiBurlaBloqueado => '防繞過已啟用：不允許縮短或關閉緩衝呼吸。';
+
+  @override
+  String get respiroBadge => '緩衝';
+
+  @override
+  String respiroPergunta(String name) {
+    return '仍要開啟 $name 嗎？';
+  }
+
+  @override
+  String get respiroDesistir => '放棄';
+
+  @override
+  String get respiroAbrir => '開啟';
+
+  @override
+  String get respiroJanelaGracaInfo => '開啟後享有 10 分鐘寬限期。';
+
+  @override
+  String tentativasAbrirHoje(String name, int count) {
+    return '今天您嘗試開啟 $name $count 次';
+  }
+
+  @override
+  String get metricasTentativasTitulo => '嘗試與放棄次數';
+
+  @override
+  String get metricasTentativasHoje => '今日嘗試';
+
+  @override
+  String get metricasDesistenciasHoje => '今日放棄';
+
+  @override
+  String get metricasTentativas7d => '嘗試（7 天）';
+
+  @override
+  String get metricasDesistencias7d => '放棄（7 天）';
+
+  @override
+  String get metricasTentativasPorDia => '每日嘗試次數';
+
+  @override
+  String get metricasTopEntidadesTentadas => '最常嘗試開啟的項目';
+
+  @override
+  String get metricasSemTentativas => '尚無嘗試記錄。';
+
+  @override
+  String metricasBloqueadasCount(int count) {
+    return '$count 次攔截';
+  }
+
+  @override
+  String metricasDesistenciasCount(int count) {
+    return '$count 次放棄';
+  }
+
+  @override
+  String metricasAbertasCount(int count) {
+    return '$count 次開啟';
+  }
+
+  @override
+  String get lembretesDeCotaTitulo => '可設定配額提醒';
+
+  @override
+  String get lembretesDeCotaDesc => '每條規則達到各閾值時每天觸發 1 次（通知 + 懸浮膠囊 + 擴充功能）。';
+
+  @override
+  String get lembretesPorcentagem => '使用率百分比閾值';
+
+  @override
+  String get lembretesMinutosRestantes => '同時依剩餘分鐘提醒';
+
+  @override
+  String get lembretesAdicionarLimiar => '新增';
+
+  @override
+  String get lembretesUsarPadraoGlobal => '使用全域預設';
+
+  @override
+  String get lembretesSobrescreverRegra => '為此規則自訂';
+
+  @override
+  String get lembretesSalvos => '配額提醒已儲存。';
+
+  @override
+  String lembreteCotaNotifTitulo(String name) {
+    return '配額提醒：$name';
+  }
+
+  @override
+  String lembreteCotaPctCorpo(int pct, int mins) {
+    return '今日配額已使用 $pct%（剩餘 $mins 分鐘）。';
+  }
+
+  @override
+  String lembreteCotaMinCorpo(int mins) {
+    return '今日剩餘可用時間僅 $mins 分鐘。';
+  }
+
+  @override
+  String duracaoMinutos(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n 分鐘',
+      one: '1 分鐘',
+      zero: '0 分鐘',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String duracaoHoras(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n 小時',
+      one: '1 小時',
+      zero: '0 小時',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get dndDuranteFocoTitulo => '專注期間開啟系統勿擾模式';
+
+  @override
+  String get dndDuranteFocoDesc => '專注（番茄鐘）期間開啟勿擾模式，並在退出時由 Chronos 恢復原狀態。';
+
+  @override
+  String dndBackendDetectado(String backend) {
+    return '偵測到的後端：$backend';
+  }
+
+  @override
+  String get dndIndisponivelWindows =>
+      '在 Windows 上無法使用（無穩定的公開專注/勿擾 API）。Chronos 僅在專注期間靜音自身通知。';
+
+  @override
+  String get dndNenhumBackendLinux =>
+      '未偵測到相容的通知常駐程式（mako、swaync、dunst、GNOME 或 KDE）。';
+
+  @override
+  String get motivoSiteForcado => '此網站已被完全封鎖。';
+
+  @override
+  String get siteAbaFechadaPeloChronos => 'Chronos 已關閉該標籤頁。';
+
+  @override
+  String get servicoNotificacaoTitulo => 'Chronos 運行中';
+
+  @override
+  String get servicoNotificacaoCorpo => '正在背景記錄使用時間';
+
+  @override
+  String get servicoNotificacaoCanalDescricao => 'Chronos 使用時間與專注監控';
+
+  @override
+  String backupDescricaoEm(String path) {
+    return '匯出或恢復 $path 中的規則、白名單與偏好設定。';
+  }
+
+  @override
+  String backupsEncontradosEm(String dirs) {
+    return '$dirs 中的備份';
+  }
+
+  @override
+  String nenhumBackupEncontradoEm(String dirs) {
+    return '在 $dirs 中未找到 chronos-backup-*.json 檔案。';
+  }
+
+  @override
+  String get escolherArquivoBackup => '選擇檔案';
+
+  @override
+  String enquantoOAntiBurlaEstiverAtivoAndroid(Object p0) {
+    return '防繞過開啟期間：\n\n• 裝置管理員會阻止解除安裝 Chronos，並在 Android 設定中停用「強制停止」；\n• Chronos 會攔截「應用程式資訊」、無障礙與裝置管理員設定頁面；\n• 規則、過濾和擴充套件不能放寬；\n• Android 平台限制：若透過系統或 ADB 強制停止，無障礙會被關閉且應用程式無法自動重啟，需重新開啟 Chronos。\n\n$p0';
+  }
+
+  @override
+  String get pilulaEsconderAppAberto => '開啟 Chronos 時隱藏膠囊';
+
+  @override
+  String get pilulaEsconderAppAbertoDescricao => '主視窗可見時隱藏膠囊；最小化或關閉至系統匣後恢復顯示。';
+
+  @override
+  String get pilulaFlutuanteAndroid => '螢幕懸浮時間膠囊';
+
+  @override
+  String get pilulaFlutuanteAndroidDescricao =>
+      '在使用受限應用程式或網站時顯示可拖曳的時間膠囊（含分組圖示與剩餘時間）。點擊開啟 Chronos，或使用按鈕隱藏。';
+
+  @override
+  String get pilulaOlhoAoEsconderAndroidDescricao =>
+      '關閉時，點擊隱藏按鈕會暫時隱藏膠囊，直到切換到下一個受限應用程式或網站時再出現。';
+
+  @override
+  String get pilulaEsconderAppAbertoAndroidDescricao =>
+      'Chronos 在前景開啟時隱藏懸浮膠囊；返回受限應用程式時重新顯示。';
+
+  @override
+  String get definirSenhaResponsavelTitulo => '監護人密碼（用於給孩子解鎖）';
+
+  @override
+  String get definirSenhaResponsavelHint => '至少 4 個字元——不要使用配對 PIN';
+
+  @override
+  String get confirmarSenhaResponsavelHint => '確認監護人密碼';
+
+  @override
+  String get senhasNaoConferem => '兩次輸入的監護人密碼不一致。';
+
+  @override
+  String get senhaResponsavelCurta => '監護人密碼至少需要 4 個字元。';
+
+  @override
+  String get escanearQrComCamera => '用相機掃描二維碼';
+
+  @override
+  String get codigoSeisPalavrasLabel => '或輸入 6 個單詞：';
+
+  @override
+  String get enderecosLocaisDisponiveis => '此裝置的本地地址';
+
+  @override
+  String get enderecoManualLabel => '手動地址（ip:埠）';
+
+  @override
+  String get enderecoManualHint => '例如：192.168.1.50:5548 或 127.0.0.1:5548';
+
+  @override
+  String get dispositivosNaRedeLocal => '在本地網路中找到的裝置';
+
+  @override
+  String get gerarNovoCodigoPareamento => '生成新程式碼';
+
+  @override
+  String codigoExpiraEm(int mins) {
+    return '$mins 分鐘後過期';
+  }
+
+  @override
+  String get pareamentoObrigatorioAviso => '請先與另一臺裝置完成配對再繼續。';
+
+  @override
+  String get aguardandoConexaoDoResponsavel => '正在等待監護人裝置連線...';
+
+  @override
+  String pareamentoConcluidoCom(String nome) {
+    return '已與 $nome 配對！';
+  }
+
+  @override
+  String get familiaTitulo => '家庭與裝置';
+
+  @override
+  String get familiaSubtitulo => '通過加密的本地網路在裝置之間進行家長控制';
+
+  @override
+  String get sincronizarAgora => '立即同步';
+
+  @override
+  String estadoConexaoSync(int port) {
+    return '本地伺服器埠 $port';
+  }
+
+  @override
+  String get dispositivosDoFilho => '孩子的裝置';
+
+  @override
+  String get nenhumFilhoPareado => '尚未配對孩子的裝置。';
+
+  @override
+  String get familiaAlertasTitulo => '提醒';
+
+  @override
+  String familiaAlertasNovos(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 條新提醒',
+      one: '1 條新提醒',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get familiaAlertasMarcarVistos => '標記為已讀';
+
+  @override
+  String get familiaAlertasVazio => '暫無提醒。繞過嘗試、Chronos 停止執行和裝置失聯都會顯示在這裡。';
+
+  @override
+  String get familiaAlertasMostrarTodos => '顯示全部';
+
+  @override
+  String get familiaAlertasMostrarMenos => '收起';
+
+  @override
+  String get relatorioSemanaTitulo => '最近 7 天報告';
+
+  @override
+  String relatorioTotal(String tempo) {
+    return '總使用時間：$tempo';
+  }
+
+  @override
+  String relatorioTentativas(int n) {
+    return '被攔截的嘗試：$n';
+  }
+
+  @override
+  String relatorioAlertas(int n) {
+    return '提醒：$n';
+  }
+
+  @override
+  String relatorioRegrasAlteradas(int n) {
+    return '修改的規則：$n';
+  }
+
+  @override
+  String relatorioDiasNaCota(int n) {
+    return '配額內天數：$n/7';
+  }
+
+  @override
+  String relatorioSequencia(int n) {
+    return '當前連續：$n 天';
+  }
+
+  @override
+  String get relatorioSemUso => '家長規則中沒有使用記錄。';
+
+  @override
+  String ultimoContatoEm(String quando) {
+    return '最後聯絡：$quando';
+  }
+
+  @override
+  String get usoHojePorRegra => '今日各規則使用情況';
+
+  @override
+  String tentativasHoje(int count) {
+    return '今日嘗試：$count';
+  }
+
+  @override
+  String get regrasParaOFilho => '家長規則';
+
+  @override
+  String get novaRegraParental => '新建家長規則';
+
+  @override
+  String get parearOutroDispositivo => '配對其他裝置';
+
+  @override
+  String get editarEnderecoManual => '編輯地址（ip:埠）';
+
+  @override
+  String get desparearDispositivo => '取消配對';
+
+  @override
+  String get desparearConfirmarTitulo => '取消配對此裝置？';
+
+  @override
+  String get desparearConfirmarDesc => '將在兩臺裝置上移除關聯，並輪換群組金鑰。';
+
+  @override
+  String get definidaPeloResponsavel => '由監護人設定';
+
+  @override
+  String get regraResponsavelNaoAfrouxa => '監護人設定的規則不能在孩子的裝置上放寬或刪除。';
+
+  @override
+  String get apontarCameraParaQr => '將相機對準孩子裝置上顯示的二維碼';
+
+  @override
+  String get filhoSaiuDoModoParental => '此裝置已退出家長模式。';
+
+  @override
+  String get removerAviso => '移除';
+
+  @override
+  String get regraParaQualFilho => '已安裝應用來自：';
+
+  @override
+  String get appsDoFilhoAindaNaoRecebidos => '尚未收到此孩子的應用。請在孩子裝置連線時點選“立即同步”。';
+
+  @override
+  String get nuvemTitulo => '雲同步';
+
+  @override
+  String get nuvemDescricao => '使用你自己的雲，讓裝置即使在不同網路中也保持同步。所有資料都經過加密：服務商無法讀取。';
+
+  @override
+  String get nuvemDesconectada => '未連線雲。';
+
+  @override
+  String nuvemConectadaA(String provider, String label) {
+    return '已連線：$provider（$label）';
+  }
+
+  @override
+  String nuvemUltimaSync(String quando) {
+    return '上次同步：$quando';
+  }
+
+  @override
+  String get nuvemNunca => '尚未同步';
+
+  @override
+  String nuvemUltimoErro(String erro) {
+    return '最近錯誤：$erro';
+  }
+
+  @override
+  String nuvemAviso(String aviso) {
+    return '警告：$aviso';
+  }
+
+  @override
+  String nuvemApagamentos(int count) {
+    return '在雲中檢測到的刪除：$count';
+  }
+
+  @override
+  String get nuvemGerenciadaPeloResponsavel => '此裝置的雲由監護人設定。';
+
+  @override
+  String get nuvemSincronizarAgora => '立即同步';
+
+  @override
+  String get nuvemDesconectar => '斷開連線';
+
+  @override
+  String get nuvemConectarWebdav => '連線 WebDAV（Nextcloud 等）';
+
+  @override
+  String get nuvemWebdavUrl => 'WebDAV 地址（https://…）';
+
+  @override
+  String get nuvemWebdavUsuario => '使用者名稱';
+
+  @override
+  String get nuvemWebdavSenha => '應用密碼';
+
+  @override
+  String get nuvemConectar => '連線';
+
+  @override
+  String nuvemEntrarCom(String provider) {
+    return '使用 $provider 登入';
+  }
+
+  @override
+  String nuvemProvedorIndisponivel(String provider) {
+    return '此版本不支援 $provider。';
+  }
+
+  @override
+  String get nuvemAguardandoNavegador => '請在瀏覽器中完成授權…';
+
+  @override
+  String get nuvemConfirmarDesconectar => '斷開雲連線？已配對的裝置將收到通知。';
+
+  @override
+  String get nuvemCamposObrigatorios => '請填寫地址、使用者名稱和密碼。';
+
+  @override
+  String get meusAparelhosTitulo => '我的裝置';
+
+  @override
+  String meusAparelhosSubtitulo(String provedor) {
+    return '已連線到你的 $provedor 雲的裝置';
+  }
+
+  @override
+  String get meusAparelhosSemNuvem => '在“設定 → 雲同步”中連線雲，即可檢視並同步你的其他裝置。';
+
+  @override
+  String get meusAparelhosCriarTitulo => '建立你的裝置群組';
+
+  @override
+  String get meusAparelhosCriarDesc => '此雲還沒有群組。請建立同步密碼：其他裝置會要求輸入一次。';
+
+  @override
+  String get meusAparelhosRecriarTitulo => '此雲中沒有你的群組';
+
+  @override
+  String get meusAparelhosRecriarDesc =>
+      '此裝置已在一個群組中，但已連線的雲中沒有它的金鑰（資料夾被刪除或使用了其他賬戶）。請在此用同步密碼重新建立群組，以便其他裝置加入。';
+
+  @override
+  String get meusAparelhosEntrarTitulo => '將此裝置連線到其他裝置';
+
+  @override
+  String get meusAparelhosEntrarDesc => '此雲已有裝置群組。請輸入在第一臺裝置上建立的同步密碼。';
+
+  @override
+  String get senhaSincronizacao => '同步密碼';
+
+  @override
+  String get confirmarSenha => '確認密碼';
+
+  @override
+  String get criarGrupo => '建立群組';
+
+  @override
+  String get recriarGrupo => '重新建立群組';
+
+  @override
+  String get entrarNoGrupo => '加入群組';
+
+  @override
+  String get esteAparelho => '此裝置';
+
+  @override
+  String aparelhosCount(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n 臺裝置',
+      one: '1 臺裝置',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get onlineAgora => '當前線上';
+
+  @override
+  String vistoHa(String tempo) {
+    return '$tempo前線上';
+  }
+
+  @override
+  String hojeUso(String tempo) {
+    return '今日：$tempo';
+  }
+
+  @override
+  String get renomearAparelho => '重新命名裝置';
+
+  @override
+  String get nomeDoAparelho => '裝置名稱';
+
+  @override
+  String get tipoDoAparelho => '型別';
+
+  @override
+  String get tipoDesktop => '桌上型電腦';
+
+  @override
+  String get tipoLaptop => '筆記型電腦';
+
+  @override
+  String get tipoPhone => '手機';
+
+  @override
+  String get tipoTablet => '平板';
+
+  @override
+  String get removerDaLista => '從列表中移除';
+
+  @override
+  String removerAparelhoConfirmar(String nome) {
+    return '從裝置列表中移除“$nome”？如果舊裝置仍以此標識存在於雲中，它將不會再出現在這裡。';
+  }
+
+  @override
+  String filtroSemSuporteTitulo(String service) {
+    return '$service 已被過濾器攔截';
+  }
+
+  @override
+  String filtroSemSuporteDesktop(String service) {
+    return '$service 過濾器已開啟。請在安裝了 Chronos 擴充套件的瀏覽器中使用 $service。';
+  }
+
+  @override
+  String get filtroSemSuporteNavegadorMotivo => '此瀏覽器不支援該過濾器';
+
+  @override
+  String filtroSemSuporteAndroid(String service) {
+    return '$service 過濾器已開啟——請在專注瀏覽器中開啟。';
+  }
+
+  @override
+  String get filtroSemSuporteBadge => '過濾器不受支援';
+
+  @override
+  String get navegadorSemSuporteAviso =>
+      '不支援此瀏覽器。請使用 Chrome、Firefox、Edge、Brave 或專注瀏覽器。';
+
+  @override
+  String get abrirNavegadorRecomendado => '在瀏覽器中開啟';
+
+  @override
+  String get abrirNoNavegadorFocado => '在專注瀏覽器中開啟';
+
+  @override
+  String get navegadorFocadoTitulo => '專注瀏覽器';
+
+  @override
+  String get navegadorFocadoSubtitulo => '在這裡使用你的社交網路，Chronos 過濾器保持開啟。';
+
+  @override
+  String get navegadorFocadoTrocarServico => '切換服務';
+
+  @override
+  String get navegadorFocadoVoltar => '返回';
+
+  @override
+  String get navegadorFocadoRecarregar => '重新載入';
+
+  @override
+  String get navegadorFocadoEnderecoLeitura => '地址（只讀）';
+
+  @override
+  String get navegadorFocadoFiltroAtivo => '過濾器已開啟';
+
+  @override
+  String get navegadorFocadoSemFiltro => '未開啟過濾器';
+
+  @override
+  String get gruposDeOutrosAparelhos => '其他裝置的群組';
+
+  @override
+  String get copiarParaEsteAparelho => '複製到此裝置';
+
+  @override
+  String get jaNesteAparelho => '已在此裝置上';
+
+  @override
+  String get semOutrosAparelhos => '尚無其他裝置加入群組。請在其他裝置上連線同一個雲並輸入同步密碼。';
+
+  @override
+  String get semGruposNosOutrosAparelhos => '其他裝置上尚未建立群組。';
+
+  @override
+  String cotaDiariaCurta(String tempo) {
+    return '$tempo/天';
+  }
+
+  @override
+  String noAparelhoOrigem(String aparelho) {
+    return '來自 $aparelho';
+  }
+
+  @override
+  String get painelFiltrosTitulo => '內容過濾器';
+
+  @override
+  String get painelFiltrosAbrir => '開啟內容過濾器';
+
+  @override
+  String get regrasDoResponsavelNaoAceitamToken => '監護人規則不接受緊急令牌。';
+
+  @override
+  String get winFirefoxExtensaoAssinadaAusente => 'Firefox：缺少已簽名的擴充套件';
+
+  @override
+  String get extensaoAusenteNotifTitulo => '缺少 Chronos 擴充套件';
+
+  @override
+  String extensaoAusenteNotifCorpo(String navegador) {
+    return '$navegador 中缺少 Chronos 擴充套件。請重新安裝後再使用此瀏覽器。';
+  }
+
+  @override
+  String get extensaoAusenteNotifBotao => '重新安裝擴充套件';
+
+  @override
+  String get respiroSemExtensaoNotifCorpo =>
+      '請在安裝了 Chronos 擴充套件的瀏覽器中開啟此網站，以完成緩衝呼吸。';
+
+  @override
+  String extensaoDesatualizadaNo(String navegador) {
+    return '$navegador 中的擴充套件已過期';
+  }
+
+  @override
+  String extensaoDesatualizadaNoVersao(
+    String navegador,
+    String reported,
+    String expected,
+  ) {
+    return '$navegador 中的擴充套件已過期（v$reported → v$expected）';
+  }
+
+  @override
+  String portaOcupadaAviso(int porta) {
+    return '埠 $porta 被其他程式佔用。在埠釋放之前，瀏覽器攔截處於關閉狀態。';
+  }
+
+  @override
+  String get dadosDanificadosTitulo => 'Chronos 資料已損壞';
+
+  @override
+  String get dadosDanificadosSubtitulo => '無法安全開啟資料庫。請在下方選擇恢復或重新開始。';
+
+  @override
+  String dadosDanificadosMotivo(String motivo) {
+    return '原因：$motivo';
+  }
+
+  @override
+  String dadosDanificadosArquivo(String caminho) {
+    return '檔案：$caminho';
+  }
+
+  @override
+  String dadosDanificadosBackupDisponivel(String data) {
+    return '可用備份：$data';
+  }
+
+  @override
+  String get dadosDanificadosRestaurar => '恢復自動備份';
+
+  @override
+  String get dadosDanificadosComecarDoZero => '重新開始';
+
+  @override
+  String get dadosDanificadosConfirmarTitulo => '重新開始？';
+
+  @override
+  String dadosDanificadosConfirmarMensagem(String caminho) {
+    return '此裝置上的規則和歷史記錄將丟失；損壞的檔案儲存在 $caminho。';
+  }
+
+  @override
+  String get dadosDanificadosCancelar => '取消';
+
+  @override
+  String dadosDanificadosAindaInacessivel(String motivo) {
+    return '仍無法開啟資料庫（$motivo）。';
+  }
+
+  @override
+  String get dadosDanificadosTentarDeNovo => '重試';
+
+  @override
+  String dadosDanificadosProtecaoAbComData(String data) {
+    return '防繞過開啟期間不可用（直到 $data）。';
+  }
+
+  @override
+  String get dadosDanificadosProtecaoAb => '防繞過開啟期間不可用。';
+
+  @override
+  String get dadosDanificadosProtecaoParental => '請聯絡監護人。';
+
+  @override
+  String get dadosDanificadosProtecaoDesconhecida => '不可用：無法確認保護已關閉。';
+
+  @override
+  String get dadosDanificadosRegrasAtivas => '在恢復之前，你的規則仍然有效，配額減半。';
+
+  @override
+  String sitesAdicionados(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '已新增 $count 個網站',
+      one: '已新增 1 個網站',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String sitesAdicionadosComRepetidos(int added, int duplicates) {
+    String _temp0 = intl.Intl.pluralLogic(
+      added,
+      locale: localeName,
+      other: '已新增 $added 個網站',
+      one: '已新增 1 個網站',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      duplicates,
+      locale: localeName,
+      other: '忽略 $duplicates 個重複項',
+      one: '忽略 1 個重複項',
+    );
+    return '$_temp0（$_temp1）';
+  }
+
+  @override
+  String nenhumSiteNovoRepetidosIgnorados(int duplicates) {
+    String _temp0 = intl.Intl.pluralLogic(
+      duplicates,
+      locale: localeName,
+      other: '忽略 $duplicates 個重複項',
+      one: '忽略 1 個重複項',
+    );
+    return '沒有新網站（$_temp0）';
+  }
+
+  @override
+  String get fusoHorario => '時區';
+
+  @override
+  String chronosUsaOFuso(String tz) {
+    return 'Chronos 使用時區 $tz';
+  }
+
+  @override
+  String sistemaEstaEmFuso(String tz) {
+    return '系統時區為 $tz';
+  }
+
+  @override
+  String usarFusoDoSistema(String tz) {
+    return '使用系統時區（$tz）';
+  }
+
+  @override
+  String get fusoAlterado => '時區已更改';
+
+  @override
+  String get semEspacoContinuaContando => '磁碟空間不足：Chronos 會繼續記錄你的使用時間。';
+
+  @override
+  String get chronosNaoPodeBloquearASiMesmo => 'Chronos 不能攔截自己。';
 }

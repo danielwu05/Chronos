@@ -141,6 +141,8 @@ class _SyncFakeRustLibApi extends FakeRustLibApi {
         name: '',
         reason: '',
         address: '',
+        entityId: '',
+        breathSeconds: 0,
       );
 }
 
@@ -271,8 +273,11 @@ void main() {
           ),
         ),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      await tester.pump();
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await tester.pump();
+        if (find.byType(AdultFilterCard).evaluate().isNotEmpty) break;
+      }
     });
     await tester.pump();
 

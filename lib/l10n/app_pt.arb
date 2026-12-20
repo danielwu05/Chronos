@@ -151,7 +151,7 @@
   "catracaTrancadaPor24hAumentosProibidos": "Catraca trancada por 24h! Aumentos proibidos.",
   "usarTokenDeEmergencia1h": "Usar Token de Emergência (+1h)",
   "bemVindoAoChronos": "Bem-vindo ao Chronos",
-  "seuMotorDeFocoEstritoE": "Seu motor de foco estrito e produtividade para Linux.\nComo você pretende utilizar este aplicativo?",
+  "seuMotorDeFocoEstritoE": "Seu motor de foco estrito e produtividade.\nComo você pretende utilizar este aplicativo?",
   "controlePessoalAutoControle": "Controle Pessoal (Auto-Controle)",
   "paraGerenciarSeuProprioTempoE": "Para gerenciar seu próprio tempo e estudos.",
   "modoCatracaRatchetReducoesSaoImediatas": "Modo Catraca (Ratchet): Reduções são imediatas, aumentos são bloqueados.",
@@ -184,14 +184,14 @@
   "interrompeAutomaticamenteVideosEMusicasEm": "Interrompe automaticamente vídeos e músicas em segundo plano.",
   "salvarBloqueiosEIniciarChronos": "Salvar Bloqueios e Iniciar Chronos",
   "controleParental": "Controle Parental",
-  "qualEOPapelDesteComputador": "Qual é o papel deste computador na família?",
+  "qualEOPapelDesteComputador": "Qual é o papel deste dispositivo na família?",
   "dispositivoDoResponsavelPaiMae": "Dispositivo do Responsável (Pai / Mãe)",
-  "esteComputadorTeraAutoridadeParaControlar": "Este computador terá autoridade para controlar regras e tempo de tela.",
+  "esteComputadorTeraAutoridadeParaControlar": "Este dispositivo terá autoridade para controlar regras e tempo de tela.",
   "recebeSolicitacoesDeEmergenciaEAprovacoes": "Recebe solicitações de emergência e aprovações de quarentena.",
-  "conectaAoComputadorDoFilhoUsando": "Conecta ao computador do filho usando QR Code ou Senha.",
+  "conectaAoComputadorDoFilhoUsando": "Conecta ao dispositivo do filho usando QR Code ou Código de pareamento.",
   "configurarComoDispositivoPai": "Configurar como Dispositivo Pai",
   "dispositivoDoDependenteFilho": "Dispositivo do Dependente (Filho)",
-  "esteComputadorSeraMonitoradoEProtegido": "Este computador será monitorado e protegido contra distrações.",
+  "esteComputadorSeraMonitoradoEProtegido": "Este dispositivo será monitorado e protegido contra distrações.",
   "asAlteracoesDeTempoDeTela": "As alterações de tempo de tela exigem autorização ou senha do responsável.",
   "exibeQrCodeECodigoPin": "Exibe QR Code e código PIN para ser conectado pelo responsável.",
   "configurarComoDispositivoFilho": "Configurar como Dispositivo Filho",
@@ -205,7 +205,7 @@
   },
   "pareamentoDispositivoFilho": "Pareamento: Dispositivo Filho",
   "pareamentoDispositivoDoResponsavel": "Pareamento: Dispositivo do Responsável",
-  "conecteEsteComputadorAoAplicativoDo": "Conecte este computador ao aplicativo do responsável utilizando QR Code ou Código PIN/Senha.",
+  "conecteEsteComputadorAoAplicativoDo": "Conecte este dispositivo ao aplicativo do responsável utilizando QR Code ou Código de pareamento.",
   "escaneieOQrCodeOuInsira": "Escaneie o QR Code ou insira o Código PIN exibido na tela do dispositivo do filho.",
   "viaQrCode": "Via QR Code",
   "viaSenhaPin": "Via Senha / PIN",
@@ -937,6 +937,10 @@
   "oChronosGuardGravaPoliticasPermanentes": "O Chronos Guard grava políticas permanentes em /etc/ (com sua autorização Polkit) para impedir desinstalação manual e navegação anônima. Use o botão principal acima para ativar em 1 clique.",
   "atualizarGuardViaPolkit1Clique": "Atualizar Guard via Polkit (1 Clique)",
   "ativarGuardViaPolkit1Clique": "Ativar Guard via Polkit (1 Clique)",
+  "ativarGuardWindows1Clique": "Ativar proteção (1 clique, pede permissão de administrador)",
+  "atualizarGuardWindows1Clique": "Atualizar proteção (1 clique, pede permissão de administrador)",
+  "guardWindowsGravaPoliticas": "A proteção do Chronos grava políticas do sistema no Registro do Windows (com permissão de administrador) para impedir desinstalação manual e navegação anônima. Use o botão abaixo para ativar em 1 clique.",
+  "guardWindowsEtapaConfigura": "Esta etapa grava as políticas oficiais dos navegadores no Registro do Windows e instala o serviço de proteção do Chronos para travar as extensões contra burla.",
   "modoDoAplicativoCadastro": "Modo do Aplicativo & Cadastro",
   "modoAtivoP0": "Modo Ativo: {p0}",
   "@modoAtivoP0": {
@@ -1585,6 +1589,7 @@
     }
   },
   "motivoQuota": "O limite de tempo de hoje acabou.",
+  "motivoAdulto": "Conteúdo adulto fica bloqueado o tempo todo.",
   "motivoJanela": "Este horário está bloqueado.",
   "motivoForcado": "Este app está bloqueado por completo.",
   "motivoPenalidade": "Penalidade ativa por tentativa de burla.",
@@ -2111,7 +2116,17 @@
   "adicionarItensAListaBranca": "Adicionar itens à lista branca",
   "itensDaListaBranca": "Itens da Lista Branca",
   "nenhumItemNaListaBranca": "Nenhum item na lista branca.\nApps e sites na lista branca são protegidos contra bloqueios e finalizações.",
-  "homeStreakLabel": "🔥 {current} dias seguidos na meta · recorde {best}",
+  "homeStreakLabel": "{current, plural, =0{🔥 0 dias seguidos na meta · recorde {best}} =1{🔥 1 dia seguido na meta · recorde {best}} other{🔥 {current} dias seguidos na meta · recorde {best}}}",
+  "@homeStreakLabel": {
+    "placeholders": {
+      "current": {
+        "type": "int"
+      },
+      "best": {
+        "type": "int"
+      }
+    }
+  },
   "appConflitoDias": "{app} já está em '{group}' em {days}.",
   "@appConflitoDias": {
     "placeholders": {
@@ -2174,5 +2189,1177 @@
     }
   },
   "tonsDeCinzaDesligado": "Desligado",
-  "tonsDeCinzaManualResumo": "Manual"
+  "tonsDeCinzaManualResumo": "Manual",
+  "bloqueioBadge": "CHRONOS • BLOQUEADO",
+  "voltarParaInicio": "Voltar para o início",
+  "bloqueioManualAtivo": "Bloqueio manual ativo",
+  "foraDoHorarioPermitido": "Fora do horário permitido",
+  "ateOFimDoCicloDeFoco": "Até o fim do ciclo de foco",
+  "liberaEm": "Libera em {tempo}",
+  "@liberaEm": {
+    "placeholders": {
+      "tempo": {
+        "type": "String"
+      }
+    }
+  },
+  "appBloqueadoFallback": "App bloqueado",
+  "bloqueadoPelasRegras": "Bloqueado pelas regras do Chronos.",
+  "androidPermissoesTitulo": "Permissões do Android",
+  "androidPermissoesProgresso": "Permissão {atual} de {total}",
+  "@androidPermissoesProgresso": {
+    "placeholders": {
+      "atual": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "androidPermStatusFeito": "Feito",
+  "androidPermStatusFalta": "Falta",
+  "androidPermAbrirConfig": "Abrir tela de permissão",
+  "androidPermVerificarNovamente": "Verificar status",
+  "androidPermPularPorEnquanto": "Avançar",
+  "androidPermConcluir": "Concluir configuração",
+  "androidPermAcessibilidadeTitulo": "Acessibilidade",
+  "androidPermAcessibilidadeDesc": "Permite ao Chronos identificar o app ou site aberto em tempo real e exibir a tela de bloqueio imediatamente quando o limite acabar.",
+  "androidPermSemAcessibilidadeAviso": "Sem Acessibilidade ativada, o Chronos só registra o tempo de uso e não consegue bloquear apps ou sites.",
+  "androidPermUsoTitulo": "Acesso ao uso",
+  "androidPermUsoDesc": "Lê o histórico diário de uso dos aplicativos para manter o cálculo de tempo de tela preciso em segundo plano.",
+  "androidPermNotifTitulo": "Notificações (Android 13+)",
+  "androidPermNotifDesc": "Mantém o serviço ativo em segundo plano e exibe alertas de tempo restante e proteção Anti-Burla.",
+  "androidPermBateriaTitulo": "Ignorar otimização de bateria",
+  "androidPermBateriaDesc": "Evita que o Android encerre o monitoramento do Chronos quando o aparelho está em repouso.",
+  "androidPermVpnTitulo": "VPN local (filtro DNS)",
+  "androidPermVpnDesc": "Bloqueia domínios proibidos localmente via DNS, sem enviar seu tráfego para servidores externos.",
+  "androidPermDeviceAdminTitulo": "Device Admin",
+  "androidPermDeviceAdminDesc": "Impede a desinstalação do Chronos enquanto a proteção Anti-Burla ou parental estiver ativa.",
+  "androidContinuarParaPermissoes": "Continuar para permissões",
+  "androidContinuar": "Continuar",
+  "androidParentalProtecaoTitulo": "Proteção parental do aparelho",
+  "androidParentalProtecaoDesc": "Escolha o nível de proteção para este dispositivo do dependente.",
+  "androidDeviceAdminOpcaoTitulo": "Device Admin (padrão)",
+  "androidDeviceAdminOpcaoDesc": "Não exige apagar o aparelho. Protege contra desinstalação enquanto o Anti-Burla estiver ativo.",
+  "androidDeviceOwnerOpcaoTitulo": "Device Owner (proteção forte)",
+  "androidDeviceOwnerOpcaoDesc": "Exige aparelho resetado/sem contas. Bloqueia desinstalação, modo seguro, reset de fábrica e novos usuários enquanto o modo parental valer.",
+  "androidDeviceOwnerAtivoBadge": "Device Owner já ativo neste aparelho",
+  "androidDeviceOwnerInativoBadge": "Device Owner ainda não configurado",
+  "androidDeviceOwnerGuiaTitulo": "Passo a passo para ativar o Device Owner",
+  "androidDeviceOwnerPasso1": "1. Use um aparelho recém-resetado ou remova todas as contas Google/usuários extras nas configurações do Android.",
+  "androidDeviceOwnerPasso2": "2. Ative a Depuração USB nas Opções do desenvolvedor e conecte o aparelho ao computador via cabo.",
+  "androidDeviceOwnerPasso3": "3. Execute este comando no terminal do computador (com ADB):",
+  "androidDeviceOwnerPasso4": "4. Depois, toque em Verificar status abaixo.",
+  "androidComandoAdbCopiado": "Comando ADB copiado!",
+  "androidFirefoxPairingTitulo": "Pareamento da extensão do Firefox",
+  "androidFirefoxPairingDesc": "No Android, a API local do Chronos exige este token secreto para autorizar a extensão do Firefox.",
+  "androidFirefoxPairingInstrucoes": "1. Instale a extensão Chronos no Firefox para Android.\n2. Abra o popup da extensão Chronos e toque em \"Token\".\n3. Cole o token abaixo e toque em \"Parear\".",
+  "androidMostrarToken": "Mostrar token",
+  "androidOcultarToken": "Ocultar token",
+  "androidCopiarToken": "Copiar token",
+  "androidTokenCopiado": "Token copiado para a área de transferência!",
+  "androidTokenCarregando": "Gerando token local...",
+  "winContratoAdminDescricaoSelfControl": "Ao confirmar, o Chronos Guard vai restringir os privilégios de administrador no Windows (removendo contas humanas do grupo Administrators, desativando a conta Administrator embutida e configurando o UAC para negar elevações) enquanto o Anti-Burla estiver ativo. As alterações valem no próximo login com logoff automático em 60 segundos. Atualizações do Chronos continuam funcionando pelo serviço do sistema. As permissões originais voltam ao concluir o desafio ou quando o Modo Nuke expirar.",
+  "winContratoAdminDescricaoParental": "Ao confirmar, o Chronos Guard vai remover os privilégios de administrador desta conta no Windows durante o contrato parental (outra conta administradora permanecerá ativa). As alterações valem no próximo login com logoff automático em 60 segundos. A liberação só ocorre com o token do responsável.",
+  "winContratoAdminAvisoLogoff": "O serviço Chronos Guard aplicará o contrato sem pedir senha e iniciará um logoff automático em 60 segundos. Salve seu trabalho antes de continuar.",
+  "winContratoAdminGuardAusente": "O serviço Chronos Guard não está em execução; o Anti-Burla será ativado no app, mas sem restrição de administrador no Windows.",
+  "winTokenResponsavelLabel": "Token do responsável",
+  "winTokenResponsavelHint": "Digite o token secreto do responsável",
+  "winTokenResponsavelObrigatorio": "Informe o token do responsável para o contrato parental.",
+  "winContratoParentalAtivoTitulo": "Contrato de administrador parental ativo",
+  "winContratoParentalAtivoDesc": "Para encerrar o contrato parental no Windows e restaurar os privilégios de administrador, informe o token do responsável.",
+  "winLiberarContratoAdmin": "Liberar contrato de administrador",
+  "winContratoAdminLiberado": "Contrato de administrador encerrado. As permissões originais foram restauradas.",
+  "winLogoffDialogTitulo": "Contrato de administrador ativado",
+  "winLogoffDialogDesc": "As restrições de administrador passam a valer no próximo login. Salve seu trabalho agora: o Chronos Guard encerrará as sessões afetadas automaticamente.",
+  "winLogoffCountdown": "Logoff forçado em {p0}s",
+  "@winLogoffCountdown": {
+    "placeholders": {
+      "p0": {
+        "type": "Object"
+      }
+    }
+  },
+  "winIstoRemoveOChronosDoComputador": "Isto remove o Chronos do computador: o aplicativo, as políticas de extensão dos navegadores, o serviço Chronos Guard e o início automático (o Windows pode solicitar confirmação UAC).",
+  "winDesinstaladorConcluidoLimpezaGuard": "Políticas do Chronos Guard removidas. Caso o aplicativo permaneça instalado, remova-o em Configurações do Windows > Aplicativos.",
+  "winProtegidoPorPoliticaFirefox": "Protegido por política corporativa (policies.json) via serviço Chronos Guard.",
+  "winPoliticasAplicadasPeloServico": "No Windows, o serviço Chronos Guard aplica as políticas das lojas (Chrome/Edge) e do Firefox (policies.json) diretamente sem sudo ou terminal.",
+  "winReaplicarPoliticasServico": "Reaplicar políticas pelo serviço",
+  "winNavegadoresConfiguradosGuard": "Políticas das lojas (Chrome/Edge) e do Firefox aplicadas pelo serviço Chronos Guard!",
+  "winFalhaComunicacaoServico": "Falha ao comunicar com o serviço Chronos Guard: {p0}",
+  "@winFalhaComunicacaoServico": {
+    "placeholders": {
+      "p0": {
+        "type": "Object"
+      }
+    }
+  },
+  "parentalPinDialogTitulo": "Autorização do responsável",
+  "parentalPinDialogDesc": "Para trocar o modo ou refazer o cadastro no modo parental, digite a senha do responsável definida no pareamento.",
+  "parentalPinDialogLabel": "Senha do responsável",
+  "parentalPinConfirmar": "Confirmar",
+  "parentalPinObrigatorio": "Digite a senha do responsável.",
+  "parentalPinIncorreto": "Senha incorreta. As restrições continuam ativas.",
+  "resetBloqueadoNukeAtivo": "Modo Nuke ativo: não é possível trocar o modo ou refazer o cadastro enquanto o bloqueio durar.",
+  "resetBloqueadoAntiBurlaAtivo": "Conclua o desafio do Anti-Burla antes de trocar o modo ou refazer o cadastro.",
+  "tonsDeCinzaAlcanceAparelhoInteiro": "Aparelho inteiro",
+  "tonsDeCinzaAparelhoIndisponivel": "Tons de cinza no aparelho inteiro disponível apenas no computador.",
+  "protecaoPorDnsAparelhoInteiro": "Proteção por DNS (aparelho inteiro)",
+  "oDnsFamiliaPassaAValerAparelho": "O DNS família passa a valer para o aparelho inteiro. Isso pode tirar funcionalidades de alguns apps e redes que bloqueiam DNS externo ou serviços locais.\n\nDesligar depois pode pedir autorização se o Anti-Burla estiver ativo.",
+  "disponivelApenasNoComputador": "Disponível apenas no computador",
+  "funcionaApenasNoFirefoxAndroidComExtensao": "Funciona só no Firefox para Android com a extensão",
+  "filtrosFocoAvisoAndroid": "No Android, os filtros de página funcionam no Navegador focado do Chronos ou no Firefox com a extensão. Enquanto um filtro estiver ligado, o app nativo e outros navegadores sem suporte ficam bloqueados para aquele serviço.",
+  "extensaoProtecaoAndroidDesc": "No Android, o bloqueio de sites e aplicativos funciona nativamente através do Serviço de Acessibilidade e da VPN DNS. Filtros de página detalhados funcionam no Firefox para Android com a extensão.",
+  "tonsDeCinzaAndroidAproximacao": "Sem permissão de sistema, só dá para escurecer a tela com uma sobreposição cinza semitransparente (não tira as cores).",
+  "tonsDeCinzaAndroidFiltroSistemaAtivo": "Escala de cinza real ativa via daltonizador do sistema (monocromia). O daltonizador do Android é liga/desliga, sem controle gradual de intensidade.",
+  "tonsDeCinzaAndroidComandoAdb": "adb shell pm grant io.github.danielwu05.chronos android.permission.WRITE_SECURE_SETTINGS",
+  "tonsDeCinzaAndroidSemAcessibilidade": "Sem permissão de sistema, só dá para escurecer a tela. Ative a Acessibilidade do Chronos para escurecer ou libere WRITE_SECURE_SETTINGS via ADB para escala de cinza real.",
+  "tonsDeCinzaAndroidAdbTitulo": "Liberar escala de cinza real (uma vez, via ADB)",
+  "tonsDeCinzaAndroidAdbPassos": "1. Ative a Depuração USB nas Opções do desenvolvedor do Android e conecte ao PC.\n2. Rode uma única vez no terminal do PC:\n3. Toque em Verificar abaixo.",
+  "tonsDeCinzaAndroidVerificar": "Verificar",
+  "tonsDeCinzaAndroidComandoCopiado": "Comando ADB copiado.",
+  "tonsDeCinzaAndroidPermissaoAtiva": "Permissão confirmada! Escala de cinza real liberada.",
+  "tonsDeCinzaAndroidPermissaoPendente": "Permissão ainda não concedida. Rode o comando ADB e toque em Verificar.",
+  "continuar": "Continuar",
+  "salvarRegra": "Salvar regra",
+  "winLojasOuPacote": "Loja / Pacote",
+  "winServicoGuardPoliticas": "Serviço Guard (Políticas)",
+  "winServicoGuardAusente": "Serviço Guard (Ausente)",
+  "winAtivarNoEdgeManual": "Ativar no Edge (Manual / Loja)",
+  "winAtivarNoChromeManualLoja": "Ativar no Chrome (Manual / Loja)",
+  "winAtivarNoFirefoxManualXpi": "Ativar no Firefox (Manual / XPI)",
+  "winServicoGuardNaoDetectadoModoManual": "Serviço Guard não ativo (versão de desenvolvimento ou não instalado). Carregue a extensão sem compactação no Chrome/Edge ou use o arquivo XPI no Firefox.",
+  "winModoDevInstaleManualmente": "Versão de desenvolvimento: o serviço Chronos Guard não está ativo. Use a ativação manual ('Carregar sem compactação' no Chrome/Edge ou arquivo XPI no Firefox) nos botões abaixo.",
+  "winAguardandoLojaNavegador": "Aguardando loja / navegador",
+  "winPoliticaAtivaAbraParaCarregar": "Política corporativa aplicada. Abra o navegador para carregar a extensão.",
+  "winRequerAtivacaoLojaManual": "Requer ativação (loja / manual)",
+  "winPoliticaAplicadaAbraFirefox": "Política aplicada (abra o Firefox)",
+  "winAbraFirefoxParaAtivarExtensao": "Arquivo policies.json configurado. Abra o Firefox para ativar a extensão.",
+  "winRequerAtivacaoManualXpi": "Requer ativação manual (XPI)",
+  "ativarNoMicrosoftEdge": "Ativar no Microsoft Edge",
+  "abrirEdge": "Abrir Edge",
+  "edgeAbertoCaminhoCopiado": "Edge aberto. O caminho da pasta foi copiado para a área de transferência.",
+  "passoModoDevEdge": "No Edge, abra edge://extensions e ative a chave 'Modo de desenvolvedor'.",
+  "extensaoConectadaEAtiva": "Extensão conectada e ativa.",
+  "cliqueParaVerInstrucoesAtivacao": "Clique para ver instruções de ativação da extensão.",
+  "carregarSemCompactacao": "Carregar sem compactação",
+  "winModoDevRequerAtivacaoManual": "Modo desenvolvedor (requer ativação manual)",
+  "abrirChromeWebStore": "Abrir Chrome Web Store",
+  "abrirEdgeAddons": "Abrir Microsoft Edge Add-ons",
+  "winEstadoServicoGuard": "Serviço Guard",
+  "winEstadoPoliticas": "Políticas do sistema",
+  "winEstadoConexaoExtensao": "Conexão da extensão",
+  "winExtensaoNaoPublicadaAviso": "Enquanto a extensão não for publicada na loja oficial ou em ambiente de desenvolvimento, utilize a opção 'Carregar sem compactação' (Chrome/Edge) ou carregue o arquivo XPI (Firefox).",
+  "winConfiguracaoManualTitulo": "Ativação Manual de Extensões no Windows",
+  "winInstrucoesModoDev": "Instruções do Modo Desenvolvedor",
+  "winPoliticaAtivaAguardandoInstalacao": "Políticas aplicadas no Windows. Conclua a instalação pela loja ou carregue a pasta da extensão.",
+  "winExtensaoConectadaViaLocal": "Conectada localmente via 127.0.0.1:4545",
+  "winExtensaoNaoConectada": "Nenhuma extensão conectada no momento",
+  "winPoliticasNaoConfiguradas": "Políticas não aplicadas",
+  "winPoliticasConfiguradasOk": "Políticas corporativas ativas",
+  "respiroAntesDeAbrir": "Respiro antes de abrir",
+  "respiroAntesDeAbrirDesc": "Exibe uma pausa com contagem regressiva antes de liberar o acesso. Após abrir, não pergunta novamente por 10 minutos.",
+  "respiroDesligado": "Desligado",
+  "respiroSegundos": "{seconds}s",
+  "@respiroSegundos": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "respiroAplicarATodasRegras": "Aplicar a todas as regras",
+  "respiroAplicadoATodas": "Respiro aplicado a todas as regras ({seconds}s).",
+  "@respiroAplicadoATodas": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "respiroAntiBurlaBloqueado": "Anti-Burla ativo: não é permitido reduzir ou desligar o respiro.",
+  "respiroBadge": "RESPIRO",
+  "respiroPergunta": "Ainda quer abrir {name}?",
+  "@respiroPergunta": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "respiroDesistir": "Desistir",
+  "respiroAbrir": "Abrir",
+  "respiroJanelaGracaInfo": "Janela de graça de 10 min após abrir.",
+  "tentativasAbrirHoje": "Você tentou abrir {name} {count}× hoje",
+  "@tentativasAbrirHoje": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "metricasTentativasTitulo": "Tentativas & Desistências",
+  "metricasTentativasHoje": "Tentativas hoje",
+  "metricasDesistenciasHoje": "Desistências hoje",
+  "metricasTentativas7d": "Tentativas (7 dias)",
+  "metricasDesistencias7d": "Desistências (7 dias)",
+  "metricasTentativasPorDia": "Tentativas por dia",
+  "metricasTopEntidadesTentadas": "Entidades mais tentadas",
+  "metricasSemTentativas": "Nenhuma tentativa registrada ainda.",
+  "metricasBloqueadasCount": "{count} bloq.",
+  "@metricasBloqueadasCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "metricasDesistenciasCount": "{count} desist.",
+  "@metricasDesistenciasCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "metricasAbertasCount": "{count} abertas",
+  "@metricasAbertasCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "lembretesDeCotaTitulo": "Lembretes de cota configuráveis",
+  "lembretesDeCotaDesc": "Dispara 1× por dia por regra em cada limiar atingido (notificação + pílula + extensão).",
+  "lembretesPorcentagem": "Limiares em % de uso",
+  "lembretesMinutosRestantes": "Também por minutos restantes",
+  "lembretesAdicionarLimiar": "Adicionar",
+  "lembretesUsarPadraoGlobal": "Usar padrão global",
+  "lembretesSobrescreverRegra": "Personalizar para esta regra",
+  "lembretesSalvos": "Lembretes de cota salvos.",
+  "lembreteCotaNotifTitulo": "Lembrete de cota: {name}",
+  "@lembreteCotaNotifTitulo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "lembreteCotaPctCorpo": "{pct}% da cota usada hoje ({mins, plural, =1{1 min restante} other{{mins} min restantes}}).",
+  "@lembreteCotaPctCorpo": {
+    "placeholders": {
+      "pct": {
+        "type": "int"
+      },
+      "mins": {
+        "type": "int"
+      }
+    }
+  },
+  "lembreteCotaMinCorpo": "Restam apenas {mins, plural, =1{1 minuto} other{{mins} minutos}} de uso hoje.",
+  "@lembreteCotaMinCorpo": {
+    "placeholders": {
+      "mins": {
+        "type": "int"
+      }
+    }
+  },
+  "duracaoMinutos": "{n, plural, =0{0 minutos} =1{1 minuto} other{{n} minutos}}",
+  "@duracaoMinutos": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "duracaoHoras": "{n, plural, =0{0 horas} =1{1 hora} other{{n} horas}}",
+  "@duracaoHoras": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "dndDuranteFocoTitulo": "Ligar o Não perturbe do sistema durante o foco",
+  "dndDuranteFocoDesc": "Ativa o Não perturbe durante o foco (Pomodoro) e restaura ao sair se o Chronos o ativou.",
+  "dndBackendDetectado": "Backend detectado: {backend}",
+  "@dndBackendDetectado": {
+    "placeholders": {
+      "backend": {
+        "type": "String"
+      }
+    }
+  },
+  "dndIndisponivelWindows": "Não disponível no Windows (sem API pública estável para o Foco). O Chronos silencia apenas as próprias notificações durante o foco.",
+  "dndNenhumBackendLinux": "Nenhum controlador de notificações compatível detectado (mako, swaync, dunst, GNOME ou KDE).",
+  "motivoSiteForcado": "Este site está bloqueado por completo.",
+  "siteAbaFechadaPeloChronos": "O Chronos fechou a aba.",
+  "servicoNotificacaoTitulo": "Chronos ativo",
+  "servicoNotificacaoCorpo": "Registrando tempo de uso em segundo plano",
+  "servicoNotificacaoCanalDescricao": "Monitoramento de tempo de uso e foco do Chronos",
+  "backupDescricaoEm": "Exporte ou restaure suas regras, lista branca e preferências em {path}.",
+  "@backupDescricaoEm": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "backupsEncontradosEm": "Backups em {dirs}",
+  "@backupsEncontradosEm": {
+    "placeholders": {
+      "dirs": {
+        "type": "String"
+      }
+    }
+  },
+  "nenhumBackupEncontradoEm": "Nenhum arquivo chronos-backup-*.json encontrado em {dirs}.",
+  "@nenhumBackupEncontradoEm": {
+    "placeholders": {
+      "dirs": {
+        "type": "String"
+      }
+    }
+  },
+  "escolherArquivoBackup": "Escolher arquivo",
+  "enquantoOAntiBurlaEstiverAtivoAndroid": "Enquanto o Anti-Burla estiver ativo:\n\n• o Administrador do dispositivo impede desinstalar o Chronos e desativa \"Forçar parada\" nas Configurações do Android;\n• o Chronos bloqueia o acesso às telas de Informações do app, Acessibilidade e Administrador;\n• regras, filtros e extensões não podem ser afrouxados;\n• limite do Android: se o sistema ou o ADB executar \"Forçar parada\", a Acessibilidade é desligada e nenhum app pode reabrir sozinho até você abrir o Chronos novamente.\n\n{p0}",
+  "@enquantoOAntiBurlaEstiverAtivoAndroid": {
+    "placeholders": {
+      "p0": {
+        "type": "Object"
+      }
+    }
+  },
+  "pilulaEsconderAppAberto": "Esconder a pílula enquanto o Chronos estiver em foco",
+  "pilulaEsconderAppAbertoDescricao": "Oculta a pílula enquanto a janela do Chronos estiver em primeiro plano; ela volta quando você troca de janela, minimiza ou fecha para a bandeja.",
+  "pilulaFlutuanteAndroid": "Pílula flutuante na tela",
+  "pilulaFlutuanteAndroidDescricao": "Mostra uma bolha arrastável com o ícone do grupo e o tempo restante enquanto você usa um app ou site com regra. Toque para abrir o Chronos ou use o botão para esconder.",
+  "pilulaOlhoAoEsconderAndroidDescricao": "Desligado, o botão de esconder oculta a pílula até você abrir outro app ou site com regra.",
+  "pilulaEsconderAppAbertoAndroidDescricao": "Oculta a pílula enquanto o Chronos estiver em primeiro plano; ela volta ao trocar de app.",
+  "definirSenhaResponsavelTitulo": "Senha do responsável (para desbloquear o filho)",
+  "definirSenhaResponsavelHint": "Mínimo de 4 caracteres — nunca use o PIN de pareamento",
+  "confirmarSenhaResponsavelHint": "Confirme a senha do responsável",
+  "senhasNaoConferem": "As senhas do responsável não conferem.",
+  "senhaResponsavelCurta": "A senha do responsável deve ter pelo menos 4 caracteres.",
+  "escanearQrComCamera": "Escanear QR Code com a câmera",
+  "codigoSeisPalavrasLabel": "Ou digite as 6 palavras:",
+  "enderecosLocaisDisponiveis": "Endereços locais deste dispositivo",
+  "enderecoManualLabel": "Endereço manual (ip:porta)",
+  "enderecoManualHint": "Ex.: 192.168.1.50:5548 ou 127.0.0.1:5548",
+  "dispositivosNaRedeLocal": "Dispositivos encontrados na rede local",
+  "gerarNovoCodigoPareamento": "Gerar novo código",
+  "codigoExpiraEm": "Expira em {mins} min",
+  "@codigoExpiraEm": {
+    "placeholders": {
+      "mins": {
+        "type": "int"
+      }
+    }
+  },
+  "pareamentoObrigatorioAviso": "Conclua o pareamento real com o outro dispositivo para continuar.",
+  "aguardandoConexaoDoResponsavel": "Aguardando conexão do dispositivo do responsável...",
+  "pareamentoConcluidoCom": "Pareado com {nome}!",
+  "@pareamentoConcluidoCom": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "familiaTitulo": "Família & Dispositivos",
+  "familiaSubtitulo": "Controle parental entre aparelhos via rede local criptografada",
+  "sincronizarAgora": "Sincronizar agora",
+  "estadoConexaoSync": "Servidor local na porta {port}",
+  "@estadoConexaoSync": {
+    "placeholders": {
+      "port": {
+        "type": "int"
+      }
+    }
+  },
+  "dispositivosDoFilho": "Dispositivos do(a) filho(a)",
+  "nenhumFilhoPareado": "Nenhum dispositivo do filho pareado ainda.",
+  "familiaAlertasTitulo": "Alertas",
+  "familiaAlertasNovos": "{count, plural, =1{1 novo} other{{count} novos}}",
+  "@familiaAlertasNovos": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "familiaAlertasMarcarVistos": "Marcar como vistos",
+  "familiaAlertasVazio": "Nenhum alerta. Tentativas de burlar, Chronos parado e aparelho sem sinal aparecem aqui.",
+  "familiaAlertasMostrarTodos": "Mostrar todos",
+  "familiaAlertasMostrarMenos": "Mostrar menos",
+  "relatorioSemanaTitulo": "Relatório dos últimos 7 dias",
+  "relatorioTotal": "Uso total: {tempo}",
+  "@relatorioTotal": {
+    "placeholders": {
+      "tempo": {
+        "type": "String"
+      }
+    }
+  },
+  "relatorioTentativas": "Tentativas bloqueadas: {n}",
+  "@relatorioTentativas": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "relatorioAlertas": "Alertas: {n}",
+  "@relatorioAlertas": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "relatorioRegrasAlteradas": "Regras alteradas: {n}",
+  "@relatorioRegrasAlteradas": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "relatorioDiasNaCota": "Dias dentro da cota: {n}/7",
+  "@relatorioDiasNaCota": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "relatorioSequencia": "Sequência atual: {n} dias",
+  "@relatorioSequencia": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "relatorioSemUso": "Sem uso registrado nas regras parentais.",
+  "ultimoContatoEm": "Último contato: {quando}",
+  "@ultimoContatoEm": {
+    "placeholders": {
+      "quando": {
+        "type": "String"
+      }
+    }
+  },
+  "usoHojePorRegra": "Uso de hoje por regra",
+  "tentativasHoje": "Tentativas hoje: {count}",
+  "@tentativasHoje": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "regrasParaOFilho": "Regras parentais",
+  "novaRegraParental": "Nova regra parental",
+  "parearOutroDispositivo": "Parear outro dispositivo",
+  "editarEnderecoManual": "Editar endereço (ip:porta)",
+  "desparearDispositivo": "Desparear",
+  "desparearConfirmarTitulo": "Desparear dispositivo?",
+  "desparearConfirmarDesc": "Remove o vínculo nos dois aparelhos e rotaciona a chave do grupo.",
+  "definidaPeloResponsavel": "Definida pelo responsável",
+  "regraResponsavelNaoAfrouxa": "Regras definidas pelo responsável não podem ser afrouxadas ou removidas no aparelho do filho.",
+  "apontarCameraParaQr": "Aponte a câmera para o QR Code exibido no aparelho do filho",
+  "filhoSaiuDoModoParental": "Este dispositivo saiu do modo parental.",
+  "removerAviso": "Remover",
+  "regraParaQualFilho": "Aplicativos instalados de:",
+  "appsDoFilhoAindaNaoRecebidos": "Nenhum aplicativo recebido deste filho ainda. Clique em \"Sincronizar agora\" com o filho conectado.",
+  "nuvemTitulo": "Sincronização pela nuvem",
+  "nuvemDescricao": "Use a sua própria nuvem para manter os aparelhos sincronizados mesmo em redes diferentes. Tudo vai cifrado: o provedor não consegue ler os dados.",
+  "nuvemDesconectada": "Nenhuma nuvem conectada.",
+  "nuvemConectadaA": "Conectado: {provider} ({label})",
+  "@nuvemConectadaA": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      },
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "nuvemUltimaSync": "Última sincronização: {quando}",
+  "@nuvemUltimaSync": {
+    "placeholders": {
+      "quando": {
+        "type": "String"
+      }
+    }
+  },
+  "nuvemNunca": "ainda não sincronizou",
+  "nuvemUltimoErro": "Último erro: {erro}",
+  "@nuvemUltimoErro": {
+    "placeholders": {
+      "erro": {
+        "type": "String"
+      }
+    }
+  },
+  "nuvemAviso": "Aviso: {aviso}",
+  "@nuvemAviso": {
+    "placeholders": {
+      "aviso": {
+        "type": "String"
+      }
+    }
+  },
+  "nuvemApagamentos": "Apagamentos detectados na nuvem: {count}",
+  "@nuvemApagamentos": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nuvemGerenciadaPeloResponsavel": "A nuvem deste aparelho foi definida pelo responsável.",
+  "nuvemSincronizarAgora": "Sincronizar agora",
+  "nuvemDesconectar": "Desconectar",
+  "nuvemConectarWebdav": "Conectar WebDAV (Nextcloud e outros)",
+  "nuvemWebdavUrl": "Endereço WebDAV (https://…)",
+  "nuvemWebdavUsuario": "Usuário",
+  "nuvemWebdavSenha": "Senha de app",
+  "nuvemConectar": "Conectar",
+  "nuvemEntrarCom": "Entrar com {provider}",
+  "@nuvemEntrarCom": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      }
+    }
+  },
+  "nuvemProvedorIndisponivel": "{provider} não está disponível nesta versão.",
+  "@nuvemProvedorIndisponivel": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      }
+    }
+  },
+  "nuvemAguardandoNavegador": "Conclua a autorização no navegador…",
+  "nuvemConfirmarDesconectar": "Desconectar a nuvem? Os aparelhos pareados serão avisados.",
+  "nuvemCamposObrigatorios": "Preencha endereço, usuário e senha.",
+  "meusAparelhosTitulo": "Meus aparelhos",
+  "meusAparelhosSubtitulo": "Aparelhos ligados à sua nuvem {provedor}",
+  "@meusAparelhosSubtitulo": {
+    "placeholders": {
+      "provedor": {
+        "type": "String"
+      }
+    }
+  },
+  "meusAparelhosSemNuvem": "Conecte uma nuvem em Configurações → Sincronização pela nuvem para ver e sincronizar seus outros aparelhos.",
+  "meusAparelhosCriarTitulo": "Criar o grupo dos seus aparelhos",
+  "meusAparelhosCriarDesc": "Esta nuvem ainda não tem um grupo. Crie a senha da sincronização: os outros aparelhos vão pedir essa senha uma vez.",
+  "meusAparelhosRecriarTitulo": "Esta nuvem não tem o seu grupo",
+  "meusAparelhosRecriarDesc": "Este aparelho já está num grupo, mas a nuvem conectada não tem a chave dele (pasta apagada ou outra conta). Recrie o grupo aqui com uma senha da sincronização para os outros aparelhos poderem entrar.",
+  "meusAparelhosEntrarTitulo": "Conectar este aparelho aos outros",
+  "meusAparelhosEntrarDesc": "Esta nuvem já tem um grupo de aparelhos. Digite a senha da sincronização criada no primeiro aparelho.",
+  "senhaSincronizacao": "Senha da sincronização",
+  "confirmarSenha": "Confirmar a senha",
+  "criarGrupo": "Criar grupo",
+  "recriarGrupo": "Recriar o grupo",
+  "entrarNoGrupo": "Entrar no grupo",
+  "esteAparelho": "Este aparelho",
+  "aparelhosCount": "{n, plural, =1{1 aparelho} other{{n} aparelhos}}",
+  "@aparelhosCount": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "onlineAgora": "Online agora",
+  "vistoHa": "Visto há {tempo}",
+  "@vistoHa": {
+    "placeholders": {
+      "tempo": {
+        "type": "String"
+      }
+    }
+  },
+  "hojeUso": "Hoje: {tempo}",
+  "@hojeUso": {
+    "placeholders": {
+      "tempo": {
+        "type": "String"
+      }
+    }
+  },
+  "renomearAparelho": "Renomear aparelho",
+  "nomeDoAparelho": "Nome do aparelho",
+  "tipoDoAparelho": "Tipo",
+  "tipoDesktop": "Computador",
+  "tipoLaptop": "Notebook",
+  "tipoPhone": "Celular",
+  "tipoTablet": "Tablet",
+  "removerDaLista": "Remover da lista",
+  "removerAparelhoConfirmar": "Remover \"{nome}\" da lista de aparelhos? Se o aparelho antigo ainda estiver na nuvem com este identificador, não voltará a aparecer aqui.",
+  "@removerAparelhoConfirmar": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "filtroSemSuporteTitulo": "{service} bloqueado pelo filtro",
+  "@filtroSemSuporteTitulo": {
+    "placeholders": {
+      "service": {
+        "type": "String"
+      }
+    }
+  },
+  "filtroSemSuporteDesktop": "O filtro do {service} está ligado. Use o {service} no navegador com a extensão do Chronos.",
+  "@filtroSemSuporteDesktop": {
+    "placeholders": {
+      "service": {
+        "type": "String"
+      }
+    }
+  },
+  "filtroSemSuporteNavegadorMotivo": "Filtro sem suporte neste navegador",
+  "filtroSemSuporteAndroid": "O filtro do {service} está ligado — abra no Navegador focado.",
+  "@filtroSemSuporteAndroid": {
+    "placeholders": {
+      "service": {
+        "type": "String"
+      }
+    }
+  },
+  "filtroSemSuporteBadge": "FILTRO SEM SUPORTE",
+  "navegadorSemSuporteAviso": "Navegador sem suporte. Use Chrome, Firefox, Edge, Brave ou o Navegador focado.",
+  "abrirNavegadorRecomendado": "Abrir no navegador",
+  "abrirNoNavegadorFocado": "Abrir no Navegador focado",
+  "navegadorFocadoTitulo": "Navegador focado",
+  "navegadorFocadoSubtitulo": "Use suas redes aqui dentro com os filtros do Chronos ativos.",
+  "navegadorFocadoTrocarServico": "Trocar de serviço",
+  "navegadorFocadoVoltar": "Voltar",
+  "navegadorFocadoRecarregar": "Recarregar",
+  "navegadorFocadoEnderecoLeitura": "Endereço (somente leitura)",
+  "navegadorFocadoFiltroAtivo": "Filtro ligado",
+  "navegadorFocadoSemFiltro": "Sem filtro ligado",
+  "gruposDeOutrosAparelhos": "Grupos de outros aparelhos",
+  "copiarParaEsteAparelho": "Copiar para este aparelho",
+  "jaNesteAparelho": "Já neste aparelho",
+  "semOutrosAparelhos": "Nenhum outro aparelho ligado ao grupo ainda. Conecte a mesma nuvem nos outros aparelhos e entre com a senha da sincronização.",
+  "semGruposNosOutrosAparelhos": "Nenhum grupo criado nos outros aparelhos ainda.",
+  "cotaDiariaCurta": "{tempo}/dia",
+  "@cotaDiariaCurta": {
+    "placeholders": {
+      "tempo": {
+        "type": "String"
+      }
+    }
+  },
+  "noAparelhoOrigem": "De {aparelho}",
+  "@noAparelhoOrigem": {
+    "placeholders": {
+      "aparelho": {
+        "type": "String"
+      }
+    }
+  },
+  "painelFiltrosTitulo": "Filtros de conteúdo",
+  "painelFiltrosAbrir": "Abrir filtros de conteúdo",
+  "regrasDoResponsavelNaoAceitamToken": "Regras do responsável não aceitam token de emergência.",
+  "winFirefoxExtensaoAssinadaAusente": "Firefox: extensão assinada ausente",
+  "extensaoAusenteNotifTitulo": "Extensão do Chronos ausente",
+  "extensaoAusenteNotifCorpo": "Extensão do Chronos ausente no {navegador}. Reinstale para usar este navegador.",
+  "@extensaoAusenteNotifCorpo": {
+    "placeholders": {
+      "navegador": {
+        "type": "String"
+      }
+    }
+  },
+  "extensaoAusenteNotifBotao": "Reinstalar extensão",
+  "respiroSemExtensaoNotifCorpo": "Abra este site num navegador com a extensão do Chronos para fazer o respiro.",
+  "extensaoDesatualizadaNo": "Extensão desatualizada no {navegador}",
+  "@extensaoDesatualizadaNo": {
+    "placeholders": {
+      "navegador": {
+        "type": "String"
+      }
+    }
+  },
+  "extensaoDesatualizadaNoVersao": "Extensão desatualizada no {navegador} (v{reported} → v{expected})",
+  "@extensaoDesatualizadaNoVersao": {
+    "placeholders": {
+      "navegador": {
+        "type": "String"
+      },
+      "reported": {
+        "type": "String"
+      },
+      "expected": {
+        "type": "String"
+      }
+    }
+  },
+  "portaOcupadaAviso": "A porta {porta} está ocupada por outro programa. O bloqueio nos navegadores está desligado até ela ser liberada.",
+  "@portaOcupadaAviso": {
+    "placeholders": {
+      "porta": {
+        "type": "int"
+      }
+    }
+  },
+  "dadosDanificadosTitulo": "Os dados do Chronos estão danificados",
+  "dadosDanificadosSubtitulo": "Não foi possível abrir o banco de dados com segurança. Escolha uma opção abaixo para recuperar ou recomeçar.",
+  "dadosDanificadosMotivo": "Motivo: {motivo}",
+  "@dadosDanificadosMotivo": {
+    "placeholders": {
+      "motivo": {
+        "type": "String"
+      }
+    }
+  },
+  "dadosDanificadosArquivo": "Arquivo: {caminho}",
+  "@dadosDanificadosArquivo": {
+    "placeholders": {
+      "caminho": {
+        "type": "String"
+      }
+    }
+  },
+  "dadosDanificadosBackupDisponivel": "Backup disponível: {data}",
+  "@dadosDanificadosBackupDisponivel": {
+    "placeholders": {
+      "data": {
+        "type": "String"
+      }
+    }
+  },
+  "dadosDanificadosRestaurar": "Restaurar backup automático",
+  "dadosDanificadosComecarDoZero": "Começar do zero",
+  "dadosDanificadosConfirmarTitulo": "Começar do zero?",
+  "dadosDanificadosConfirmarMensagem": "Suas regras e histórico deste aparelho serão perdidos; o arquivo danificado fica guardado em {caminho}.",
+  "@dadosDanificadosConfirmarMensagem": {
+    "placeholders": {
+      "caminho": {
+        "type": "String"
+      }
+    }
+  },
+  "dadosDanificadosCancelar": "Cancelar",
+  "dadosDanificadosAindaInacessivel": "Ainda não foi possível abrir o banco de dados ({motivo}).",
+  "@dadosDanificadosAindaInacessivel": {
+    "placeholders": {
+      "motivo": {
+        "type": "String"
+      }
+    }
+  },
+  "dadosDanificadosTentarDeNovo": "Tentar de novo",
+  "dadosDanificadosProtecaoAbComData": "Indisponível enquanto o Anti-Burla estiver ativo (até {data}).",
+  "@dadosDanificadosProtecaoAbComData": {
+    "placeholders": {
+      "data": {
+        "type": "String"
+      }
+    }
+  },
+  "dadosDanificadosProtecaoAb": "Indisponível enquanto o Anti-Burla estiver ativo.",
+  "dadosDanificadosProtecaoParental": "Peça ao responsável.",
+  "dadosDanificadosProtecaoDesconhecida": "Indisponível: não foi possível confirmar que a proteção está desligada.",
+  "dadosDanificadosRegrasAtivas": "Suas regras continuam valendo, com metade da cota, até restaurar.",
+  "sitesAdicionados": "{count, plural, =1{1 site adicionado} other{{count} sites adicionados}}",
+  "@sitesAdicionados": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sitesAdicionadosComRepetidos": "{added, plural, =1{1 site adicionado} other{{added} sites adicionados}} ({duplicates, plural, =1{1 repetido ignorado} other{{duplicates} repetidos ignorados}})",
+  "@sitesAdicionadosComRepetidos": {
+    "placeholders": {
+      "added": {
+        "type": "int"
+      },
+      "duplicates": {
+        "type": "int"
+      }
+    }
+  },
+  "nenhumSiteNovoRepetidosIgnorados": "Nenhum site novo ({duplicates, plural, =1{1 repetido ignorado} other{{duplicates} repetidos ignorados}})",
+  "@nenhumSiteNovoRepetidosIgnorados": {
+    "placeholders": {
+      "duplicates": {
+        "type": "int"
+      }
+    }
+  },
+  "fusoHorario": "Fuso horário",
+  "chronosUsaOFuso": "O Chronos usa o fuso {tz}",
+  "@chronosUsaOFuso": {
+    "placeholders": {
+      "tz": {
+        "type": "String"
+      }
+    }
+  },
+  "sistemaEstaEmFuso": "O sistema está em {tz}",
+  "@sistemaEstaEmFuso": {
+    "placeholders": {
+      "tz": {
+        "type": "String"
+      }
+    }
+  },
+  "usarFusoDoSistema": "Usar o fuso do sistema ({tz})",
+  "@usarFusoDoSistema": {
+    "placeholders": {
+      "tz": {
+        "type": "String"
+      }
+    }
+  },
+  "fusoAlterado": "Fuso horário alterado",
+  "semEspacoContinuaContando": "Sem espaço no disco: o Chronos continua contando seu uso.",
+  "chronosNaoPodeBloquearASiMesmo": "O Chronos não pode bloquear a si mesmo.",
+  "padrao": "Padrão",
+  "buscarSimboloHint": "Buscar símbolo...",
+  "nenhumSimboloEncontrado": "Nenhum símbolo encontrado",
+  "categoriaIconeVideo": "Vídeo",
+  "categoriaIconeSocial": "Social",
+  "categoriaIconeMensagens": "Mensagens",
+  "categoriaIconeEstudo": "Estudo",
+  "categoriaIconeTrabalho": "Trabalho",
+  "categoriaIconeAudio": "Áudio",
+  "categoriaIconeCompras": "Compras",
+  "categoriaIconeVida": "Vida",
+  "iconeJogosConsole": "Jogos / Console",
+  "iconeFliperamaSciFi": "Fliperama / Sci-Fi",
+  "iconeCassinoSorte": "Cassino / Sorte",
+  "iconeRobosIa": "Robôs / IA",
+  "iconePuzzlePassatempo": "Puzzle / Passatempo",
+  "iconeCinemaFilmes": "Cinema / Filmes",
+  "iconeTvSeries": "TV / Séries",
+  "iconeVideoPlayer": "Vídeo / Player",
+  "iconeStreamingAoVivo": "Streaming ao vivo",
+  "iconeYoutube": "YouTube",
+  "iconeWebNavegador": "Web / Navegador",
+  "iconeRedesSociais": "Redes Sociais",
+  "iconeFotosInstagram": "Fotos / Instagram",
+  "iconeCurtidasReacoes": "Curtidas / Reações",
+  "iconeHashtagTendencias": "Hashtag / Tendências",
+  "iconeMencioneUsuarios": "Mencione / Usuários",
+  "iconeChatMensagens": "Chat / Mensagens",
+  "iconeForunsConversas": "Fóruns / Conversas",
+  "iconeEmailNotificacoes": "E-mail / Notificações",
+  "iconeChamadasVoz": "Chamadas / Voz",
+  "iconeAulasFaculdade": "Aulas / Faculdade",
+  "iconeLeituraLivros": "Leitura / Livros",
+  "iconeBiblioteca": "Biblioteca",
+  "iconePesquisaMente": "Pesquisa / Mente",
+  "iconeCalculoExatas": "Cálculo / Exatas",
+  "iconeTrabalhoNegocios": "Trabalho / Negócios",
+  "iconeComputadorMonitor": "Computador / Monitor",
+  "iconeNotebook": "Notebook",
+  "iconeTerminalCli": "Terminal / CLI",
+  "iconeProgramacaoCodigo": "Programação / Código",
+  "iconeFerramentasSuporte": "Ferramentas / Suporte",
+  "iconeNotasRedacao": "Notas / Redação",
+  "iconeMusica": "Música",
+  "iconeFonesAudio": "Fones / Áudio",
+  "iconeRadioNoticias": "Rádio / Notícias",
+  "iconePodcasts": "Podcasts",
+  "iconeVozSom": "Voz / Som",
+  "iconeCarrinhoEcommerce": "Carrinho / E-commerce",
+  "iconeSacolaVarejo": "Sacola / Varejo",
+  "iconeLojasVitrine": "Lojas / Vitrine",
+  "iconeCartaoFinancas": "Cartão / Finanças",
+  "iconeNoticiasImprensa": "Notícias / Imprensa",
+  "iconeArtigosTextos": "Artigos / Textos",
+  "iconeCronometroPomodoro": "Cronômetro / Pomodoro",
+  "iconeAlarmeDespertador": "Alarme / Despertador",
+  "iconeArteDesign": "Arte / Design",
+  "iconeExerciciosTreino": "Exercícios / Treino",
+  "iconeCafePausa": "Café / Pausa",
+  "iconeComidaRestaurantes": "Comida / Restaurantes",
+  "iconeViagensVoos": "Viagens / Voos",
+  "iconeExploracaoTurismo": "Exploração / Turismo",
+  "iconeSaudeBemEstar": "Saúde / Bem-Estar",
+  "iconeCriatividadeDestaque": "Criatividade / Destaque",
+  "extensaoDescompactadaPronta": "Extensão descompactada v{version} ({extensionId}) pronta.",
+  "@extensaoDescompactadaPronta": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "extensionId": {
+        "type": "String"
+      }
+    }
+  },
+  "pacotesCrxXpiProntos": "Pacotes CRX3 v{version} ({extensionId}) e XPI prontos.",
+  "@pacotesCrxXpiProntos": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "extensionId": {
+        "type": "String"
+      }
+    }
+  },
+  "raizProjetoNaoEncontradaExtensao": "Raiz do projeto não encontrada para chronos_extension.",
+  "diretorioExtensaoNaoEncontrado": "Diretório da extensão não encontrado: {path}",
+  "@diretorioExtensaoNaoEncontrado": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "falhaCompactarPacoteExtensao": "Falha ao compactar pacote da extensão.",
+  "pacotesLojasGeradosComSucesso": "Pacotes das lojas gerados com sucesso para v{version}.",
+  "@pacotesLojasGeradosComSucesso": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "politicasPrivacidadeSincronizadas": "Políticas de privacidade sincronizadas.",
+  "firefoxPolicyPipeSoWindows": "applyFirefoxPolicy via pipe disponível apenas no Windows.",
+  "politicasLojasSoWindows": "Políticas das lojas disponíveis apenas no Windows.",
+  "atualizacaoServicoSoWindows": "Atualização via serviço disponível apenas no Windows.",
+  "contratoAdminSoLinuxWindows": "Contrato de administrador disponível apenas no Linux e Windows.",
+  "novidades": "Novidades",
+  "semNovidades": "Sem novidades",
+  "versaoDeDesenvolvimento": "Versão de desenvolvimento",
+  "versaoInstalada": "instalada",
+  "novidadesDestaVersao": "Veja as novidades desta versão",
+  "versaoDesconhecida": "versão desconhecida",
+  "atualizeEsteAparelho": "Atualize este aparelho",
+  "aparelhosDaFamilia": "Aparelhos da família",
+  "aparelhosDaFamiliaSubtitulo": "Todos os aparelhos de cada filho. Ao parear um aparelho, os outros do mesmo filho entram sozinhos quando ficarem online.",
+  "aguardandoAparelhoFicarOnline": "Aguardando o aparelho ficar online",
+  "saiuDoControleParental": "Saiu do controle parental",
+  "pendenteParearDiretoDica": "Ele entra sozinho na próxima sincronização. Se não entrar (aparelho sem nuvem ou versão antiga), pareie direto.",
+  "nuncaSincronizou": "Ainda não sincronizou",
+  "antiBurlaDoResponsavel": "Anti-Burla do responsável",
+  "antiBurlaDoResponsavelExplicacao": "Este aparelho está no controle parental. Só o responsável desliga o Anti-Burla, com a senha dele.",
+  "desligarComSenhaDoResponsavel": "Desligar com a senha do responsável",
+  "senhaDoResponsavel": "Senha do responsável",
+  "janelaInicioIgualFim": "O início e o fim da janela de horário não podem ser iguais.",
+  "familiaPessoasSubtitulo": "Pessoas e os aparelhos de cada uma · nuvem da família: {provedor}",
+  "@familiaPessoasSubtitulo": {
+    "placeholders": {
+      "provedor": {
+        "type": "String"
+      }
+    }
+  },
+  "familiaPessoasSubtituloSemNuvem": "Pessoas e os aparelhos de cada uma",
+  "familiaTituloPessoas": "Família",
+  "convidarAparelho": "Convidar aparelho",
+  "dependentes": "Dependentes",
+  "responsaveis": "Responsáveis",
+  "responsaveisDesc": "Todos veem as mesmas pessoas e regras. Cada um destrava os aparelhos com a própria senha.",
+  "novaPessoa": "Nova pessoa",
+  "pessoaResumo": "{n, plural, =0{Nenhum aparelho} =1{1 aparelho} other{{n} aparelhos}} · uso hoje {tempo}",
+  "@pessoaResumo": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      },
+      "tempo": {
+        "type": "String"
+      }
+    }
+  },
+  "alertasChip": "{n, plural, =1{1 alerta} other{{n} alertas}}",
+  "@alertasChip": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "tudoCerto": "Tudo certo",
+  "alertasNovosBanner": "{n, plural, =1{1 alerta novo} other{{n} alertas novos}}",
+  "@alertasNovosBanner": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "verAlertas": "Ver alertas",
+  "voceSufixo": "(você)",
+  "aparelhosSemPessoa": "Aparelhos sem pessoa",
+  "aparelhosSemPessoaDesc": "Mova cada aparelho para a pessoa que usa ele.",
+  "moverParaPessoa": "Mover para…",
+  "semPessoa": "Sem pessoa",
+  "desconectado": "Desconectado",
+  "reconectar": "Reconectar",
+  "excluir": "Excluir",
+  "excluirAparelho": "Excluir aparelho",
+  "excluirAparelhoConfirmar": "Excluir {nome} da lista? Para ele voltar, será preciso parear de novo.",
+  "@excluirAparelhoConfirmar": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "nomeDaPessoa": "Nome da pessoa",
+  "nenhumDependenteAinda": "Nenhum dependente ainda. Crie uma pessoa e mova os aparelhos dela para cá, ou convide um aparelho.",
+  "renomearPessoa": "Renomear pessoa",
+  "excluirPessoa": "Excluir pessoa",
+  "excluirPessoaConfirmar": "Excluir {nome}? Os aparelhos voltam para “Aparelhos sem pessoa”; as regras continuam.",
+  "@excluirPessoaConfirmar": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "papelDependente": "Dependente",
+  "adicionarAparelhoDe": "Adicionar aparelho de {nome}",
+  "@adicionarAparelhoDe": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "novaRegraPara": "Nova regra para {nome}",
+  "@novaRegraPara": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "aparelhosDaPessoa": "Aparelhos",
+  "regrasDe": "Regras de {nome}",
+  "@regrasDe": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "criadaPor": "Criada por {nome}",
+  "@criadaPor": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "nenhumAparelhoDaPessoa": "Nenhum aparelho ainda. Adicione um aparelho ou mova um aparelho sem pessoa para cá.",
+  "nenhumaRegraDaPessoa": "Nenhuma regra para {nome} ainda.",
+  "@nenhumaRegraDaPessoa": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "naoFoiPossivelCarregarPessoas": "Não foi possível carregar as pessoas da família.",
+  "convidarParaFamilia": "Convidar para a família",
+  "conviteParaQuem": "Para quem é o aparelho?",
+  "conviteOutroResponsavel": "Outro responsável",
+  "sairDaFamilia": "Sair da família",
+  "sairDaFamiliaConfirmar": "Este aparelho deixa de ser responsável: os outros responsáveis e os aparelhos da família são avisados e ele volta ao início (sem regras da família). Os outros responsáveis continuam cuidando da família.",
+  "conviteResponsavelAviso": "Quem entrar como responsável terá os mesmos poderes que você (convidar, aprovar, criar e afrouxar regras), menos tirar você da família.",
+  "conviteSenhaPropria": "Sua senha de responsável",
+  "conviteSenhaPropriaDesc": "Este convite é para entrar como responsável. Crie a sua própria senha (pelo menos 4 caracteres): ela destrava os aparelhos da família.",
+  "conviteGerar": "Gerar convite",
+  "conviteComoUsar": "No aparelho novo, abra o Chronos, toque em \"Tenho um convite\", cole o link (ou leia o QR) e digite o código.",
+  "conviteCodigoTitulo": "Código: diga em voz alta, não mande junto com o link",
+  "conviteCopiarLink": "Copiar link",
+  "conviteLinkCopiado": "Link copiado",
+  "conviteValeAte": "Vale até {hora}",
+  "@conviteValeAte": {
+    "placeholders": {
+      "hora": {
+        "type": "String"
+      }
+    }
+  },
+  "conviteVencido": "Este convite venceu. Gere outro.",
+  "conviteAguardandoPedido": "Aguardando o aparelho pedir para entrar…",
+  "convitePedidoTitulo": "Pedido para entrar",
+  "convitePedidoDe": "{aparelho} quer entrar como aparelho de {pessoa}.",
+  "convitePedidoResponsavel": "{aparelho} quer entrar como responsável (mesmos poderes que você).",
+  "@convitePedidoResponsavel": {"placeholders": {"aparelho": {"type": "String"}}},
+  "@convitePedidoDe": {
+    "placeholders": {
+      "aparelho": {
+        "type": "String"
+      },
+      "pessoa": {
+        "type": "String"
+      }
+    }
+  },
+  "conviteNomeDoAparelho": "Nome do aparelho",
+  "aprovar": "Aprovar",
+  "recusar": "Recusar",
+  "conviteAprovado": "{nome} entrou na família.",
+  "@conviteAprovado": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "conviteRecusado": "Pedido recusado.",
+  "conviteParearPelaRede": "Parear pela mesma rede (alternativa)",
+  "conviteSemDependentes": "Crie primeiro a pessoa para quem é o aparelho (Nova pessoa).",
+  "pedidosParaEntrar": "{n, plural, =1{1 pedido para entrar na família} other{{n} pedidos para entrar na família}}",
+  "@pedidosParaEntrar": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "tenhoUmConvite": "Tenho um convite",
+  "entrarComConvite": "Entrar na família com convite",
+  "conviteLinkCampo": "Link do convite",
+  "conviteLinkHint": "Cole o link que o responsável mandou",
+  "conviteCodigoCampo": "Código de 8 dígitos",
+  "conviteLerQr": "Ler o QR do convite",
+  "enviarPedido": "Enviar pedido",
+  "conviteAguardandoAprovacao": "Aguardando {nome} aprovar este aparelho…",
+  "@conviteAguardandoAprovacao": {
+    "placeholders": {
+      "nome": {
+        "type": "String"
+      }
+    }
+  },
+  "conviteEntrou": "Pronto! Este aparelho entrou na família.",
+  "conviteEntrouDe": "Pronto! Este aparelho agora é de {pessoa}.",
+  "@conviteEntrouDe": {
+    "placeholders": {
+      "pessoa": {
+        "type": "String"
+      }
+    }
+  },
+  "conviteFoiRecusado": "O responsável recusou o pedido.",
+  "cancelarPedido": "Cancelar pedido",
+  "verPedido": "Ver pedido"
 }

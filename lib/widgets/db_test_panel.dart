@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:chronos_app/widgets/a11y_safe_tooltip.dart';
 import '../theme/theme_context.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 
@@ -6,12 +8,20 @@ class DbTestPanel extends StatefulWidget {
   final String activeEntityId;
   final VoidCallback onDbChanged;
   final VoidCallback? onResetOnboarding;
+  final ValueListenable<LiveEngineTick?>? tickListenable;
+  final ValueListenable<int>? activeTabListenable;
+  final int? devTabIndex;
+  final int refreshSignal;
 
   const DbTestPanel({
     super.key,
     required this.activeEntityId,
     required this.onDbChanged,
     this.onResetOnboarding,
+    this.tickListenable,
+    this.activeTabListenable,
+    this.devTabIndex,
+    this.refreshSignal = 0,
   });
 
   @override
@@ -25,7 +35,48 @@ class _DbTestPanelState extends State<DbTestPanel> {
   @override
   void initState() {
     super.initState();
+    widget.tickListenable?.addListener(_onTickChanged);
+    widget.activeTabListenable?.addListener(_onTabChanged);
     _refreshStats();
+  }
+
+  @override
+  void didUpdateWidget(covariant DbTestPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tickListenable != widget.tickListenable) {
+      oldWidget.tickListenable?.removeListener(_onTickChanged);
+      widget.tickListenable?.addListener(_onTickChanged);
+    }
+    if (oldWidget.activeTabListenable != widget.activeTabListenable) {
+      oldWidget.activeTabListenable?.removeListener(_onTabChanged);
+      widget.activeTabListenable?.addListener(_onTabChanged);
+    }
+    if (oldWidget.refreshSignal != widget.refreshSignal && !_loading) {
+      _refreshStats();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.tickListenable?.removeListener(_onTickChanged);
+    widget.activeTabListenable?.removeListener(_onTabChanged);
+    super.dispose();
+  }
+
+  void _onTickChanged() {
+    final tick = widget.tickListenable?.value;
+    if (tick == null || _loading) return;
+    if (_stats == null ||
+        tick.emergencyTokensRemaining.toInt() != _stats!.emergencyTokens) {
+      _refreshStats();
+    }
+  }
+
+  void _onTabChanged() {
+    if (widget.devTabIndex == null || _loading) return;
+    if (widget.activeTabListenable?.value == widget.devTabIndex) {
+      _refreshStats();
+    }
   }
 
   Future<void> _refreshStats() async {
@@ -114,6 +165,20 @@ class _DbTestPanelState extends State<DbTestPanel> {
     widget.onDbChanged();
   }
 
+  Future<void> _handleAdvanceDay() async {
+    final res = await devAdvanceDay();
+    _showFeedback(res);
+    await _refreshStats();
+    widget.onDbChanged();
+  }
+
+  Future<void> _handleResetClock() async {
+    final res = await devResetClock();
+    _showFeedback(res);
+    await _refreshStats();
+    widget.onDbChanged();
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -153,16 +218,18 @@ class _DbTestPanelState extends State<DbTestPanel> {
                     ],
                   ),
                 ),
-                IconButton(
-                  tooltip: 'Atualizar estatísticas do banco',
-                  icon: _loading
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Icon(Icons.refresh),
-                  onPressed: _refreshStats,
+                A11ySafeTooltip(
+                  message: 'Atualizar estatísticas do banco',
+                  child: IconButton(
+                    icon: _loading
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(Icons.refresh),
+                    onPressed: _refreshStats,
+                  ),
                 ),
               ],
             ),
@@ -241,6 +308,24 @@ class _DbTestPanelState extends State<DbTestPanel> {
                   icon: Icon(Icons.token, size: 18),
                   label: const Text('Recarregar Tokens (+2)'),
                   onPressed: _handleRefillTokens,
+                ),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: context.tokens.accent,
+                    side: BorderSide(color: context.tokens.accent),
+                  ),
+                  icon: const Icon(Icons.fast_forward, size: 18),
+                  label: const Text('Avançar Dia (Meia-noite)'),
+                  onPressed: _handleAdvanceDay,
+                ),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: context.tokens.mutedText,
+                    side: BorderSide(color: context.tokens.border),
+                  ),
+                  icon: const Icon(Icons.schedule, size: 18),
+                  label: const Text('Voltar ao relógio real'),
+                  onPressed: _handleResetClock,
                 ),
                 if (widget.onResetOnboarding != null)
                   OutlinedButton.icon(

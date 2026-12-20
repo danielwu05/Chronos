@@ -1,6 +1,9 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -12,9 +15,35 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   // Single instance: later activations (menu/autostart) re-present this window.
   GtkWindow* main_window;
+  // Activation token / startup-id forwarded from a remote launch (Wayland/X11).
+  gchar* pending_startup_id;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+static gchar* take_pending_startup_id(MyApplication* self) {
+  gchar* startup_id = self->pending_startup_id;
+  self->pending_startup_id = nullptr;
+  return startup_id;
+}
+
+static void apply_startup_id(GtkWindow* window, const gchar* startup_id) {
+  if (window == nullptr || startup_id == nullptr || startup_id[0] == '\0') {
+    return;
+  }
+  GdkDisplay* display = gtk_widget_get_display(GTK_WIDGET(window));
+#ifdef GDK_WINDOWING_WAYLAND
+  if (display != nullptr && GDK_IS_WAYLAND_DISPLAY(display)) {
+    gdk_wayland_display_set_startup_notification_id(display, startup_id);
+  }
+#endif
+#ifdef GDK_WINDOWING_X11
+  if (display != nullptr && GDK_IS_X11_DISPLAY(display)) {
+    gdk_x11_display_set_startup_notification_id(display, startup_id);
+  }
+#endif
+  gtk_window_set_startup_id(window, startup_id);
+}
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
@@ -27,8 +56,20 @@ static void my_application_activate(GApplication* application) {
   if (self->main_window != nullptr) {
     // Chronos keeps running in the background when its window is closed; opening it
     // again from the app menu or tray just brings the existing window back.
+    gchar* startup_id = take_pending_startup_id(self);
+    apply_startup_id(self->main_window, startup_id);
+    g_free(startup_id);
+
     gtk_widget_show(GTK_WIDGET(self->main_window));
-    gtk_window_present(self->main_window);
+    gtk_window_deiconify(self->main_window);
+    guint32 timestamp = GDK_CURRENT_TIME;
+#ifdef GDK_WINDOWING_X11
+    GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(self->main_window));
+    if (gdk_window != nullptr && GDK_IS_X11_WINDOW(gdk_window)) {
+      timestamp = gdk_x11_get_server_time(gdk_window);
+    }
+#endif
+    gtk_window_present_with_time(self->main_window, timestamp);
     return;
   }
   GtkWindow* window =
@@ -84,9 +125,59 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
+  gchar* startup_id = take_pending_startup_id(self);
+  apply_startup_id(window, startup_id);
+  g_free(startup_id);
+
   // Immediately map and show window on Wayland to guarantee active frame clocks and redraws
   gtk_widget_show_all(GTK_WIDGET(window));
   gtk_widget_grab_focus(GTK_WIDGET(view));
+}
+
+// Implements GApplication::add_platform_data.
+// Remote instances call this before GtkApplication::startup (no GdkDisplay yet)
+// and GTK 3 ignores XDG_ACTIVATION_TOKEN, so forward both explicitly.
+static void my_application_add_platform_data(GApplication* application,
+                                             GVariantBuilder* builder) {
+  const gchar* activation_token = g_getenv("XDG_ACTIVATION_TOKEN");
+  const gchar* desktop_startup_id = g_getenv("DESKTOP_STARTUP_ID");
+  const gchar* token =
+      (activation_token != nullptr && activation_token[0] != '\0')
+          ? activation_token
+          : desktop_startup_id;
+  if (token != nullptr && token[0] != '\0') {
+    g_variant_builder_add(builder, "{sv}", "activation-token",
+                          g_variant_new_string(token));
+    g_variant_builder_add(builder, "{sv}", "desktop-startup-id",
+                          g_variant_new_string(token));
+  }
+  G_APPLICATION_CLASS(my_application_parent_class)
+      ->add_platform_data(application, builder);
+}
+
+// Implements GApplication::before_emit.
+static void my_application_before_emit(GApplication* application,
+                                       GVariant* platform_data) {
+  MyApplication* self = MY_APPLICATION(application);
+  g_clear_pointer(&self->pending_startup_id, g_free);
+
+  if (platform_data != nullptr &&
+      g_variant_is_of_type(platform_data, G_VARIANT_TYPE_VARDICT)) {
+    const gchar* token = nullptr;
+    if (!g_variant_lookup(platform_data, "activation-token", "&s", &token) ||
+        token == nullptr || token[0] == '\0') {
+      if (!g_variant_lookup(platform_data, "desktop-startup-id", "&s",
+                            &token)) {
+        token = nullptr;
+      }
+    }
+    if (token != nullptr && token[0] != '\0') {
+      self->pending_startup_id = g_strdup(token);
+    }
+  }
+
+  G_APPLICATION_CLASS(my_application_parent_class)
+      ->before_emit(application, platform_data);
 }
 
 // Implements GApplication::local_command_line.
@@ -132,6 +223,7 @@ static void my_application_shutdown(GApplication* application) {
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_pointer(&self->pending_startup_id, g_free);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 
@@ -139,6 +231,9 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->activate = my_application_activate;
   G_APPLICATION_CLASS(klass)->local_command_line =
       my_application_local_command_line;
+  G_APPLICATION_CLASS(klass)->add_platform_data =
+      my_application_add_platform_data;
+  G_APPLICATION_CLASS(klass)->before_emit = my_application_before_emit;
   G_APPLICATION_CLASS(klass)->startup = my_application_startup;
   G_APPLICATION_CLASS(klass)->shutdown = my_application_shutdown;
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;

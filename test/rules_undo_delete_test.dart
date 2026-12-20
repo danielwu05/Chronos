@@ -155,6 +155,7 @@ RuleItemDto _sampleRule() => const RuleItemDto(
       pattern: 'youtube.com',
       weekendQuotaSeconds: null,
       scheduleJson: null,
+      breathSeconds: 0,
     );
 
 WhitelistGroupDto _sampleWhitelist() => const WhitelistGroupDto(

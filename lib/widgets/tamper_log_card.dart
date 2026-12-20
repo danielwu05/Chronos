@@ -1,4 +1,5 @@
 import 'package:chronos_app/services/app_locale.dart';
+import 'package:chronos_app/services/locked_time_format.dart';
 import 'package:flutter/material.dart';
 import '../theme/theme_context.dart';
 
@@ -162,13 +163,8 @@ class _TamperLogCardState extends State<TamperLogCard> {
   }
 }
 
-String _two(int n) => n.toString().padLeft(2, '0');
-
-String _fmt(int utc, {bool withDate = true}) {
-  final d = DateTime.fromMillisecondsSinceEpoch(utc * 1000);
-  final time = '${_two(d.hour)}:${_two(d.minute)}';
-  return withDate ? '${_two(d.day)}/${_two(d.month)} $time' : time;
-}
+String _fmt(int utc, {bool withDate = true}) =>
+    formatLockedTs(utc, withDate ? '%d/%m %H:%M' : '%H:%M');
 
 String _kind(String k) => switch (k) {
       'db_edit' => tr.bancoEditado,
@@ -177,6 +173,7 @@ String _kind(String k) => switch (k) {
       'daemon_unit_removed' => tr.servicoApagado,
       'autostart_removed' => tr.autostartApagado,
       'clock_changed' => tr.relogioAlterado,
+      'tz_changed' => tr.fusoAlterado,
       'unlock_failed' => tr.desbloqueioRecusado,
       'window_switch_burst' || 'censor_switch_burst' => tr.iaDeImagensNaTelaInteira,
       _ => k,
@@ -203,12 +200,12 @@ class _TamperHistoryDialogState extends State<_TamperHistoryDialog> {
   @override
   Widget build(BuildContext context) {
     final days = _periods[_period].$2;
-    final now = DateTime.now();
-    final from = days == null
+    final nowUtc = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final fromUtc = days == null
         ? null
-        : DateTime(now.year, now.month, now.day).subtract(Duration(days: days == 0 ? 0 : days - 1));
+        : lockedDayStartUtc(nowUtc) - (days == 0 ? 0 : days - 1) * 86400;
     final items = _all
-        .where((e) => from == null || DateTime.fromMillisecondsSinceEpoch(e.atUtc.toInt() * 1000).isAfter(from))
+        .where((e) => fromUtc == null || e.atUtc.toInt() >= fromUtc)
         .toList();
     return AlertDialog(
       title: Text(tr.historicoDeBurlas),
@@ -238,14 +235,14 @@ class _TamperHistoryDialogState extends State<_TamperHistoryDialog> {
                       itemCount: items.length,
                       itemBuilder: (_, i) {
                         final e = items[i];
-                        final d = DateTime.fromMillisecondsSinceEpoch(e.atUtc.toInt() * 1000);
+                        final when = formatLockedTs(e.atUtc.toInt(), '%d/%m/%Y %H:%M');
                         return ListTile(
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           leading: Icon(Icons.gpp_bad_outlined, size: 18, color: context.tokens.warning),
                           title: Text(_kind(e.kind), style: context.text.bodyMedium),
                           subtitle: Text(
-                            '${_two(d.day)}/${_two(d.month)}/${d.year} ${_two(d.hour)}:${_two(d.minute)} • ${e.detail}',
+                            '$when • ${e.detail}',
                             style: context.text.labelSmall,
                           ),
                         );

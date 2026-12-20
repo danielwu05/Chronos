@@ -8,6 +8,9 @@
       "id": "chronos-focus@chronos.local",
       "strict_min_version": "109.0",
       "update_url": "https://127.0.0.1:4547/extension/firefox-updates.json"
+    },
+    "gecko_android": {
+      "strict_min_version": "120.0"
     }
   },
   "permissions": [
@@ -15,6 +18,7 @@
     "webNavigation",
     "storage",
     "alarms",
+    "declarativeNetRequestWithHostAccess",
     "<all_urls>",
     "http://127.0.0.1/*",
     "http://localhost/*"

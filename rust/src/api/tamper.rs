@@ -37,7 +37,9 @@ pub fn get_vault_status() -> VaultStatusDto {
         .unwrap_or(0);
     VaultStatusDto {
         installed: state.is_some(),
-        clock_offset_seconds: state.map(|s| s.clock.offset).unwrap_or(0),
+        clock_offset_seconds: state
+            .map(|s| s.clock.offset)
+            .unwrap_or_else(crate::trusted_time::offset_secs),
         penalty_until_utc: penalty,
     }
 }

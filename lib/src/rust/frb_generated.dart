@@ -4,12 +4,15 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/adult.dart';
+import 'api/android.dart';
 import 'api/backup.dart';
 import 'api/grayscale.dart';
 import 'api/history.dart';
 import 'api/holidays.dart';
+import 'api/people.dart';
 import 'api/pomodoro.dart';
 import 'api/simple.dart';
+import 'api/sync.dart';
 import 'api/tamper.dart';
 import 'api/updater.dart';
 import 'api/youtube.dart';
@@ -78,7 +81,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1986061482;
+  int get rustContentHash => -1840427081;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -90,14 +93,84 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
+  Future<FamilyInviteStatusDto> crateApiPeopleAcceptFamilyInvite({
+    required String link,
+    required String code,
+    required String guardianPassword,
+  });
+
+  String? crateApiAdultAdultDomainListPath();
+
+  bool crateApiAdultAdultIsListedDomain({required String host});
+
   List<String> crateApiSimpleAnalyzeChallengeText({required String text});
+
+  Future<ActionFeedback> crateApiPeopleAnswerFamilyJoinRequest({
+    required String inviteId,
+    required bool approve,
+    required String name,
+  });
+
+  Future<bool> crateApiSimpleAntiCheatRequiresGuardian();
+
+  Future<bool> crateApiAndroidApplyAndroidTamperPenalty();
+
+  Future<ActionFeedback> crateApiSimpleApplyGlobalBreathSeconds({
+    required PlatformInt64 breathSeconds,
+  });
+
+  Future<ActionFeedback> crateApiPeopleAssignDeviceToPerson({
+    required String deviceId,
+    required String personId,
+  });
+
+  bool crateApiSimpleBrowserTitleHasPendingBreath({required String title});
+
+  Future<bool> crateApiPeopleCanLeaveFamily();
+
+  Future<ActionFeedback> crateApiPeopleCancelFamilyInvite();
 
   Future<ActionFeedback> crateApiSimpleChangeQuota({
     required String entityId,
     required PlatformInt64 newQuotaSeconds,
   });
 
+  List<String>? crateApiYoutubeClassifyYoutubeCachedOrSpawn({
+    required String videoId,
+  });
+
+  bool crateApiSimpleCloseBrowserWithoutExtension({
+    required String family,
+    required bool privateOnly,
+    String? reason,
+  });
+
+  Future<ActionFeedback> crateApiSyncCloudConnectWebdav({
+    required String url,
+    required String username,
+    required String password,
+  });
+
+  Future<ActionFeedback> crateApiSyncCloudDisconnect();
+
+  Future<ActionFeedback> crateApiSyncCloudDisconnectWithPassword({
+    required String guardianPassword,
+  });
+
+  Future<CloudOAuthStartDto> crateApiSyncCloudOauthBegin({
+    required String provider,
+  });
+
+  Future<void> crateApiSyncCloudOauthCancel();
+
+  Future<ActionFeedback> crateApiSyncCloudOauthFinish();
+
   int crateApiUpdaterCompareVersions({required String a, required String b});
+
+  Future<ActionFeedback> crateApiSimpleCompleteBreathPrompt({
+    required String entityId,
+    String? entity,
+  });
 
   Future<ActionFeedback> crateApiSimpleConfigureLauncherStoreProxy({
     required bool enable,
@@ -107,10 +180,42 @@ abstract class RustLibApi extends BaseApi {
     required String entityId,
   });
 
+  Future<ActionFeedback> crateApiSyncCopyRuleToThisDevice({
+    required String sourceDeviceId,
+    required String entityId,
+  });
+
+  Future<FamilyInviteDto> crateApiPeopleCreateFamilyInvite({
+    required String personId,
+    required String role,
+    required String guardianPassword,
+  });
+
+  Future<CreatePersonResultDto> crateApiPeopleCreateFamilyPerson({
+    required String name,
+    required String role,
+  });
+
+  Future<ActionFeedback> crateApiSyncCreateSyncGroup({
+    required String password,
+  });
+
+  Future<String?> crateApiSimpleDatabaseBackupInfo();
+
+  Future<String> crateApiSimpleDatabaseHealth();
+
   Future<ActionFeedback> crateApiSimpleDebugDisableAntiCheat();
 
   Future<ActionFeedback> crateApiSimpleDebugUnlockRatchet({
     required String entityId,
+  });
+
+  Future<ActionFeedback> crateApiPeopleDeleteDisconnectedDevice({
+    required String deviceId,
+  });
+
+  Future<ActionFeedback> crateApiPeopleDeleteFamilyPerson({
+    required String personId,
   });
 
   Future<ActionFeedback> crateApiSimpleDeleteRule({required String entityId});
@@ -119,8 +224,16 @@ abstract class RustLibApi extends BaseApi {
     required String groupId,
   });
 
+  Future<ActionFeedback> crateApiSimpleDevAdvanceDay();
+
+  Future<ActionFeedback> crateApiSimpleDevResetClock();
+
   Future<ActionFeedback> crateApiSimpleDisableAntiCheat({
     required String verificationToken,
+  });
+
+  Future<ActionFeedback> crateApiSimpleDisableAntiCheatWithGuardian({
+    required String password,
   });
 
   Future<ActionFeedback> crateApiSimpleEnableAntiCheat({
@@ -128,9 +241,39 @@ abstract class RustLibApi extends BaseApi {
     PlatformInt64? nukeSeconds,
   });
 
+  Future<ActionFeedback> crateApiSyncEnsureWindowsSyncFirewall();
+
+  Future<FilterGuardDecisionDto> crateApiSimpleEvaluateAndroidFilterGuard({
+    required String packageName,
+    String? browserFamily,
+    String? siteHost,
+    bool? browserExtensionConnected,
+  });
+
+  Future<ForegroundDecisionDto> crateApiSimpleEvaluateForeground({
+    required String identity,
+    PlatformInt64? nowUtc,
+  });
+
+  Future<List<QuotaReminderEventDto>>
+  crateApiSimpleEvaluateQuotaRemindersForEntity({
+    required String entityId,
+    required String displayName,
+    required PlatformInt64 dailyQuotaSeconds,
+    required PlatformInt64 consumedSeconds,
+    required PlatformInt64 remainingSeconds,
+  });
+
   Future<ActionFeedback> crateApiHistoryExportHistoryCsv({required int days});
 
   Future<BackupResult> crateApiBackupExportSettingsToFile();
+
+  String crateApiSimpleFormatLockedTs({
+    required PlatformInt64 utcSecs,
+    required String fmt,
+  });
+
+  List<String> crateApiSimpleGetActiveFilterGuardServices();
 
   List<AdultAttemptDto> crateApiAdultGetAdultAttempts({required int limit});
 
@@ -146,7 +289,21 @@ abstract class RustLibApi extends BaseApi {
 
   Future<AntiCheatStateDto> crateApiSimpleGetAntiCheatState();
 
+  Future<AttemptsSummaryDto> crateApiSimpleGetAttemptsSummary({int? days});
+
+  BackupPathsDto crateApiBackupGetBackupPaths();
+
   bool crateApiSimpleGetChallengeStrengthCheck();
+
+  Future<List<InstalledAppDto>> crateApiSyncGetChildInstalledApps({
+    required String deviceId,
+  });
+
+  Future<ChildWeeklyReportDto> crateApiSyncGetChildWeeklyReport({
+    required String deviceId,
+  });
+
+  Future<CloudStatusDto> crateApiSyncGetCloudStatus();
 
   List<ConflictDto> crateApiSimpleGetConflicts();
 
@@ -156,9 +313,15 @@ abstract class RustLibApi extends BaseApi {
 
   Future<DatabaseStatsDto> crateApiSimpleGetDatabaseStats();
 
+  bool crateApiSimpleGetDesktopPillAutoHideFullscreen();
+
   bool crateApiSimpleGetDesktopPillAutohide();
 
   bool crateApiSimpleGetDesktopPillEnabled();
+
+  bool crateApiSimpleGetDesktopPillHideWhenAppOpen();
+
+  Future<List<String>> crateApiAndroidGetDnsBlockedDomains();
 
   List<DnsProviderDto> crateApiAdultGetDnsProviders();
 
@@ -168,9 +331,27 @@ abstract class RustLibApi extends BaseApi {
 
   ExtensionUpdateStatusDto crateApiYoutubeGetExtensionUpdateStatus();
 
+  Future<List<ChildDeviceOverviewDto>> crateApiSyncGetFamilyChildrenOverview();
+
+  Future<List<FamilyDeviceGroupDto>> crateApiSyncGetFamilyDeviceGroups();
+
+  Future<FamilyInviteStatusDto> crateApiPeopleGetFamilyInviteStatus();
+
+  Future<List<FamilyJoinRequestDto>> crateApiPeopleGetFamilyJoinRequests();
+
+  Future<FamilyPeopleDto> crateApiPeopleGetFamilyPeople();
+
+  Future<FocusDndStatusDto> crateApiSimpleGetFocusDndStatus();
+
   Future<FocusFiltersDto> crateApiSimpleGetFocusFilters();
 
+  PlatformInt64 crateApiSimpleGetGlobalBreathSeconds();
+
+  Future<QuotaReminderConfigDto> crateApiSimpleGetGlobalQuotaReminders();
+
   Future<GrayscaleConfigDto> crateApiGrayscaleGetGrayscaleConfig();
+
+  Future<List<String>> crateApiSyncGetGuardianManagedRuleIds();
 
   bool crateApiAdultGetGuestModeBlock();
 
@@ -178,13 +359,30 @@ abstract class RustLibApi extends BaseApi {
 
   IncognitoAccessDto crateApiAdultGetIncognitoAccess();
 
+  Future<String> crateApiSimpleGetInstalledAppIcon({required String exec});
+
   Future<List<InstalledAppDto>> crateApiSimpleGetInstalledApplications();
+
+  Future<InstalledAppsReportDto> crateApiSimpleGetInstalledApplicationsReport();
 
   Future<List<LauncherGameDto>> crateApiSimpleGetInstalledLauncherGames({
     required bool enrichViaSteam,
   });
 
+  Future<List<MyDeviceDto>> crateApiSyncGetMyDevices();
+
   Future<OnboardingStateDto> crateApiSimpleGetOnboardingState();
+
+  List<OpenBrowserWindowDto> crateApiSimpleGetOpenBrowserWindows();
+
+  Future<List<DeviceGroupRuleDto>> crateApiSyncGetOtherDeviceRules();
+
+  Future<List<ParentalAlertDto>> crateApiSyncGetParentalAlerts({
+    required int limit,
+  });
+
+  Future<List<FamilyJoinRequestDto>>
+  crateApiPeopleGetPendingFamilyJoinRequests();
 
   Future<PomodoroStateDto> crateApiPomodoroGetPomodoroState();
 
@@ -199,9 +397,20 @@ abstract class RustLibApi extends BaseApi {
 
   Future<List<QuarantineItemDto>> crateApiSimpleGetQuarantineItems();
 
+  Future<List<QuotaReminderEventDto>>
+  crateApiSimpleGetQuotaReminderEventsSince({required PlatformInt64 afterSeq});
+
+  Future<RuleQuotaReminderConfigDto> crateApiSimpleGetRuleQuotaReminders({
+    required String entityId,
+  });
+
   ScreenAlertDto crateApiAdultGetScreenAlert();
 
   Future<StreakDto> crateApiHistoryGetStreak();
+
+  Future<SyncGroupStatusDto> crateApiSyncGetSyncGroupStatus();
+
+  Future<SyncStatusDto> crateApiSyncGetSyncStatus();
 
   Future<List<TagDisplayEntryDto>> crateApiSimpleGetTagDisplayMap({
     required List<String> tags,
@@ -216,7 +425,13 @@ abstract class RustLibApi extends BaseApi {
 
   TimeLeftDto? crateApiSimpleGetTimeLeftNow();
 
+  Future<PlatformInt64> crateApiSimpleGetTodayAttemptsCount({
+    required String ruleIdOrEntity,
+  });
+
   String? crateApiHolidaysGetTodayHoliday();
+
+  Future<TzStatusDto> crateApiSimpleGetTzStatus();
 
   Future<String> crateApiSimpleGetUiStyle();
 
@@ -232,6 +447,14 @@ abstract class RustLibApi extends BaseApi {
     required PlatformInt64 days,
   });
 
+  Future<ActionFeedback> crateApiSimpleGiveUpBreathPrompt({
+    required String entityId,
+    String? entity,
+    required String address,
+  });
+
+  Future<bool> crateApiSimpleHasLoadedRulesSnapshot();
+
   Future<BackupResult> crateApiBackupImportSettingsFromFile({
     required String path,
   });
@@ -240,11 +463,38 @@ abstract class RustLibApi extends BaseApi {
 
   Future<bool> crateApiBackupIsAllowedConfigKey({required String key});
 
+  bool crateApiSimpleIsBrowserExtensionEnforcementActive();
+
+  bool crateApiSimpleIsChronosSelfTarget({required String raw});
+
+  Future<ActionFeedback> crateApiSyncJoinSyncGroup({required String password});
+
+  Future<ActionFeedback> crateApiSyncLabelDevice({
+    required String deviceId,
+    String? name,
+    String? kind,
+  });
+
+  Future<ActionFeedback> crateApiPeopleLeaveFamilyAsGuardian();
+
   Future<List<BackupFileDto>> crateApiBackupListBackupFiles();
+
+  Future<void> crateApiSimpleLoadRulesSnapshotJson({required String json});
+
+  Future<bool> crateApiAndroidLoadSnapshotFromAndroidForCorruptDb();
 
   Future<bool> crateApiSimpleLockRatchet({
     required String entityId,
     required PlatformInt64 hours,
+  });
+
+  PlatformInt64 crateApiSimpleLockedDayStartUtc({
+    required PlatformInt64 utcSecs,
+  });
+
+  Future<void> crateApiAdultLogAdultAttempt({
+    required String url,
+    required String kind,
   });
 
   Future<LauncherGameDto?> crateApiSimpleLookupSteamGameMetadata({
@@ -252,16 +502,100 @@ abstract class RustLibApi extends BaseApi {
     PlatformInt64? appId,
   });
 
+  Future<void> crateApiSyncMarkParentalAlertsSeen();
+
+  bool crateApiSimpleMatchSiteRuleTarget({
+    required String entityId,
+    required String targetType,
+    required String pattern,
+    required String target,
+    required String title,
+  });
+
+  bool crateApiSimpleMatchWhitelistItemsTarget({
+    required String items,
+    required String target,
+    required String title,
+  });
+
   Future<bool> crateApiAdultNetworkDnsFiltersAdult();
+
+  Future<AndroidClockSyncResult> crateApiAndroidNotifyAndroidTimeChanged({
+    required PlatformInt64 elapsedRealtimeMs,
+    PlatformInt64? wallNowSecs,
+    PlatformInt64? bootCount,
+  });
+
+  Future<ActionFeedback> crateApiSyncPairWithChild({
+    required String qrOrCode,
+    String? manualAddress,
+    required String guardianPassword,
+  });
+
+  Future<String> crateApiSimpleProtectionStateOutsideDb();
+
+  Future<ActionFeedback> crateApiSyncPublishLocalInstalledApps({
+    required List<SyncInstalledAppInput> apps,
+  });
+
+  Future<bool> crateApiAndroidRecordAndroidTamperEvent({
+    required String kind,
+    required String detail,
+    required bool applyPenaltyIfConfigured,
+  });
+
+  void crateApiSimpleRecordExtensionHeartbeat({
+    required String browser,
+    required String version,
+  });
+
+  void crateApiSimpleRecordExtensionIncognitoHeartbeat({
+    required String reporter,
+    required String browser,
+    required bool allowed,
+  });
+
+  void crateApiSimpleRecordExtensionInternalTab({
+    required String browser,
+    required String reporter,
+    required bool isInternal,
+  });
+
+  Future<bool> crateApiSimpleRecordOpenAttempt({
+    required String entity,
+    required String ruleId,
+    required String kind,
+  });
+
+  Future<bool> crateApiSimpleRecordUsageInterval({
+    required String identity,
+    required PlatformInt64 startUtc,
+    required PlatformInt64 endUtc,
+  });
 
   Future<ActionFeedback> crateApiSimpleRedrawChallengeText();
 
   Future<ActionFeedback> crateApiSimpleRefillEmergencyTokens();
 
+  Future<PairingSessionDto> crateApiSyncRegenerateChildPairing();
+
+  Future<ActionFeedback> crateApiSyncRemoveMyDevice({required String deviceId});
+
+  Future<ActionFeedback> crateApiSyncRemoveRuleFromThisDevice({
+    required String entityId,
+  });
+
+  Future<ActionFeedback> crateApiPeopleRenameFamilyPerson({
+    required String personId,
+    required String name,
+  });
+
   Uint8List? crateApiSimpleRenderTrayIcon({
     required String label,
     required int urgency,
   });
+
+  Future<bool> crateApiSimpleReportDbCorruptTamper({required String reason});
 
   Future<void> crateApiYoutubeRequestExtensionUpdateNow();
 
@@ -273,6 +607,8 @@ abstract class RustLibApi extends BaseApi {
 
   Future<ActionFeedback> crateApiSimpleResetOnboardingState();
 
+  Future<void> crateApiSimpleRestoreDatabaseFromBackup();
+
   Future<ActionFeedback> crateApiSimpleRestoreDeletedRule({
     required String entityId,
   });
@@ -280,6 +616,8 @@ abstract class RustLibApi extends BaseApi {
   Future<ActionFeedback> crateApiSimpleRestoreDeletedWhitelistGroup({
     required String groupId,
   });
+
+  void crateApiGrayscaleRestoreSystemGrayscale();
 
   Future<ActionFeedback> crateApiSimpleReviewQuarantineItem({
     required String requestId,
@@ -305,6 +643,17 @@ abstract class RustLibApi extends BaseApi {
     required String displayName,
     required PlatformInt64 dailyQuotaSeconds,
     required String mode,
+    required String targetType,
+    required String pattern,
+    PlatformInt64? weekendQuotaSeconds,
+    String? scheduleJson,
+  });
+
+  Future<ActionFeedback> crateApiPeopleSaveRuleForPerson({
+    required String personId,
+    required String entityId,
+    required String displayName,
+    required PlatformInt64 dailyQuotaSeconds,
     required String targetType,
     required String pattern,
     PlatformInt64? weekendQuotaSeconds,
@@ -337,6 +686,12 @@ abstract class RustLibApi extends BaseApi {
     String? lang,
   });
 
+  Future<void> crateApiSimpleSetAndroidProtectionStateOutsideDb({
+    required String state,
+  });
+
+  void crateApiAndroidSetAndroidSystemTimezone({required String iana});
+
   Future<ActionFeedback> crateApiSimpleSetChallengeStrengthCheck({
     required bool enabled,
   });
@@ -347,6 +702,12 @@ abstract class RustLibApi extends BaseApi {
     required List<String> texts,
   });
 
+  void crateApiSimpleSetDesktopPillAppVisible({required bool visible});
+
+  Future<ActionFeedback> crateApiSimpleSetDesktopPillAutoHideFullscreen({
+    required bool enabled,
+  });
+
   Future<ActionFeedback> crateApiSimpleSetDesktopPillAutohide({
     required bool enabled,
   });
@@ -355,10 +716,22 @@ abstract class RustLibApi extends BaseApi {
     required bool enabled,
   });
 
+  Future<ActionFeedback> crateApiSimpleSetDesktopPillHideWhenAppOpen({
+    required bool enabled,
+  });
+
   Future<void> crateApiYoutubeSetExtensionAutoUpdate({required bool enabled});
+
+  Future<ActionFeedback> crateApiSimpleSetFocusDndEnabled({
+    required bool enabled,
+  });
 
   Future<ActionFeedback> crateApiSimpleSetFocusFilters({
     required FocusFiltersDto filters,
+  });
+
+  Future<ActionFeedback> crateApiSimpleSetGlobalQuotaReminders({
+    required QuotaReminderConfigDto config,
   });
 
   Future<ActionFeedback> crateApiGrayscaleSetGrayscaleConfig({
@@ -374,6 +747,10 @@ abstract class RustLibApi extends BaseApi {
     PlatformInt64? seconds,
   });
 
+  Future<void> crateApiSyncSetLocalDeviceName({required String name});
+
+  Future<ActionFeedback> crateApiSimpleSetLockedTz({required String name});
+
   Future<ActionFeedback> crateApiSimpleSetPrimaryLanguage({
     required String lang,
   });
@@ -382,9 +759,20 @@ abstract class RustLibApi extends BaseApi {
     required bool blocked,
   });
 
+  Future<ActionFeedback> crateApiSimpleSetRuleBreathSeconds({
+    required String entityId,
+    required PlatformInt64 breathSeconds,
+  });
+
   Future<ActionFeedback> crateApiSimpleSetRuleIcon({
     required String entityId,
     String? icon,
+  });
+
+  Future<ActionFeedback> crateApiSimpleSetRuleQuotaReminders({
+    required String entityId,
+    required bool useGlobal,
+    required QuotaReminderConfigDto config,
   });
 
   Future<ActionFeedback> crateApiSimpleSetRuleReason({
@@ -400,9 +788,21 @@ abstract class RustLibApi extends BaseApi {
 
   Future<ActionFeedback> crateApiSimpleSetUiStyle({required String style});
 
+  Future<void> crateApiSimpleSetUserExportDir({required String exportDir});
+
   Future<bool> crateApiSimpleSetupDatabase({required String appDataDir});
 
   Future<String> crateApiUpdaterSha256File({required String path});
+
+  Future<bool> crateApiSimpleShouldSilenceOwnNotifications();
+
+  Future<ActionFeedback> crateApiSimpleStartBreathPrompt({
+    required String entityId,
+  });
+
+  Future<PairingSessionDto> crateApiSyncStartChildPairing();
+
+  Future<String> crateApiSimpleStartFreshDatabase();
 
   Future<PomodoroActionResult> crateApiPomodoroStartPomodoro({
     required int focusMinutes,
@@ -414,20 +814,59 @@ abstract class RustLibApi extends BaseApi {
     required String entityId,
   });
 
+  Future<ActionFeedback> crateApiSyncStopChildPairing();
+
   Future<PomodoroActionResult> crateApiPomodoroStopPomodoro();
+
+  Future<AndroidClockSyncResult> crateApiAndroidSyncAndroidTrustedClock({
+    required PlatformInt64 elapsedRealtimeMs,
+    PlatformInt64? wallNowSecs,
+    PlatformInt64? bootCount,
+  });
+
+  bool crateApiAndroidSyncLocalTimezoneOffset({
+    required PlatformInt64 offsetSeconds,
+  });
+
+  Future<ActionFeedback> crateApiSyncSyncNow();
+
+  bool crateApiSimpleTakeDiskFullNotice();
+
+  Future<List<ParentalNotificationDto>> crateApiSyncTakeParentalNotifications();
 
   Future<ActionFeedback> crateApiSimpleToggleEntityBlock({
     required String entityId,
     required bool blocked,
   });
 
+  Future<ActionFeedback> crateApiSyncUnpairDevice({
+    required String deviceId,
+    String? guardianPassword,
+  });
+
+  Future<ActionFeedback> crateApiSyncUpdatePairedDeviceAddress({
+    required String deviceId,
+    required String address,
+  });
+
   Future<ActionFeedback> crateApiSimpleVerifyAndPairDevice({
     required String codeOrPassword,
+  });
+
+  Future<ActionFeedback> crateApiSyncVerifyGuardianPassword({
+    required String password,
   });
 
   Future<ReleaseManifestDto> crateApiUpdaterVerifyReleaseManifest({
     required List<int> manifestJson,
     required String signatureB64,
+  });
+
+  Stream<PlatformInt64> crateApiSyncWatchStateRevision();
+
+  Future<WindowsPipeResponseDto> crateApiSimpleWindowsGuardPipeRequest({
+    required String pipeName,
+    required String requestLine,
   });
 }
 
@@ -440,13 +879,98 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
+  Future<FamilyInviteStatusDto> crateApiPeopleAcceptFamilyInvite({
+    required String link,
+    required String code,
+    required String guardianPassword,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(link, serializer);
+          sse_encode_String(code, serializer);
+          sse_encode_String(guardianPassword, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 1,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_family_invite_status_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleAcceptFamilyInviteConstMeta,
+        argValues: [link, code, guardianPassword],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleAcceptFamilyInviteConstMeta =>
+      const TaskConstMeta(
+        debugName: "accept_family_invite",
+        argNames: ["link", "code", "guardianPassword"],
+      );
+
+  @override
+  String? crateApiAdultAdultDomainListPath() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAdultAdultDomainListPathConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAdultAdultDomainListPathConstMeta =>
+      const TaskConstMeta(debugName: "adult_domain_list_path", argNames: []);
+
+  @override
+  bool crateApiAdultAdultIsListedDomain({required String host}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(host, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAdultAdultIsListedDomainConstMeta,
+        argValues: [host],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAdultAdultIsListedDomainConstMeta =>
+      const TaskConstMeta(
+        debugName: "adult_is_listed_domain",
+        argNames: ["host"],
+      );
+
+  @override
   List<String> crateApiSimpleAnalyzeChallengeText({required String text}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(text, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_String,
@@ -466,6 +990,251 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiPeopleAnswerFamilyJoinRequest({
+    required String inviteId,
+    required bool approve,
+    required String name,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(inviteId, serializer);
+          sse_encode_bool(approve, serializer);
+          sse_encode_String(name, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 5,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleAnswerFamilyJoinRequestConstMeta,
+        argValues: [inviteId, approve, name],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleAnswerFamilyJoinRequestConstMeta =>
+      const TaskConstMeta(
+        debugName: "answer_family_join_request",
+        argNames: ["inviteId", "approve", "name"],
+      );
+
+  @override
+  Future<bool> crateApiSimpleAntiCheatRequiresGuardian() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleAntiCheatRequiresGuardianConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleAntiCheatRequiresGuardianConstMeta =>
+      const TaskConstMeta(
+        debugName: "anti_cheat_requires_guardian",
+        argNames: [],
+      );
+
+  @override
+  Future<bool> crateApiAndroidApplyAndroidTamperPenalty() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 7,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAndroidApplyAndroidTamperPenaltyConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAndroidApplyAndroidTamperPenaltyConstMeta =>
+      const TaskConstMeta(
+        debugName: "apply_android_tamper_penalty",
+        argNames: [],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSimpleApplyGlobalBreathSeconds({
+    required PlatformInt64 breathSeconds,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(breathSeconds, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 8,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleApplyGlobalBreathSecondsConstMeta,
+        argValues: [breathSeconds],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleApplyGlobalBreathSecondsConstMeta =>
+      const TaskConstMeta(
+        debugName: "apply_global_breath_seconds",
+        argNames: ["breathSeconds"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiPeopleAssignDeviceToPerson({
+    required String deviceId,
+    required String personId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(deviceId, serializer);
+          sse_encode_String(personId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleAssignDeviceToPersonConstMeta,
+        argValues: [deviceId, personId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleAssignDeviceToPersonConstMeta =>
+      const TaskConstMeta(
+        debugName: "assign_device_to_person",
+        argNames: ["deviceId", "personId"],
+      );
+
+  @override
+  bool crateApiSimpleBrowserTitleHasPendingBreath({required String title}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(title, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleBrowserTitleHasPendingBreathConstMeta,
+        argValues: [title],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleBrowserTitleHasPendingBreathConstMeta =>
+      const TaskConstMeta(
+        debugName: "browser_title_has_pending_breath",
+        argNames: ["title"],
+      );
+
+  @override
+  Future<bool> crateApiPeopleCanLeaveFamily() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleCanLeaveFamilyConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleCanLeaveFamilyConstMeta =>
+      const TaskConstMeta(debugName: "can_leave_family", argNames: []);
+
+  @override
+  Future<ActionFeedback> crateApiPeopleCancelFamilyInvite() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 12,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleCancelFamilyInviteConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleCancelFamilyInviteConstMeta =>
+      const TaskConstMeta(debugName: "cancel_family_invite", argNames: []);
+
+  @override
   Future<ActionFeedback> crateApiSimpleChangeQuota({
     required String entityId,
     required PlatformInt64 newQuotaSeconds,
@@ -479,7 +1248,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 2,
+            funcId: 13,
             port: port_,
           );
         },
@@ -500,6 +1269,250 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  List<String>? crateApiYoutubeClassifyYoutubeCachedOrSpawn({
+    required String videoId,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(videoId, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_list_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiYoutubeClassifyYoutubeCachedOrSpawnConstMeta,
+        argValues: [videoId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiYoutubeClassifyYoutubeCachedOrSpawnConstMeta =>
+      const TaskConstMeta(
+        debugName: "classify_youtube_cached_or_spawn",
+        argNames: ["videoId"],
+      );
+
+  @override
+  bool crateApiSimpleCloseBrowserWithoutExtension({
+    required String family,
+    required bool privateOnly,
+    String? reason,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(family, serializer);
+          sse_encode_bool(privateOnly, serializer);
+          sse_encode_opt_String(reason, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleCloseBrowserWithoutExtensionConstMeta,
+        argValues: [family, privateOnly, reason],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleCloseBrowserWithoutExtensionConstMeta =>
+      const TaskConstMeta(
+        debugName: "close_browser_without_extension",
+        argNames: ["family", "privateOnly", "reason"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSyncCloudConnectWebdav({
+    required String url,
+    required String username,
+    required String password,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(url, serializer);
+          sse_encode_String(username, serializer);
+          sse_encode_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 16,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncCloudConnectWebdavConstMeta,
+        argValues: [url, username, password],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncCloudConnectWebdavConstMeta =>
+      const TaskConstMeta(
+        debugName: "cloud_connect_webdav",
+        argNames: ["url", "username", "password"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSyncCloudDisconnect() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 17,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncCloudDisconnectConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncCloudDisconnectConstMeta =>
+      const TaskConstMeta(debugName: "cloud_disconnect", argNames: []);
+
+  @override
+  Future<ActionFeedback> crateApiSyncCloudDisconnectWithPassword({
+    required String guardianPassword,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(guardianPassword, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 18,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncCloudDisconnectWithPasswordConstMeta,
+        argValues: [guardianPassword],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncCloudDisconnectWithPasswordConstMeta =>
+      const TaskConstMeta(
+        debugName: "cloud_disconnect_with_password",
+        argNames: ["guardianPassword"],
+      );
+
+  @override
+  Future<CloudOAuthStartDto> crateApiSyncCloudOauthBegin({
+    required String provider,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(provider, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 19,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_cloud_o_auth_start_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncCloudOauthBeginConstMeta,
+        argValues: [provider],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncCloudOauthBeginConstMeta =>
+      const TaskConstMeta(
+        debugName: "cloud_oauth_begin",
+        argNames: ["provider"],
+      );
+
+  @override
+  Future<void> crateApiSyncCloudOauthCancel() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 20,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncCloudOauthCancelConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncCloudOauthCancelConstMeta =>
+      const TaskConstMeta(debugName: "cloud_oauth_cancel", argNames: []);
+
+  @override
+  Future<ActionFeedback> crateApiSyncCloudOauthFinish() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 21,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncCloudOauthFinishConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncCloudOauthFinishConstMeta =>
+      const TaskConstMeta(debugName: "cloud_oauth_finish", argNames: []);
+
+  @override
   int crateApiUpdaterCompareVersions({required String a, required String b}) {
     return handler.executeSync(
       SyncTask(
@@ -507,7 +1520,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(a, serializer);
           sse_encode_String(b, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_i_32,
@@ -524,6 +1537,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "compare_versions", argNames: ["a", "b"]);
 
   @override
+  Future<ActionFeedback> crateApiSimpleCompleteBreathPrompt({
+    required String entityId,
+    String? entity,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entityId, serializer);
+          sse_encode_opt_String(entity, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 23,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleCompleteBreathPromptConstMeta,
+        argValues: [entityId, entity],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleCompleteBreathPromptConstMeta =>
+      const TaskConstMeta(
+        debugName: "complete_breath_prompt",
+        argNames: ["entityId", "entity"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleConfigureLauncherStoreProxy({
     required bool enable,
   }) {
@@ -535,7 +1583,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 24,
             port: port_,
           );
         },
@@ -568,7 +1616,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 25,
             port: port_,
           );
         },
@@ -590,6 +1638,200 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSyncCopyRuleToThisDevice({
+    required String sourceDeviceId,
+    required String entityId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(sourceDeviceId, serializer);
+          sse_encode_String(entityId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 26,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncCopyRuleToThisDeviceConstMeta,
+        argValues: [sourceDeviceId, entityId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncCopyRuleToThisDeviceConstMeta =>
+      const TaskConstMeta(
+        debugName: "copy_rule_to_this_device",
+        argNames: ["sourceDeviceId", "entityId"],
+      );
+
+  @override
+  Future<FamilyInviteDto> crateApiPeopleCreateFamilyInvite({
+    required String personId,
+    required String role,
+    required String guardianPassword,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(personId, serializer);
+          sse_encode_String(role, serializer);
+          sse_encode_String(guardianPassword, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 27,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_family_invite_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleCreateFamilyInviteConstMeta,
+        argValues: [personId, role, guardianPassword],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleCreateFamilyInviteConstMeta =>
+      const TaskConstMeta(
+        debugName: "create_family_invite",
+        argNames: ["personId", "role", "guardianPassword"],
+      );
+
+  @override
+  Future<CreatePersonResultDto> crateApiPeopleCreateFamilyPerson({
+    required String name,
+    required String role,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(name, serializer);
+          sse_encode_String(role, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 28,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_create_person_result_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleCreateFamilyPersonConstMeta,
+        argValues: [name, role],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleCreateFamilyPersonConstMeta =>
+      const TaskConstMeta(
+        debugName: "create_family_person",
+        argNames: ["name", "role"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSyncCreateSyncGroup({
+    required String password,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 29,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncCreateSyncGroupConstMeta,
+        argValues: [password],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncCreateSyncGroupConstMeta =>
+      const TaskConstMeta(
+        debugName: "create_sync_group",
+        argNames: ["password"],
+      );
+
+  @override
+  Future<String?> crateApiSimpleDatabaseBackupInfo() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 30,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleDatabaseBackupInfoConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleDatabaseBackupInfoConstMeta =>
+      const TaskConstMeta(debugName: "database_backup_info", argNames: []);
+
+  @override
+  Future<String> crateApiSimpleDatabaseHealth() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 31,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleDatabaseHealthConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleDatabaseHealthConstMeta =>
+      const TaskConstMeta(debugName: "database_health", argNames: []);
+
+  @override
   Future<ActionFeedback> crateApiSimpleDebugDisableAntiCheat() {
     return handler.executeNormal(
       NormalTask(
@@ -598,7 +1840,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 32,
             port: port_,
           );
         },
@@ -628,7 +1870,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 33,
             port: port_,
           );
         },
@@ -650,6 +1892,72 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiPeopleDeleteDisconnectedDevice({
+    required String deviceId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(deviceId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 34,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleDeleteDisconnectedDeviceConstMeta,
+        argValues: [deviceId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleDeleteDisconnectedDeviceConstMeta =>
+      const TaskConstMeta(
+        debugName: "delete_disconnected_device",
+        argNames: ["deviceId"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiPeopleDeleteFamilyPerson({
+    required String personId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(personId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 35,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleDeleteFamilyPersonConstMeta,
+        argValues: [personId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleDeleteFamilyPersonConstMeta =>
+      const TaskConstMeta(
+        debugName: "delete_family_person",
+        argNames: ["personId"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleDeleteRule({required String entityId}) {
     return handler.executeNormal(
       NormalTask(
@@ -659,7 +1967,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 36,
             port: port_,
           );
         },
@@ -689,7 +1997,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 37,
             port: port_,
           );
         },
@@ -711,6 +2019,60 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSimpleDevAdvanceDay() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 38,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleDevAdvanceDayConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleDevAdvanceDayConstMeta =>
+      const TaskConstMeta(debugName: "dev_advance_day", argNames: []);
+
+  @override
+  Future<ActionFeedback> crateApiSimpleDevResetClock() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 39,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleDevResetClockConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleDevResetClockConstMeta =>
+      const TaskConstMeta(debugName: "dev_reset_clock", argNames: []);
+
+  @override
   Future<ActionFeedback> crateApiSimpleDisableAntiCheat({
     required String verificationToken,
   }) {
@@ -722,7 +2084,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 40,
             port: port_,
           );
         },
@@ -744,6 +2106,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSimpleDisableAntiCheatWithGuardian({
+    required String password,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 41,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleDisableAntiCheatWithGuardianConstMeta,
+        argValues: [password],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleDisableAntiCheatWithGuardianConstMeta =>
+      const TaskConstMeta(
+        debugName: "disable_anti_cheat_with_guardian",
+        argNames: ["password"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleEnableAntiCheat({
     required String mode,
     PlatformInt64? nukeSeconds,
@@ -757,7 +2152,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 42,
             port: port_,
           );
         },
@@ -779,6 +2174,177 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSyncEnsureWindowsSyncFirewall() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 43,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncEnsureWindowsSyncFirewallConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncEnsureWindowsSyncFirewallConstMeta =>
+      const TaskConstMeta(
+        debugName: "ensure_windows_sync_firewall",
+        argNames: [],
+      );
+
+  @override
+  Future<FilterGuardDecisionDto> crateApiSimpleEvaluateAndroidFilterGuard({
+    required String packageName,
+    String? browserFamily,
+    String? siteHost,
+    bool? browserExtensionConnected,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(packageName, serializer);
+          sse_encode_opt_String(browserFamily, serializer);
+          sse_encode_opt_String(siteHost, serializer);
+          sse_encode_opt_box_autoadd_bool(
+            browserExtensionConnected,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 44,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_filter_guard_decision_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleEvaluateAndroidFilterGuardConstMeta,
+        argValues: [
+          packageName,
+          browserFamily,
+          siteHost,
+          browserExtensionConnected,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleEvaluateAndroidFilterGuardConstMeta =>
+      const TaskConstMeta(
+        debugName: "evaluate_android_filter_guard",
+        argNames: [
+          "packageName",
+          "browserFamily",
+          "siteHost",
+          "browserExtensionConnected",
+        ],
+      );
+
+  @override
+  Future<ForegroundDecisionDto> crateApiSimpleEvaluateForeground({
+    required String identity,
+    PlatformInt64? nowUtc,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(identity, serializer);
+          sse_encode_opt_box_autoadd_i_64(nowUtc, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 45,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_foreground_decision_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleEvaluateForegroundConstMeta,
+        argValues: [identity, nowUtc],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleEvaluateForegroundConstMeta =>
+      const TaskConstMeta(
+        debugName: "evaluate_foreground",
+        argNames: ["identity", "nowUtc"],
+      );
+
+  @override
+  Future<List<QuotaReminderEventDto>>
+  crateApiSimpleEvaluateQuotaRemindersForEntity({
+    required String entityId,
+    required String displayName,
+    required PlatformInt64 dailyQuotaSeconds,
+    required PlatformInt64 consumedSeconds,
+    required PlatformInt64 remainingSeconds,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entityId, serializer);
+          sse_encode_String(displayName, serializer);
+          sse_encode_i_64(dailyQuotaSeconds, serializer);
+          sse_encode_i_64(consumedSeconds, serializer);
+          sse_encode_i_64(remainingSeconds, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 46,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_quota_reminder_event_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleEvaluateQuotaRemindersForEntityConstMeta,
+        argValues: [
+          entityId,
+          displayName,
+          dailyQuotaSeconds,
+          consumedSeconds,
+          remainingSeconds,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleEvaluateQuotaRemindersForEntityConstMeta =>
+      const TaskConstMeta(
+        debugName: "evaluate_quota_reminders_for_entity",
+        argNames: [
+          "entityId",
+          "displayName",
+          "dailyQuotaSeconds",
+          "consumedSeconds",
+          "remainingSeconds",
+        ],
+      );
+
+  @override
   Future<ActionFeedback> crateApiHistoryExportHistoryCsv({required int days}) {
     return handler.executeNormal(
       NormalTask(
@@ -788,7 +2354,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 47,
             port: port_,
           );
         },
@@ -815,7 +2381,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 48,
             port: port_,
           );
         },
@@ -834,13 +2400,68 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "export_settings_to_file", argNames: []);
 
   @override
+  String crateApiSimpleFormatLockedTs({
+    required PlatformInt64 utcSecs,
+    required String fmt,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(utcSecs, serializer);
+          sse_encode_String(fmt, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleFormatLockedTsConstMeta,
+        argValues: [utcSecs, fmt],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleFormatLockedTsConstMeta =>
+      const TaskConstMeta(
+        debugName: "format_locked_ts",
+        argNames: ["utcSecs", "fmt"],
+      );
+
+  @override
+  List<String> crateApiSimpleGetActiveFilterGuardServices() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetActiveFilterGuardServicesConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetActiveFilterGuardServicesConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_active_filter_guard_services",
+        argNames: [],
+      );
+
+  @override
   List<AdultAttemptDto> crateApiAdultGetAdultAttempts({required int limit}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(limit, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 51)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_adult_attempt_dto,
@@ -862,7 +2483,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_adult_filter_dto,
@@ -887,7 +2508,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 53,
             port: port_,
           );
         },
@@ -914,7 +2535,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 54,
             port: port_,
           );
         },
@@ -941,7 +2562,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 55,
             port: port_,
           );
         },
@@ -968,7 +2589,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 56,
             port: port_,
           );
         },
@@ -995,7 +2616,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 57,
             port: port_,
           );
         },
@@ -1014,12 +2635,65 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_anti_cheat_state", argNames: []);
 
   @override
+  Future<AttemptsSummaryDto> crateApiSimpleGetAttemptsSummary({int? days}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_box_autoadd_u_32(days, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 58,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_attempts_summary_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetAttemptsSummaryConstMeta,
+        argValues: [days],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetAttemptsSummaryConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_attempts_summary",
+        argNames: ["days"],
+      );
+
+  @override
+  BackupPathsDto crateApiBackupGetBackupPaths() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 59)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_backup_paths_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiBackupGetBackupPathsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBackupGetBackupPathsConstMeta =>
+      const TaskConstMeta(debugName: "get_backup_paths", argNames: []);
+
+  @override
   bool crateApiSimpleGetChallengeStrengthCheck() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 60)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1039,12 +2713,105 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<InstalledAppDto>> crateApiSyncGetChildInstalledApps({
+    required String deviceId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(deviceId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 61,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_installed_app_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetChildInstalledAppsConstMeta,
+        argValues: [deviceId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetChildInstalledAppsConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_child_installed_apps",
+        argNames: ["deviceId"],
+      );
+
+  @override
+  Future<ChildWeeklyReportDto> crateApiSyncGetChildWeeklyReport({
+    required String deviceId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(deviceId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 62,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_child_weekly_report_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetChildWeeklyReportConstMeta,
+        argValues: [deviceId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetChildWeeklyReportConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_child_weekly_report",
+        argNames: ["deviceId"],
+      );
+
+  @override
+  Future<CloudStatusDto> crateApiSyncGetCloudStatus() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 63,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_cloud_status_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetCloudStatusConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetCloudStatusConstMeta =>
+      const TaskConstMeta(debugName: "get_cloud_status", argNames: []);
+
+  @override
   List<ConflictDto> crateApiSimpleGetConflicts() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 64)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_conflict_dto,
@@ -1066,7 +2833,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 65)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_String,
@@ -1091,7 +2858,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 66)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_holiday_dto,
@@ -1116,7 +2883,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 67,
             port: port_,
           );
         },
@@ -1135,12 +2902,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_database_stats", argNames: []);
 
   @override
+  bool crateApiSimpleGetDesktopPillAutoHideFullscreen() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 68)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetDesktopPillAutoHideFullscreenConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetDesktopPillAutoHideFullscreenConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_desktop_pill_auto_hide_fullscreen",
+        argNames: [],
+      );
+
+  @override
   bool crateApiSimpleGetDesktopPillAutohide() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 69)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1162,7 +2954,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 70)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1179,12 +2971,64 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_desktop_pill_enabled", argNames: []);
 
   @override
+  bool crateApiSimpleGetDesktopPillHideWhenAppOpen() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 71)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetDesktopPillHideWhenAppOpenConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetDesktopPillHideWhenAppOpenConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_desktop_pill_hide_when_app_open",
+        argNames: [],
+      );
+
+  @override
+  Future<List<String>> crateApiAndroidGetDnsBlockedDomains() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 72,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAndroidGetDnsBlockedDomainsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAndroidGetDnsBlockedDomainsConstMeta =>
+      const TaskConstMeta(debugName: "get_dns_blocked_domains", argNames: []);
+
+  @override
   List<DnsProviderDto> crateApiAdultGetDnsProviders() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 73)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_dns_provider_dto,
@@ -1209,7 +3053,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 74,
             port: port_,
           );
         },
@@ -1233,7 +3077,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 75)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_extension_report_dto,
@@ -1255,7 +3099,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 76)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_extension_update_status_dto,
@@ -1275,6 +3119,171 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<ChildDeviceOverviewDto>> crateApiSyncGetFamilyChildrenOverview() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 77,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_child_device_overview_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetFamilyChildrenOverviewConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetFamilyChildrenOverviewConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_family_children_overview",
+        argNames: [],
+      );
+
+  @override
+  Future<List<FamilyDeviceGroupDto>> crateApiSyncGetFamilyDeviceGroups() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 78,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_family_device_group_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetFamilyDeviceGroupsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetFamilyDeviceGroupsConstMeta =>
+      const TaskConstMeta(debugName: "get_family_device_groups", argNames: []);
+
+  @override
+  Future<FamilyInviteStatusDto> crateApiPeopleGetFamilyInviteStatus() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 79,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_family_invite_status_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleGetFamilyInviteStatusConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleGetFamilyInviteStatusConstMeta =>
+      const TaskConstMeta(debugName: "get_family_invite_status", argNames: []);
+
+  @override
+  Future<List<FamilyJoinRequestDto>> crateApiPeopleGetFamilyJoinRequests() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 80,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_family_join_request_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleGetFamilyJoinRequestsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleGetFamilyJoinRequestsConstMeta =>
+      const TaskConstMeta(debugName: "get_family_join_requests", argNames: []);
+
+  @override
+  Future<FamilyPeopleDto> crateApiPeopleGetFamilyPeople() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 81,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_family_people_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleGetFamilyPeopleConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleGetFamilyPeopleConstMeta =>
+      const TaskConstMeta(debugName: "get_family_people", argNames: []);
+
+  @override
+  Future<FocusDndStatusDto> crateApiSimpleGetFocusDndStatus() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 82,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_focus_dnd_status_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetFocusDndStatusConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetFocusDndStatusConstMeta =>
+      const TaskConstMeta(debugName: "get_focus_dnd_status", argNames: []);
+
+  @override
   Future<FocusFiltersDto> crateApiSimpleGetFocusFilters() {
     return handler.executeNormal(
       NormalTask(
@@ -1283,7 +3292,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 83,
             port: port_,
           );
         },
@@ -1302,6 +3311,58 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_focus_filters", argNames: []);
 
   @override
+  PlatformInt64 crateApiSimpleGetGlobalBreathSeconds() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 84)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_i_64,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetGlobalBreathSecondsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetGlobalBreathSecondsConstMeta =>
+      const TaskConstMeta(debugName: "get_global_breath_seconds", argNames: []);
+
+  @override
+  Future<QuotaReminderConfigDto> crateApiSimpleGetGlobalQuotaReminders() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 85,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_quota_reminder_config_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetGlobalQuotaRemindersConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetGlobalQuotaRemindersConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_global_quota_reminders",
+        argNames: [],
+      );
+
+  @override
   Future<GrayscaleConfigDto> crateApiGrayscaleGetGrayscaleConfig() {
     return handler.executeNormal(
       NormalTask(
@@ -1310,7 +3371,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 86,
             port: port_,
           );
         },
@@ -1329,12 +3390,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_grayscale_config", argNames: []);
 
   @override
+  Future<List<String>> crateApiSyncGetGuardianManagedRuleIds() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 87,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetGuardianManagedRuleIdsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetGuardianManagedRuleIdsConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_guardian_managed_rule_ids",
+        argNames: [],
+      );
+
+  @override
   bool crateApiAdultGetGuestModeBlock() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 88)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1356,7 +3447,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 89)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_holiday_quota_dto,
@@ -1378,7 +3469,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 90)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_incognito_access_dto,
@@ -1395,6 +3486,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_incognito_access", argNames: []);
 
   @override
+  Future<String> crateApiSimpleGetInstalledAppIcon({required String exec}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(exec, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 91,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetInstalledAppIconConstMeta,
+        argValues: [exec],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetInstalledAppIconConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_installed_app_icon",
+        argNames: ["exec"],
+      );
+
+  @override
   Future<List<InstalledAppDto>> crateApiSimpleGetInstalledApplications() {
     return handler.executeNormal(
       NormalTask(
@@ -1403,7 +3525,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 92,
             port: port_,
           );
         },
@@ -1425,6 +3547,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<InstalledAppsReportDto>
+  crateApiSimpleGetInstalledApplicationsReport() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 93,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_installed_apps_report_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetInstalledApplicationsReportConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetInstalledApplicationsReportConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_installed_applications_report",
+        argNames: [],
+      );
+
+  @override
   Future<List<LauncherGameDto>> crateApiSimpleGetInstalledLauncherGames({
     required bool enrichViaSteam,
   }) {
@@ -1436,7 +3589,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 94,
             port: port_,
           );
         },
@@ -1458,6 +3611,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<MyDeviceDto>> crateApiSyncGetMyDevices() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 95,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_my_device_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetMyDevicesConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetMyDevicesConstMeta =>
+      const TaskConstMeta(debugName: "get_my_devices", argNames: []);
+
+  @override
   Future<OnboardingStateDto> crateApiSimpleGetOnboardingState() {
     return handler.executeNormal(
       NormalTask(
@@ -1466,7 +3646,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 96,
             port: port_,
           );
         },
@@ -1485,6 +3665,119 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_onboarding_state", argNames: []);
 
   @override
+  List<OpenBrowserWindowDto> crateApiSimpleGetOpenBrowserWindows() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 97)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_open_browser_window_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetOpenBrowserWindowsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetOpenBrowserWindowsConstMeta =>
+      const TaskConstMeta(debugName: "get_open_browser_windows", argNames: []);
+
+  @override
+  Future<List<DeviceGroupRuleDto>> crateApiSyncGetOtherDeviceRules() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 98,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_device_group_rule_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetOtherDeviceRulesConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetOtherDeviceRulesConstMeta =>
+      const TaskConstMeta(debugName: "get_other_device_rules", argNames: []);
+
+  @override
+  Future<List<ParentalAlertDto>> crateApiSyncGetParentalAlerts({
+    required int limit,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(limit, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 99,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_parental_alert_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetParentalAlertsConstMeta,
+        argValues: [limit],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetParentalAlertsConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_parental_alerts",
+        argNames: ["limit"],
+      );
+
+  @override
+  Future<List<FamilyJoinRequestDto>>
+  crateApiPeopleGetPendingFamilyJoinRequests() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 100,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_family_join_request_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleGetPendingFamilyJoinRequestsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleGetPendingFamilyJoinRequestsConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_pending_family_join_requests",
+        argNames: [],
+      );
+
+  @override
   Future<PomodoroStateDto> crateApiPomodoroGetPomodoroState() {
     return handler.executeNormal(
       NormalTask(
@@ -1493,7 +3786,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 101,
             port: port_,
           );
         },
@@ -1520,7 +3813,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 102,
             port: port_,
           );
         },
@@ -1549,7 +3842,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 103,
             port: port_,
           );
         },
@@ -1579,7 +3872,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 104,
             port: port_,
           );
         },
@@ -1603,7 +3896,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 105,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1631,7 +3928,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 106,
             port: port_,
           );
         },
@@ -1650,12 +3947,81 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_quarantine_items", argNames: []);
 
   @override
+  Future<List<QuotaReminderEventDto>>
+  crateApiSimpleGetQuotaReminderEventsSince({required PlatformInt64 afterSeq}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(afterSeq, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 107,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_quota_reminder_event_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetQuotaReminderEventsSinceConstMeta,
+        argValues: [afterSeq],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetQuotaReminderEventsSinceConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_quota_reminder_events_since",
+        argNames: ["afterSeq"],
+      );
+
+  @override
+  Future<RuleQuotaReminderConfigDto> crateApiSimpleGetRuleQuotaReminders({
+    required String entityId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entityId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 108,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_rule_quota_reminder_config_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetRuleQuotaRemindersConstMeta,
+        argValues: [entityId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetRuleQuotaRemindersConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_rule_quota_reminders",
+        argNames: ["entityId"],
+      );
+
+  @override
   ScreenAlertDto crateApiAdultGetScreenAlert() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 46)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 109,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_screen_alert_dto,
@@ -1680,7 +4046,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 110,
             port: port_,
           );
         },
@@ -1699,6 +4065,60 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_streak", argNames: []);
 
   @override
+  Future<SyncGroupStatusDto> crateApiSyncGetSyncGroupStatus() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 111,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_sync_group_status_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetSyncGroupStatusConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetSyncGroupStatusConstMeta =>
+      const TaskConstMeta(debugName: "get_sync_group_status", argNames: []);
+
+  @override
+  Future<SyncStatusDto> crateApiSyncGetSyncStatus() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 112,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_sync_status_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncGetSyncStatusConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncGetSyncStatusConstMeta =>
+      const TaskConstMeta(debugName: "get_sync_status", argNames: []);
+
+  @override
   Future<List<TagDisplayEntryDto>> crateApiSimpleGetTagDisplayMap({
     required List<String> tags,
     String? lang,
@@ -1712,7 +4132,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 48,
+            funcId: 113,
             port: port_,
           );
         },
@@ -1740,7 +4160,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(limit, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 114,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_tamper_event_dto,
@@ -1762,7 +4186,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 115,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1787,7 +4215,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 116,
             port: port_,
           );
         },
@@ -1811,7 +4239,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 117,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_box_autoadd_time_left_dto,
@@ -1828,12 +4260,49 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_time_left_now", argNames: []);
 
   @override
+  Future<PlatformInt64> crateApiSimpleGetTodayAttemptsCount({
+    required String ruleIdOrEntity,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(ruleIdOrEntity, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 118,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_i_64,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetTodayAttemptsCountConstMeta,
+        argValues: [ruleIdOrEntity],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetTodayAttemptsCountConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_today_attempts_count",
+        argNames: ["ruleIdOrEntity"],
+      );
+
+  @override
   String? crateApiHolidaysGetTodayHoliday() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 53)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 119,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
@@ -1850,6 +4319,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_today_holiday", argNames: []);
 
   @override
+  Future<TzStatusDto> crateApiSimpleGetTzStatus() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 120,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_tz_status_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetTzStatusConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetTzStatusConstMeta =>
+      const TaskConstMeta(debugName: "get_tz_status", argNames: []);
+
+  @override
   Future<String> crateApiSimpleGetUiStyle() {
     return handler.executeNormal(
       NormalTask(
@@ -1858,7 +4354,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 54,
+            funcId: 121,
             port: port_,
           );
         },
@@ -1883,7 +4379,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(limit, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 122,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_holiday_dto,
@@ -1908,7 +4408,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 123,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_vault_status_dto,
@@ -1930,7 +4434,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 57)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 124,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_yt_content_type_dto,
@@ -1952,7 +4460,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 58)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 125,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_yt_custom_rule_dto,
@@ -1980,7 +4492,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 59,
+            funcId: 126,
             port: port_,
           );
         },
@@ -2002,6 +4514,70 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSimpleGiveUpBreathPrompt({
+    required String entityId,
+    String? entity,
+    required String address,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entityId, serializer);
+          sse_encode_opt_String(entity, serializer);
+          sse_encode_String(address, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 127,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGiveUpBreathPromptConstMeta,
+        argValues: [entityId, entity, address],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGiveUpBreathPromptConstMeta =>
+      const TaskConstMeta(
+        debugName: "give_up_breath_prompt",
+        argNames: ["entityId", "entity", "address"],
+      );
+
+  @override
+  Future<bool> crateApiSimpleHasLoadedRulesSnapshot() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 128,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleHasLoadedRulesSnapshotConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleHasLoadedRulesSnapshotConstMeta =>
+      const TaskConstMeta(debugName: "has_loaded_rules_snapshot", argNames: []);
+
+  @override
   Future<BackupResult> crateApiBackupImportSettingsFromFile({
     required String path,
   }) {
@@ -2013,7 +4589,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 60,
+            funcId: 129,
             port: port_,
           );
         },
@@ -2043,7 +4619,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 61,
+            funcId: 130,
             port: port_,
           );
         },
@@ -2071,7 +4647,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 62,
+            funcId: 131,
             port: port_,
           );
         },
@@ -2093,6 +4669,157 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  bool crateApiSimpleIsBrowserExtensionEnforcementActive() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 132,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleIsBrowserExtensionEnforcementActiveConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiSimpleIsBrowserExtensionEnforcementActiveConstMeta =>
+      const TaskConstMeta(
+        debugName: "is_browser_extension_enforcement_active",
+        argNames: [],
+      );
+
+  @override
+  bool crateApiSimpleIsChronosSelfTarget({required String raw}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(raw, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 133,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleIsChronosSelfTargetConstMeta,
+        argValues: [raw],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleIsChronosSelfTargetConstMeta =>
+      const TaskConstMeta(
+        debugName: "is_chronos_self_target",
+        argNames: ["raw"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSyncJoinSyncGroup({required String password}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 134,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncJoinSyncGroupConstMeta,
+        argValues: [password],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncJoinSyncGroupConstMeta =>
+      const TaskConstMeta(debugName: "join_sync_group", argNames: ["password"]);
+
+  @override
+  Future<ActionFeedback> crateApiSyncLabelDevice({
+    required String deviceId,
+    String? name,
+    String? kind,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(deviceId, serializer);
+          sse_encode_opt_String(name, serializer);
+          sse_encode_opt_String(kind, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 135,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncLabelDeviceConstMeta,
+        argValues: [deviceId, name, kind],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncLabelDeviceConstMeta => const TaskConstMeta(
+    debugName: "label_device",
+    argNames: ["deviceId", "name", "kind"],
+  );
+
+  @override
+  Future<ActionFeedback> crateApiPeopleLeaveFamilyAsGuardian() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 136,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleLeaveFamilyAsGuardianConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleLeaveFamilyAsGuardianConstMeta =>
+      const TaskConstMeta(debugName: "leave_family_as_guardian", argNames: []);
+
+  @override
   Future<List<BackupFileDto>> crateApiBackupListBackupFiles() {
     return handler.executeNormal(
       NormalTask(
@@ -2101,7 +4828,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 63,
+            funcId: 137,
             port: port_,
           );
         },
@@ -2120,6 +4847,68 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "list_backup_files", argNames: []);
 
   @override
+  Future<void> crateApiSimpleLoadRulesSnapshotJson({required String json}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(json, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 138,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSimpleLoadRulesSnapshotJsonConstMeta,
+        argValues: [json],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleLoadRulesSnapshotJsonConstMeta =>
+      const TaskConstMeta(
+        debugName: "load_rules_snapshot_json",
+        argNames: ["json"],
+      );
+
+  @override
+  Future<bool> crateApiAndroidLoadSnapshotFromAndroidForCorruptDb() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 139,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAndroidLoadSnapshotFromAndroidForCorruptDbConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAndroidLoadSnapshotFromAndroidForCorruptDbConstMeta =>
+      const TaskConstMeta(
+        debugName: "load_snapshot_from_android_for_corrupt_db",
+        argNames: [],
+      );
+
+  @override
   Future<bool> crateApiSimpleLockRatchet({
     required String entityId,
     required PlatformInt64 hours,
@@ -2133,7 +4922,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 64,
+            funcId: 140,
             port: port_,
           );
         },
@@ -2154,6 +4943,73 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  PlatformInt64 crateApiSimpleLockedDayStartUtc({
+    required PlatformInt64 utcSecs,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(utcSecs, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 141,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_i_64,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleLockedDayStartUtcConstMeta,
+        argValues: [utcSecs],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleLockedDayStartUtcConstMeta =>
+      const TaskConstMeta(
+        debugName: "locked_day_start_utc",
+        argNames: ["utcSecs"],
+      );
+
+  @override
+  Future<void> crateApiAdultLogAdultAttempt({
+    required String url,
+    required String kind,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(url, serializer);
+          sse_encode_String(kind, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 142,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAdultLogAdultAttemptConstMeta,
+        argValues: [url, kind],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAdultLogAdultAttemptConstMeta =>
+      const TaskConstMeta(
+        debugName: "log_adult_attempt",
+        argNames: ["url", "kind"],
+      );
+
+  @override
   Future<LauncherGameDto?> crateApiSimpleLookupSteamGameMetadata({
     required String query,
     PlatformInt64? appId,
@@ -2167,7 +5023,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 65,
+            funcId: 143,
             port: port_,
           );
         },
@@ -2189,6 +5045,109 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiSyncMarkParentalAlertsSeen() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 144,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncMarkParentalAlertsSeenConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncMarkParentalAlertsSeenConstMeta =>
+      const TaskConstMeta(debugName: "mark_parental_alerts_seen", argNames: []);
+
+  @override
+  bool crateApiSimpleMatchSiteRuleTarget({
+    required String entityId,
+    required String targetType,
+    required String pattern,
+    required String target,
+    required String title,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entityId, serializer);
+          sse_encode_String(targetType, serializer);
+          sse_encode_String(pattern, serializer);
+          sse_encode_String(target, serializer);
+          sse_encode_String(title, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 145,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleMatchSiteRuleTargetConstMeta,
+        argValues: [entityId, targetType, pattern, target, title],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleMatchSiteRuleTargetConstMeta =>
+      const TaskConstMeta(
+        debugName: "match_site_rule_target",
+        argNames: ["entityId", "targetType", "pattern", "target", "title"],
+      );
+
+  @override
+  bool crateApiSimpleMatchWhitelistItemsTarget({
+    required String items,
+    required String target,
+    required String title,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(items, serializer);
+          sse_encode_String(target, serializer);
+          sse_encode_String(title, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 146,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleMatchWhitelistItemsTargetConstMeta,
+        argValues: [items, target, title],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleMatchWhitelistItemsTargetConstMeta =>
+      const TaskConstMeta(
+        debugName: "match_whitelist_items_target",
+        argNames: ["items", "target", "title"],
+      );
+
+  @override
   Future<bool> crateApiAdultNetworkDnsFiltersAdult() {
     return handler.executeNormal(
       NormalTask(
@@ -2197,7 +5156,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 66,
+            funcId: 147,
             port: port_,
           );
         },
@@ -2216,6 +5175,359 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "network_dns_filters_adult", argNames: []);
 
   @override
+  Future<AndroidClockSyncResult> crateApiAndroidNotifyAndroidTimeChanged({
+    required PlatformInt64 elapsedRealtimeMs,
+    PlatformInt64? wallNowSecs,
+    PlatformInt64? bootCount,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(elapsedRealtimeMs, serializer);
+          sse_encode_opt_box_autoadd_i_64(wallNowSecs, serializer);
+          sse_encode_opt_box_autoadd_i_64(bootCount, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 148,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_android_clock_sync_result,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAndroidNotifyAndroidTimeChangedConstMeta,
+        argValues: [elapsedRealtimeMs, wallNowSecs, bootCount],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAndroidNotifyAndroidTimeChangedConstMeta =>
+      const TaskConstMeta(
+        debugName: "notify_android_time_changed",
+        argNames: ["elapsedRealtimeMs", "wallNowSecs", "bootCount"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSyncPairWithChild({
+    required String qrOrCode,
+    String? manualAddress,
+    required String guardianPassword,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(qrOrCode, serializer);
+          sse_encode_opt_String(manualAddress, serializer);
+          sse_encode_String(guardianPassword, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 149,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncPairWithChildConstMeta,
+        argValues: [qrOrCode, manualAddress, guardianPassword],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncPairWithChildConstMeta => const TaskConstMeta(
+    debugName: "pair_with_child",
+    argNames: ["qrOrCode", "manualAddress", "guardianPassword"],
+  );
+
+  @override
+  Future<String> crateApiSimpleProtectionStateOutsideDb() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 150,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleProtectionStateOutsideDbConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleProtectionStateOutsideDbConstMeta =>
+      const TaskConstMeta(
+        debugName: "protection_state_outside_db",
+        argNames: [],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSyncPublishLocalInstalledApps({
+    required List<SyncInstalledAppInput> apps,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_sync_installed_app_input(apps, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 151,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncPublishLocalInstalledAppsConstMeta,
+        argValues: [apps],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncPublishLocalInstalledAppsConstMeta =>
+      const TaskConstMeta(
+        debugName: "publish_local_installed_apps",
+        argNames: ["apps"],
+      );
+
+  @override
+  Future<bool> crateApiAndroidRecordAndroidTamperEvent({
+    required String kind,
+    required String detail,
+    required bool applyPenaltyIfConfigured,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(kind, serializer);
+          sse_encode_String(detail, serializer);
+          sse_encode_bool(applyPenaltyIfConfigured, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 152,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAndroidRecordAndroidTamperEventConstMeta,
+        argValues: [kind, detail, applyPenaltyIfConfigured],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAndroidRecordAndroidTamperEventConstMeta =>
+      const TaskConstMeta(
+        debugName: "record_android_tamper_event",
+        argNames: ["kind", "detail", "applyPenaltyIfConfigured"],
+      );
+
+  @override
+  void crateApiSimpleRecordExtensionHeartbeat({
+    required String browser,
+    required String version,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(browser, serializer);
+          sse_encode_String(version, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 153,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleRecordExtensionHeartbeatConstMeta,
+        argValues: [browser, version],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleRecordExtensionHeartbeatConstMeta =>
+      const TaskConstMeta(
+        debugName: "record_extension_heartbeat",
+        argNames: ["browser", "version"],
+      );
+
+  @override
+  void crateApiSimpleRecordExtensionIncognitoHeartbeat({
+    required String reporter,
+    required String browser,
+    required bool allowed,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(reporter, serializer);
+          sse_encode_String(browser, serializer);
+          sse_encode_bool(allowed, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 154,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleRecordExtensionIncognitoHeartbeatConstMeta,
+        argValues: [reporter, browser, allowed],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleRecordExtensionIncognitoHeartbeatConstMeta =>
+      const TaskConstMeta(
+        debugName: "record_extension_incognito_heartbeat",
+        argNames: ["reporter", "browser", "allowed"],
+      );
+
+  @override
+  void crateApiSimpleRecordExtensionInternalTab({
+    required String browser,
+    required String reporter,
+    required bool isInternal,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(browser, serializer);
+          sse_encode_String(reporter, serializer);
+          sse_encode_bool(isInternal, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 155,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleRecordExtensionInternalTabConstMeta,
+        argValues: [browser, reporter, isInternal],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleRecordExtensionInternalTabConstMeta =>
+      const TaskConstMeta(
+        debugName: "record_extension_internal_tab",
+        argNames: ["browser", "reporter", "isInternal"],
+      );
+
+  @override
+  Future<bool> crateApiSimpleRecordOpenAttempt({
+    required String entity,
+    required String ruleId,
+    required String kind,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entity, serializer);
+          sse_encode_String(ruleId, serializer);
+          sse_encode_String(kind, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 156,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleRecordOpenAttemptConstMeta,
+        argValues: [entity, ruleId, kind],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleRecordOpenAttemptConstMeta =>
+      const TaskConstMeta(
+        debugName: "record_open_attempt",
+        argNames: ["entity", "ruleId", "kind"],
+      );
+
+  @override
+  Future<bool> crateApiSimpleRecordUsageInterval({
+    required String identity,
+    required PlatformInt64 startUtc,
+    required PlatformInt64 endUtc,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(identity, serializer);
+          sse_encode_i_64(startUtc, serializer);
+          sse_encode_i_64(endUtc, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 157,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleRecordUsageIntervalConstMeta,
+        argValues: [identity, startUtc, endUtc],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleRecordUsageIntervalConstMeta =>
+      const TaskConstMeta(
+        debugName: "record_usage_interval",
+        argNames: ["identity", "startUtc", "endUtc"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleRedrawChallengeText() {
     return handler.executeNormal(
       NormalTask(
@@ -2224,7 +5536,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 67,
+            funcId: 158,
             port: port_,
           );
         },
@@ -2251,7 +5563,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 68,
+            funcId: 159,
             port: port_,
           );
         },
@@ -2270,6 +5582,133 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "refill_emergency_tokens", argNames: []);
 
   @override
+  Future<PairingSessionDto> crateApiSyncRegenerateChildPairing() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 160,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_pairing_session_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncRegenerateChildPairingConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncRegenerateChildPairingConstMeta =>
+      const TaskConstMeta(debugName: "regenerate_child_pairing", argNames: []);
+
+  @override
+  Future<ActionFeedback> crateApiSyncRemoveMyDevice({
+    required String deviceId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(deviceId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 161,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncRemoveMyDeviceConstMeta,
+        argValues: [deviceId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncRemoveMyDeviceConstMeta => const TaskConstMeta(
+    debugName: "remove_my_device",
+    argNames: ["deviceId"],
+  );
+
+  @override
+  Future<ActionFeedback> crateApiSyncRemoveRuleFromThisDevice({
+    required String entityId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entityId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 162,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncRemoveRuleFromThisDeviceConstMeta,
+        argValues: [entityId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncRemoveRuleFromThisDeviceConstMeta =>
+      const TaskConstMeta(
+        debugName: "remove_rule_from_this_device",
+        argNames: ["entityId"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiPeopleRenameFamilyPerson({
+    required String personId,
+    required String name,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(personId, serializer);
+          sse_encode_String(name, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 163,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleRenameFamilyPersonConstMeta,
+        argValues: [personId, name],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleRenameFamilyPersonConstMeta =>
+      const TaskConstMeta(
+        debugName: "rename_family_person",
+        argNames: ["personId", "name"],
+      );
+
+  @override
   Uint8List? crateApiSimpleRenderTrayIcon({
     required String label,
     required int urgency,
@@ -2280,7 +5719,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(label, serializer);
           sse_encode_u_8(urgency, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 69)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 164,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_list_prim_u_8_strict,
@@ -2300,6 +5743,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<bool> crateApiSimpleReportDbCorruptTamper({required String reason}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(reason, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 165,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleReportDbCorruptTamperConstMeta,
+        argValues: [reason],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleReportDbCorruptTamperConstMeta =>
+      const TaskConstMeta(
+        debugName: "report_db_corrupt_tamper",
+        argNames: ["reason"],
+      );
+
+  @override
   Future<void> crateApiYoutubeRequestExtensionUpdateNow() {
     return handler.executeNormal(
       NormalTask(
@@ -2308,7 +5782,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 70,
+            funcId: 166,
             port: port_,
           );
         },
@@ -2339,7 +5813,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 71,
+            funcId: 167,
             port: port_,
           );
         },
@@ -2369,7 +5843,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 72,
+            funcId: 168,
             port: port_,
           );
         },
@@ -2396,7 +5870,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 73,
+            funcId: 169,
             port: port_,
           );
         },
@@ -2426,7 +5900,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 74,
+            funcId: 170,
             port: port_,
           );
         },
@@ -2445,6 +5919,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "reset_onboarding_state", argNames: []);
 
   @override
+  Future<void> crateApiSimpleRestoreDatabaseFromBackup() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 171,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSimpleRestoreDatabaseFromBackupConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleRestoreDatabaseFromBackupConstMeta =>
+      const TaskConstMeta(
+        debugName: "restore_database_from_backup",
+        argNames: [],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleRestoreDeletedRule({
     required String entityId,
   }) {
@@ -2456,7 +5960,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 75,
+            funcId: 172,
             port: port_,
           );
         },
@@ -2489,7 +5993,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 76,
+            funcId: 173,
             port: port_,
           );
         },
@@ -2511,6 +6015,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  void crateApiGrayscaleRestoreSystemGrayscale() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 174,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiGrayscaleRestoreSystemGrayscaleConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGrayscaleRestoreSystemGrayscaleConstMeta =>
+      const TaskConstMeta(debugName: "restore_system_grayscale", argNames: []);
+
+  @override
   Future<ActionFeedback> crateApiSimpleReviewQuarantineItem({
     required String requestId,
     required bool approved,
@@ -2524,7 +6054,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 77,
+            funcId: 175,
             port: port_,
           );
         },
@@ -2557,7 +6087,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 78,
+            funcId: 176,
             port: port_,
           );
         },
@@ -2587,7 +6117,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 79,
+            funcId: 177,
             port: port_,
           );
         },
@@ -2624,7 +6154,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 80,
+            funcId: 178,
             port: port_,
           );
         },
@@ -2671,7 +6201,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 81,
+            funcId: 179,
             port: port_,
           );
         },
@@ -2710,6 +6240,71 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<ActionFeedback> crateApiPeopleSaveRuleForPerson({
+    required String personId,
+    required String entityId,
+    required String displayName,
+    required PlatformInt64 dailyQuotaSeconds,
+    required String targetType,
+    required String pattern,
+    PlatformInt64? weekendQuotaSeconds,
+    String? scheduleJson,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(personId, serializer);
+          sse_encode_String(entityId, serializer);
+          sse_encode_String(displayName, serializer);
+          sse_encode_i_64(dailyQuotaSeconds, serializer);
+          sse_encode_String(targetType, serializer);
+          sse_encode_String(pattern, serializer);
+          sse_encode_opt_box_autoadd_i_64(weekendQuotaSeconds, serializer);
+          sse_encode_opt_String(scheduleJson, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 180,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPeopleSaveRuleForPersonConstMeta,
+        argValues: [
+          personId,
+          entityId,
+          displayName,
+          dailyQuotaSeconds,
+          targetType,
+          pattern,
+          weekendQuotaSeconds,
+          scheduleJson,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPeopleSaveRuleForPersonConstMeta =>
+      const TaskConstMeta(
+        debugName: "save_rule_for_person",
+        argNames: [
+          "personId",
+          "entityId",
+          "displayName",
+          "dailyQuotaSeconds",
+          "targetType",
+          "pattern",
+          "weekendQuotaSeconds",
+          "scheduleJson",
+        ],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleSaveWhitelistGroup({
     required String groupId,
     required String displayName,
@@ -2725,7 +6320,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 82,
+            funcId: 181,
             port: port_,
           );
         },
@@ -2758,7 +6353,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 83,
+            funcId: 182,
             port: port_,
           );
         },
@@ -2788,7 +6383,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 84,
+            funcId: 183,
             port: port_,
           );
         },
@@ -2812,7 +6407,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 85)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 184,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2843,7 +6442,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 86,
+            funcId: 185,
             port: port_,
           );
         },
@@ -2879,7 +6478,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 87,
+            funcId: 186,
             port: port_,
           );
         },
@@ -2901,6 +6500,70 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiSimpleSetAndroidProtectionStateOutsideDb({
+    required String state,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(state, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 187,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetAndroidProtectionStateOutsideDbConstMeta,
+        argValues: [state],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiSimpleSetAndroidProtectionStateOutsideDbConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_android_protection_state_outside_db",
+        argNames: ["state"],
+      );
+
+  @override
+  void crateApiAndroidSetAndroidSystemTimezone({required String iana}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(iana, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 188,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAndroidSetAndroidSystemTimezoneConstMeta,
+        argValues: [iana],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAndroidSetAndroidSystemTimezoneConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_android_system_timezone",
+        argNames: ["iana"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleSetChallengeStrengthCheck({
     required bool enabled,
   }) {
@@ -2912,7 +6575,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 88,
+            funcId: 189,
             port: port_,
           );
         },
@@ -2940,7 +6603,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_bool(dev, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 89)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 190,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -2968,7 +6635,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 90,
+            funcId: 191,
             port: port_,
           );
         },
@@ -2990,6 +6657,69 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  void crateApiSimpleSetDesktopPillAppVisible({required bool visible}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_bool(visible, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 192,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetDesktopPillAppVisibleConstMeta,
+        argValues: [visible],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetDesktopPillAppVisibleConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_desktop_pill_app_visible",
+        argNames: ["visible"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSimpleSetDesktopPillAutoHideFullscreen({
+    required bool enabled,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_bool(enabled, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 193,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetDesktopPillAutoHideFullscreenConstMeta,
+        argValues: [enabled],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetDesktopPillAutoHideFullscreenConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_desktop_pill_auto_hide_fullscreen",
+        argNames: ["enabled"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleSetDesktopPillAutohide({
     required bool enabled,
   }) {
@@ -3001,7 +6731,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 91,
+            funcId: 194,
             port: port_,
           );
         },
@@ -3034,7 +6764,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 92,
+            funcId: 195,
             port: port_,
           );
         },
@@ -3056,6 +6786,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSimpleSetDesktopPillHideWhenAppOpen({
+    required bool enabled,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_bool(enabled, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 196,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetDesktopPillHideWhenAppOpenConstMeta,
+        argValues: [enabled],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetDesktopPillHideWhenAppOpenConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_desktop_pill_hide_when_app_open",
+        argNames: ["enabled"],
+      );
+
+  @override
   Future<void> crateApiYoutubeSetExtensionAutoUpdate({required bool enabled}) {
     return handler.executeNormal(
       NormalTask(
@@ -3065,7 +6828,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 93,
+            funcId: 197,
             port: port_,
           );
         },
@@ -3087,6 +6850,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSimpleSetFocusDndEnabled({
+    required bool enabled,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_bool(enabled, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 198,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetFocusDndEnabledConstMeta,
+        argValues: [enabled],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetFocusDndEnabledConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_focus_dnd_enabled",
+        argNames: ["enabled"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleSetFocusFilters({
     required FocusFiltersDto filters,
   }) {
@@ -3098,7 +6894,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 94,
+            funcId: 199,
             port: port_,
           );
         },
@@ -3120,6 +6916,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSimpleSetGlobalQuotaReminders({
+    required QuotaReminderConfigDto config,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_quota_reminder_config_dto(config, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 200,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetGlobalQuotaRemindersConstMeta,
+        argValues: [config],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetGlobalQuotaRemindersConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_global_quota_reminders",
+        argNames: ["config"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiGrayscaleSetGrayscaleConfig({
     required GrayscaleConfigDto config,
   }) {
@@ -3131,7 +6960,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 95,
+            funcId: 201,
             port: port_,
           );
         },
@@ -3164,7 +6993,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 96,
+            funcId: 202,
             port: port_,
           );
         },
@@ -3199,7 +7028,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 97,
+            funcId: 203,
             port: port_,
           );
         },
@@ -3221,6 +7050,65 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiSyncSetLocalDeviceName({required String name}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(name, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 204,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncSetLocalDeviceNameConstMeta,
+        argValues: [name],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncSetLocalDeviceNameConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_local_device_name",
+        argNames: ["name"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSimpleSetLockedTz({required String name}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(name, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 205,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetLockedTzConstMeta,
+        argValues: [name],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetLockedTzConstMeta =>
+      const TaskConstMeta(debugName: "set_locked_tz", argNames: ["name"]);
+
+  @override
   Future<ActionFeedback> crateApiSimpleSetPrimaryLanguage({
     required String lang,
   }) {
@@ -3232,7 +7120,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 98,
+            funcId: 206,
             port: port_,
           );
         },
@@ -3265,7 +7153,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 99,
+            funcId: 207,
             port: port_,
           );
         },
@@ -3287,6 +7175,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSimpleSetRuleBreathSeconds({
+    required String entityId,
+    required PlatformInt64 breathSeconds,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entityId, serializer);
+          sse_encode_i_64(breathSeconds, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 208,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetRuleBreathSecondsConstMeta,
+        argValues: [entityId, breathSeconds],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetRuleBreathSecondsConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_rule_breath_seconds",
+        argNames: ["entityId", "breathSeconds"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleSetRuleIcon({
     required String entityId,
     String? icon,
@@ -3300,7 +7223,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 100,
+            funcId: 209,
             port: port_,
           );
         },
@@ -3321,6 +7244,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<ActionFeedback> crateApiSimpleSetRuleQuotaReminders({
+    required String entityId,
+    required bool useGlobal,
+    required QuotaReminderConfigDto config,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entityId, serializer);
+          sse_encode_bool(useGlobal, serializer);
+          sse_encode_box_autoadd_quota_reminder_config_dto(config, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 210,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetRuleQuotaRemindersConstMeta,
+        argValues: [entityId, useGlobal, config],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetRuleQuotaRemindersConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_rule_quota_reminders",
+        argNames: ["entityId", "useGlobal", "config"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleSetRuleReason({
     required String entityId,
     required String reason,
@@ -3334,7 +7294,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 101,
+            funcId: 211,
             port: port_,
           );
         },
@@ -3367,7 +7327,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 102,
+            funcId: 212,
             port: port_,
           );
         },
@@ -3398,7 +7358,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 103,
+            funcId: 213,
             port: port_,
           );
         },
@@ -3426,7 +7386,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 104,
+            funcId: 214,
             port: port_,
           );
         },
@@ -3445,6 +7405,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "set_ui_style", argNames: ["style"]);
 
   @override
+  Future<void> crateApiSimpleSetUserExportDir({required String exportDir}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(exportDir, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 215,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetUserExportDirConstMeta,
+        argValues: [exportDir],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetUserExportDirConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_user_export_dir",
+        argNames: ["exportDir"],
+      );
+
+  @override
   Future<bool> crateApiSimpleSetupDatabase({required String appDataDir}) {
     return handler.executeNormal(
       NormalTask(
@@ -3454,7 +7445,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 105,
+            funcId: 216,
             port: port_,
           );
         },
@@ -3485,7 +7476,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 106,
+            funcId: 217,
             port: port_,
           );
         },
@@ -3504,6 +7495,123 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "sha256_file", argNames: ["path"]);
 
   @override
+  Future<bool> crateApiSimpleShouldSilenceOwnNotifications() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 218,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleShouldSilenceOwnNotificationsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleShouldSilenceOwnNotificationsConstMeta =>
+      const TaskConstMeta(
+        debugName: "should_silence_own_notifications",
+        argNames: [],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSimpleStartBreathPrompt({
+    required String entityId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(entityId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 219,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleStartBreathPromptConstMeta,
+        argValues: [entityId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleStartBreathPromptConstMeta =>
+      const TaskConstMeta(
+        debugName: "start_breath_prompt",
+        argNames: ["entityId"],
+      );
+
+  @override
+  Future<PairingSessionDto> crateApiSyncStartChildPairing() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 220,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_pairing_session_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncStartChildPairingConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncStartChildPairingConstMeta =>
+      const TaskConstMeta(debugName: "start_child_pairing", argNames: []);
+
+  @override
+  Future<String> crateApiSimpleStartFreshDatabase() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 221,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSimpleStartFreshDatabaseConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleStartFreshDatabaseConstMeta =>
+      const TaskConstMeta(debugName: "start_fresh_database", argNames: []);
+
+  @override
   Future<PomodoroActionResult> crateApiPomodoroStartPomodoro({
     required int focusMinutes,
     required int breakMinutes,
@@ -3519,7 +7627,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 107,
+            funcId: 222,
             port: port_,
           );
         },
@@ -3555,7 +7663,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 108,
+              funcId: 223,
               port: port_,
             );
           },
@@ -3579,6 +7687,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSyncStopChildPairing() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 224,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncStopChildPairingConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncStopChildPairingConstMeta =>
+      const TaskConstMeta(debugName: "stop_child_pairing", argNames: []);
+
+  @override
   Future<PomodoroActionResult> crateApiPomodoroStopPomodoro() {
     return handler.executeNormal(
       NormalTask(
@@ -3587,7 +7722,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 109,
+            funcId: 225,
             port: port_,
           );
         },
@@ -3606,6 +7741,159 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "stop_pomodoro", argNames: []);
 
   @override
+  Future<AndroidClockSyncResult> crateApiAndroidSyncAndroidTrustedClock({
+    required PlatformInt64 elapsedRealtimeMs,
+    PlatformInt64? wallNowSecs,
+    PlatformInt64? bootCount,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(elapsedRealtimeMs, serializer);
+          sse_encode_opt_box_autoadd_i_64(wallNowSecs, serializer);
+          sse_encode_opt_box_autoadd_i_64(bootCount, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 226,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_android_clock_sync_result,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAndroidSyncAndroidTrustedClockConstMeta,
+        argValues: [elapsedRealtimeMs, wallNowSecs, bootCount],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAndroidSyncAndroidTrustedClockConstMeta =>
+      const TaskConstMeta(
+        debugName: "sync_android_trusted_clock",
+        argNames: ["elapsedRealtimeMs", "wallNowSecs", "bootCount"],
+      );
+
+  @override
+  bool crateApiAndroidSyncLocalTimezoneOffset({
+    required PlatformInt64 offsetSeconds,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(offsetSeconds, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 227,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAndroidSyncLocalTimezoneOffsetConstMeta,
+        argValues: [offsetSeconds],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAndroidSyncLocalTimezoneOffsetConstMeta =>
+      const TaskConstMeta(
+        debugName: "sync_local_timezone_offset",
+        argNames: ["offsetSeconds"],
+      );
+
+  @override
+  Future<ActionFeedback> crateApiSyncSyncNow() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 228,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncSyncNowConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncSyncNowConstMeta =>
+      const TaskConstMeta(debugName: "sync_now", argNames: []);
+
+  @override
+  bool crateApiSimpleTakeDiskFullNotice() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 229,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleTakeDiskFullNoticeConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleTakeDiskFullNoticeConstMeta =>
+      const TaskConstMeta(debugName: "take_disk_full_notice", argNames: []);
+
+  @override
+  Future<List<ParentalNotificationDto>>
+  crateApiSyncTakeParentalNotifications() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 230,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_parental_notification_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncTakeParentalNotificationsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncTakeParentalNotificationsConstMeta =>
+      const TaskConstMeta(
+        debugName: "take_parental_notifications",
+        argNames: [],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleToggleEntityBlock({
     required String entityId,
     required bool blocked,
@@ -3619,7 +7907,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 110,
+            funcId: 231,
             port: port_,
           );
         },
@@ -3641,6 +7929,75 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSyncUnpairDevice({
+    required String deviceId,
+    String? guardianPassword,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(deviceId, serializer);
+          sse_encode_opt_String(guardianPassword, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 232,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncUnpairDeviceConstMeta,
+        argValues: [deviceId, guardianPassword],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncUnpairDeviceConstMeta => const TaskConstMeta(
+    debugName: "unpair_device",
+    argNames: ["deviceId", "guardianPassword"],
+  );
+
+  @override
+  Future<ActionFeedback> crateApiSyncUpdatePairedDeviceAddress({
+    required String deviceId,
+    required String address,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(deviceId, serializer);
+          sse_encode_String(address, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 233,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncUpdatePairedDeviceAddressConstMeta,
+        argValues: [deviceId, address],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncUpdatePairedDeviceAddressConstMeta =>
+      const TaskConstMeta(
+        debugName: "update_paired_device_address",
+        argNames: ["deviceId", "address"],
+      );
+
+  @override
   Future<ActionFeedback> crateApiSimpleVerifyAndPairDevice({
     required String codeOrPassword,
   }) {
@@ -3652,7 +8009,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 111,
+            funcId: 234,
             port: port_,
           );
         },
@@ -3674,6 +8031,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ActionFeedback> crateApiSyncVerifyGuardianPassword({
+    required String password,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 235,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_action_feedback,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSyncVerifyGuardianPasswordConstMeta,
+        argValues: [password],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncVerifyGuardianPasswordConstMeta =>
+      const TaskConstMeta(
+        debugName: "verify_guardian_password",
+        argNames: ["password"],
+      );
+
+  @override
   Future<ReleaseManifestDto> crateApiUpdaterVerifyReleaseManifest({
     required List<int> manifestJson,
     required String signatureB64,
@@ -3687,7 +8077,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 112,
+            funcId: 236,
             port: port_,
           );
         },
@@ -3708,10 +8098,86 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         argNames: ["manifestJson", "signatureB64"],
       );
 
+  @override
+  Stream<PlatformInt64> crateApiSyncWatchStateRevision() {
+    final sink = RustStreamSink<PlatformInt64>();
+    unawaited(
+      handler.executeNormal(
+        NormalTask(
+          callFfi: (port_) {
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            sse_encode_StreamSink_i_64_Sse(sink, serializer);
+            pdeCallFfi(
+              generalizedFrbRustBinding,
+              serializer,
+              funcId: 237,
+              port: port_,
+            );
+          },
+          codec: SseCodec(
+            decodeSuccessData: sse_decode_unit,
+            decodeErrorData: null,
+          ),
+          constMeta: kCrateApiSyncWatchStateRevisionConstMeta,
+          argValues: [sink],
+          apiImpl: this,
+        ),
+      ),
+    );
+    return sink.stream;
+  }
+
+  TaskConstMeta get kCrateApiSyncWatchStateRevisionConstMeta =>
+      const TaskConstMeta(
+        debugName: "watch_state_revision",
+        argNames: ["sink"],
+      );
+
+  @override
+  Future<WindowsPipeResponseDto> crateApiSimpleWindowsGuardPipeRequest({
+    required String pipeName,
+    required String requestLine,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(pipeName, serializer);
+          sse_encode_String(requestLine, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 238,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_windows_pipe_response_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleWindowsGuardPipeRequestConstMeta,
+        argValues: [pipeName, requestLine],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleWindowsGuardPipeRequestConstMeta =>
+      const TaskConstMeta(
+        debugName: "windows_guard_pipe_request",
+        argNames: ["pipeName", "requestLine"],
+      );
+
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return AnyhowException(raw as String);
+  }
+
+  @protected
+  RustStreamSink<PlatformInt64> dco_decode_StreamSink_i_64_Sse(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    throw UnimplementedError();
   }
 
   @protected
@@ -3799,6 +8265,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  AndroidClockSyncResult dco_decode_android_clock_sync_result(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return AndroidClockSyncResult(
+      trustedNowUtc: dco_decode_i_64(arr[0]),
+      offsetSeconds: dco_decode_i_64(arr[1]),
+      clockTamperDetected: dco_decode_bool(arr[2]),
+      eventDetail: dco_decode_opt_String(arr[3]),
+    );
+  }
+
+  @protected
   AntiCheatStateDto dco_decode_anti_cheat_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -3813,6 +8293,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  AttemptsSummaryDto dco_decode_attempts_summary_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return AttemptsSummaryDto(
+      totalToday: dco_decode_i_64(arr[0]),
+      blockedToday: dco_decode_i_64(arr[1]),
+      gaveUpToday: dco_decode_i_64(arr[2]),
+      openedToday: dco_decode_i_64(arr[3]),
+      total7D: dco_decode_i_64(arr[4]),
+      gaveUp7D: dco_decode_i_64(arr[5]),
+      dailyBreakdown7D: dco_decode_list_daily_attempts_dto(arr[6]),
+      topEntities7D: dco_decode_list_top_attempt_entity_dto(arr[7]),
+    );
+  }
+
+  @protected
   BackupFileDto dco_decode_backup_file_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -3823,6 +8321,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fileName: dco_decode_String(arr[1]),
       modifiedUtc: dco_decode_i_64(arr[2]),
       sizeBytes: dco_decode_i_64(arr[3]),
+    );
+  }
+
+  @protected
+  BackupPathsDto dco_decode_backup_paths_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return BackupPathsDto(
+      exportDir: dco_decode_String(arr[0]),
+      searchDirs: dco_decode_list_String(arr[1]),
+      examplePath: dco_decode_String(arr[2]),
     );
   }
 
@@ -3855,6 +8366,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
+  }
+
+  @protected
   FocusFiltersDto dco_decode_box_autoadd_focus_filters_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_focus_filters_dto(raw);
@@ -3879,9 +8396,130 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  QuotaReminderConfigDto dco_decode_box_autoadd_quota_reminder_config_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_quota_reminder_config_dto(raw);
+  }
+
+  @protected
   TimeLeftDto dco_decode_box_autoadd_time_left_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_time_left_dto(raw);
+  }
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
+  ChildDeviceOverviewDto dco_decode_child_device_overview_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    return ChildDeviceOverviewDto(
+      deviceId: dco_decode_String(arr[0]),
+      displayName: dco_decode_String(arr[1]),
+      platform: dco_decode_String(arr[2]),
+      peerAddr: dco_decode_opt_String(arr[3]),
+      lastSeenUtc: dco_decode_i_64(arr[4]),
+      lastSyncStatus: dco_decode_String(arr[5]),
+      lastError: dco_decode_opt_String(arr[6]),
+      todayAttemptsCount: dco_decode_i_64(arr[7]),
+      rulesUsage: dco_decode_list_child_rule_usage_dto(arr[8]),
+      appVersion: dco_decode_String(arr[9]),
+      needsUpdate: dco_decode_bool(arr[10]),
+    );
+  }
+
+  @protected
+  ChildRuleUsageDto dco_decode_child_rule_usage_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return ChildRuleUsageDto(
+      entityId: dco_decode_String(arr[0]),
+      displayName: dco_decode_String(arr[1]),
+      targetType: dco_decode_String(arr[2]),
+      dailyQuotaSeconds: dco_decode_i_64(arr[3]),
+      consumedTodaySeconds: dco_decode_i_64(arr[4]),
+      isBlockedCompletely: dco_decode_bool(arr[5]),
+      updatedAtUtc: dco_decode_i_64(arr[6]),
+    );
+  }
+
+  @protected
+  ChildWeeklyReportDto dco_decode_child_weekly_report_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    return ChildWeeklyReportDto(
+      deviceId: dco_decode_String(arr[0]),
+      deviceName: dco_decode_String(arr[1]),
+      periodStartUtc: dco_decode_i_64(arr[2]),
+      periodEndUtc: dco_decode_i_64(arr[3]),
+      totalSeconds: dco_decode_i_64(arr[4]),
+      rules: dco_decode_list_rule_week_usage_dto(arr[5]),
+      attempts: dco_decode_i_64(arr[6]),
+      alerts: dco_decode_i_64(arr[7]),
+      rulesChanged: dco_decode_i_64(arr[8]),
+      daysWithinQuota: dco_decode_i_64(arr[9]),
+      streakDays: dco_decode_i_64(arr[10]),
+      error: dco_decode_opt_String(arr[11]),
+    );
+  }
+
+  @protected
+  CloudOAuthStartDto dco_decode_cloud_o_auth_start_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return CloudOAuthStartDto(
+      authUrl: dco_decode_String(arr[0]),
+      error: dco_decode_opt_String(arr[1]),
+    );
+  }
+
+  @protected
+  CloudProviderDto dco_decode_cloud_provider_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return CloudProviderDto(
+      id: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      available: dco_decode_bool(arr[2]),
+    );
+  }
+
+  @protected
+  CloudStatusDto dco_decode_cloud_status_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    return CloudStatusDto(
+      connected: dco_decode_bool(arr[0]),
+      provider: dco_decode_String(arr[1]),
+      providerName: dco_decode_String(arr[2]),
+      label: dco_decode_String(arr[3]),
+      lastSyncUtc: dco_decode_i_64(arr[4]),
+      lastError: dco_decode_opt_String(arr[5]),
+      lastWarnings: dco_decode_list_String(arr[6]),
+      tamperCount: dco_decode_u_32(arr[7]),
+      lastTamperUtc: dco_decode_i_64(arr[8]),
+      providers: dco_decode_list_cloud_provider_dto(arr[9]),
+      managedByGuardian: dco_decode_bool(arr[10]),
+      disconnectBlockReason: dco_decode_opt_String(arr[11]),
+    );
   }
 
   @protected
@@ -3893,6 +8531,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return ConflictDto(
       kind: dco_decode_String(arr[0]),
       message: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  CreatePersonResultDto dco_decode_create_person_result_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return CreatePersonResultDto(
+      success: dco_decode_bool(arr[0]),
+      message: dco_decode_String(arr[1]),
+      personId: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  DailyAttemptsDto dco_decode_daily_attempts_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return DailyAttemptsDto(
+      dayLabel: dco_decode_String(arr[0]),
+      dateStr: dco_decode_String(arr[1]),
+      totalCount: dco_decode_i_64(arr[2]),
+      blockedCount: dco_decode_i_64(arr[3]),
+      gaveUpCount: dco_decode_i_64(arr[4]),
+      openedCount: dco_decode_i_64(arr[5]),
+      isToday: dco_decode_bool(arr[6]),
     );
   }
 
@@ -3921,6 +8589,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       totalIntervals: dco_decode_i_64(arr[1]),
       totalQuarantineItems: dco_decode_i_64(arr[2]),
       emergencyTokens: dco_decode_i_64(arr[3]),
+    );
+  }
+
+  @protected
+  DeviceGroupRuleDto dco_decode_device_group_rule_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return DeviceGroupRuleDto(
+      sourceDeviceId: dco_decode_String(arr[0]),
+      entityId: dco_decode_String(arr[1]),
+      displayName: dco_decode_String(arr[2]),
+      dailyQuotaSeconds: dco_decode_i_64(arr[3]),
+      isBlockedCompletely: dco_decode_bool(arr[4]),
+      targetType: dco_decode_String(arr[5]),
+      alreadyOnThisDevice: dco_decode_bool(arr[6]),
+      deviceScope: dco_decode_list_String(arr[7]),
+    );
+  }
+
+  @protected
+  DiscoveredPeerDto dco_decode_discovered_peer_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return DiscoveredPeerDto(
+      deviceId: dco_decode_String(arr[0]),
+      displayName: dco_decode_String(arr[1]),
+      role: dco_decode_String(arr[2]),
+      platform: dco_decode_String(arr[3]),
+      addresses: dco_decode_list_String(arr[4]),
+      lastSeenUtc: dco_decode_i_64(arr[5]),
     );
   }
 
@@ -3982,6 +8684,188 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FamilyDeviceGroupDto dco_decode_family_device_group_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return FamilyDeviceGroupDto(
+      groupId: dco_decode_String(arr[0]),
+      devices: dco_decode_list_family_device_row_dto(arr[1]),
+    );
+  }
+
+  @protected
+  FamilyDeviceRowDto dco_decode_family_device_row_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return FamilyDeviceRowDto(
+      deviceId: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      platform: dco_decode_String(arr[2]),
+      kind: dco_decode_String(arr[3]),
+      state: dco_decode_String(arr[4]),
+      online: dco_decode_bool(arr[5]),
+      lastSeenUtc: dco_decode_i_64(arr[6]),
+      invitedAtUtc: dco_decode_i_64(arr[7]),
+      appVersion: dco_decode_String(arr[8]),
+      needsUpdate: dco_decode_bool(arr[9]),
+    );
+  }
+
+  @protected
+  FamilyInviteDto dco_decode_family_invite_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return FamilyInviteDto(
+      success: dco_decode_bool(arr[0]),
+      message: dco_decode_String(arr[1]),
+      inviteId: dco_decode_String(arr[2]),
+      link: dco_decode_String(arr[3]),
+      code: dco_decode_String(arr[4]),
+      expiresAtUtc: dco_decode_i_64(arr[5]),
+      needsGuardianPassword: dco_decode_bool(arr[6]),
+    );
+  }
+
+  @protected
+  FamilyInviteStatusDto dco_decode_family_invite_status_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return FamilyInviteStatusDto(
+      state: dco_decode_String(arr[0]),
+      message: dco_decode_String(arr[1]),
+      parentDisplayName: dco_decode_String(arr[2]),
+      personName: dco_decode_String(arr[3]),
+      expiresAtUtc: dco_decode_i_64(arr[4]),
+      needsOwnPassword: dco_decode_bool(arr[5]),
+    );
+  }
+
+  @protected
+  FamilyJoinRequestDto dco_decode_family_join_request_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return FamilyJoinRequestDto(
+      inviteId: dco_decode_String(arr[0]),
+      deviceId: dco_decode_String(arr[1]),
+      displayName: dco_decode_String(arr[2]),
+      platform: dco_decode_String(arr[3]),
+      kind: dco_decode_String(arr[4]),
+      personId: dco_decode_String(arr[5]),
+      personName: dco_decode_String(arr[6]),
+      role: dco_decode_String(arr[7]),
+      requestedAtUtc: dco_decode_i_64(arr[8]),
+    );
+  }
+
+  @protected
+  FamilyPeopleDto dco_decode_family_people_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return FamilyPeopleDto(
+      people: dco_decode_list_family_person_dto(arr[0]),
+      unassigned: dco_decode_list_family_person_device_dto(arr[1]),
+      guardians: dco_decode_list_family_person_device_dto(arr[2]),
+      error: dco_decode_opt_String(arr[3]),
+    );
+  }
+
+  @protected
+  FamilyPersonDeviceDto dco_decode_family_person_device_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return FamilyPersonDeviceDto(
+      deviceId: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      platform: dco_decode_String(arr[2]),
+      kind: dco_decode_String(arr[3]),
+      lastSeenUtc: dco_decode_i_64(arr[4]),
+      disconnected: dco_decode_bool(arr[5]),
+      todaySeconds: dco_decode_i_64(arr[6]),
+    );
+  }
+
+  @protected
+  FamilyPersonDto dco_decode_family_person_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return FamilyPersonDto(
+      personId: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      role: dco_decode_String(arr[2]),
+      colorBg: dco_decode_String(arr[3]),
+      colorFg: dco_decode_String(arr[4]),
+      devices: dco_decode_list_family_person_device_dto(arr[5]),
+      todaySeconds: dco_decode_i_64(arr[6]),
+      rules: dco_decode_list_family_person_rule_dto(arr[7]),
+    );
+  }
+
+  @protected
+  FamilyPersonRuleDto dco_decode_family_person_rule_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return FamilyPersonRuleDto(
+      entityId: dco_decode_String(arr[0]),
+      displayName: dco_decode_String(arr[1]),
+      dailyQuotaSeconds: dco_decode_i_64(arr[2]),
+      isBlockedCompletely: dco_decode_bool(arr[3]),
+      consumedTodaySeconds: dco_decode_i_64(arr[4]),
+      onDeviceIds: dco_decode_list_String(arr[5]),
+      createdBy: dco_decode_String(arr[6]),
+    );
+  }
+
+  @protected
+  FilterGuardDecisionDto dco_decode_filter_guard_decision_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return FilterGuardDecisionDto(
+      action: dco_decode_String(arr[0]),
+      serviceId: dco_decode_String(arr[1]),
+      serviceName: dco_decode_String(arr[2]),
+      host: dco_decode_String(arr[3]),
+      reason: dco_decode_String(arr[4]),
+      blockedUrl: dco_decode_String(arr[5]),
+    );
+  }
+
+  @protected
+  FocusDndStatusDto dco_decode_focus_dnd_status_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return FocusDndStatusDto(
+      available: dco_decode_bool(arr[0]),
+      backend: dco_decode_String(arr[1]),
+      enabledDuringFocus: dco_decode_bool(arr[2]),
+      systemDndActive: dco_decode_bool(arr[3]),
+      managedByChronos: dco_decode_bool(arr[4]),
+      reason: dco_decode_String(arr[5]),
+    );
+  }
+
+  @protected
   FocusFiltersDto dco_decode_focus_filters_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -4020,6 +8904,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       launcherFilterEnabled: dco_decode_bool(arr[29]),
       launcherBlockedTags: dco_decode_list_String(arr[30]),
       launcherBlockedNames: dco_decode_list_String(arr[31]),
+    );
+  }
+
+  @protected
+  ForegroundDecisionDto dco_decode_foreground_decision_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
+    return ForegroundDecisionDto(
+      identity: dco_decode_String(arr[0]),
+      isBlocked: dco_decode_bool(arr[1]),
+      isWhitelisted: dco_decode_bool(arr[2]),
+      matchedEntityId: dco_decode_opt_String(arr[3]),
+      displayName: dco_decode_opt_String(arr[4]),
+      reason: dco_decode_String(arr[5]),
+      customReason: dco_decode_opt_String(arr[6]),
+      secondsUntilUnlock: dco_decode_opt_box_autoadd_i_64(arr[7]),
+      remainingSeconds: dco_decode_i_64(arr[8]),
+      dailyQuotaSeconds: dco_decode_i_64(arr[9]),
+      consumedSeconds: dco_decode_i_64(arr[10]),
+      breathSeconds: dco_decode_i_64(arr[11]),
+      requiresBreath: dco_decode_bool(arr[12]),
+      breathGraceUntilUtc: dco_decode_opt_box_autoadd_i_64(arr[13]),
     );
   }
 
@@ -4108,6 +9016,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  InstalledAppsReportDto dco_decode_installed_apps_report_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return InstalledAppsReportDto(
+      apps: dco_decode_list_installed_app_dto(arr[0]),
+      error: dco_decode_opt_String(arr[1]),
+    );
+  }
+
+  @protected
   LauncherGameDto dco_decode_launcher_game_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -4143,15 +9063,57 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<ChildDeviceOverviewDto> dco_decode_list_child_device_overview_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_child_device_overview_dto)
+        .toList();
+  }
+
+  @protected
+  List<ChildRuleUsageDto> dco_decode_list_child_rule_usage_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_child_rule_usage_dto).toList();
+  }
+
+  @protected
+  List<CloudProviderDto> dco_decode_list_cloud_provider_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_cloud_provider_dto).toList();
+  }
+
+  @protected
   List<ConflictDto> dco_decode_list_conflict_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_conflict_dto).toList();
   }
 
   @protected
+  List<DailyAttemptsDto> dco_decode_list_daily_attempts_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_daily_attempts_dto).toList();
+  }
+
+  @protected
   List<DailyUsageDto> dco_decode_list_daily_usage_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_daily_usage_dto).toList();
+  }
+
+  @protected
+  List<DeviceGroupRuleDto> dco_decode_list_device_group_rule_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_device_group_rule_dto)
+        .toList();
+  }
+
+  @protected
+  List<DiscoveredPeerDto> dco_decode_list_discovered_peer_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_discovered_peer_dto).toList();
   }
 
   @protected
@@ -4164,6 +9126,60 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<ExtensionReportDto> dco_decode_list_extension_report_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_extension_report_dto).toList();
+  }
+
+  @protected
+  List<FamilyDeviceGroupDto> dco_decode_list_family_device_group_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_family_device_group_dto)
+        .toList();
+  }
+
+  @protected
+  List<FamilyDeviceRowDto> dco_decode_list_family_device_row_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_family_device_row_dto)
+        .toList();
+  }
+
+  @protected
+  List<FamilyJoinRequestDto> dco_decode_list_family_join_request_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_family_join_request_dto)
+        .toList();
+  }
+
+  @protected
+  List<FamilyPersonDeviceDto> dco_decode_list_family_person_device_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_family_person_device_dto)
+        .toList();
+  }
+
+  @protected
+  List<FamilyPersonDto> dco_decode_list_family_person_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_family_person_dto).toList();
+  }
+
+  @protected
+  List<FamilyPersonRuleDto> dco_decode_list_family_person_rule_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_family_person_rule_dto)
+        .toList();
   }
 
   @protected
@@ -4191,6 +9207,50 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<MyDeviceDto> dco_decode_list_my_device_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_my_device_dto).toList();
+  }
+
+  @protected
+  List<OpenBrowserWindowDto> dco_decode_list_open_browser_window_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_open_browser_window_dto)
+        .toList();
+  }
+
+  @protected
+  List<PairedDeviceDto> dco_decode_list_paired_device_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_paired_device_dto).toList();
+  }
+
+  @protected
+  List<ParentalAlertDto> dco_decode_list_parental_alert_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_parental_alert_dto).toList();
+  }
+
+  @protected
+  List<ParentalNotificationDto> dco_decode_list_parental_notification_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_parental_notification_dto)
+        .toList();
+  }
+
+  @protected
+  Int64List dco_decode_list_prim_i_64_strict(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeInt64List(raw);
+  }
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as List<int>;
@@ -4209,6 +9269,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<QuotaReminderEventDto> dco_decode_list_quota_reminder_event_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_quota_reminder_event_dto)
+        .toList();
+  }
+
+  @protected
   List<ReleaseAssetDto> dco_decode_list_release_asset_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_release_asset_dto).toList();
@@ -4218,6 +9288,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<RuleItemDto> dco_decode_list_rule_item_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_rule_item_dto).toList();
+  }
+
+  @protected
+  List<RuleWeekUsageDto> dco_decode_list_rule_week_usage_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_rule_week_usage_dto).toList();
   }
 
   @protected
@@ -4247,6 +9323,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<SyncInstalledAppInput> dco_decode_list_sync_installed_app_input(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_sync_installed_app_input)
+        .toList();
+  }
+
+  @protected
   List<TagDisplayEntryDto> dco_decode_list_tag_display_entry_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>)
@@ -4258,6 +9344,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<TamperEventDto> dco_decode_list_tamper_event_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_tamper_event_dto).toList();
+  }
+
+  @protected
+  List<TopAttemptEntityDto> dco_decode_list_top_attempt_entity_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_top_attempt_entity_dto)
+        .toList();
   }
 
   @protected
@@ -4317,6 +9413,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MyDeviceDto dco_decode_my_device_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return MyDeviceDto(
+      deviceId: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      kind: dco_decode_String(arr[2]),
+      platform: dco_decode_String(arr[3]),
+      isThis: dco_decode_bool(arr[4]),
+      lastSeenUtc: dco_decode_i_64(arr[5]),
+      online: dco_decode_bool(arr[6]),
+      todaySeconds: dco_decode_i_64(arr[7]),
+      appVersion: dco_decode_String(arr[8]),
+      needsUpdate: dco_decode_bool(arr[9]),
+    );
+  }
+
+  @protected
   OnboardingStateDto dco_decode_onboarding_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -4334,9 +9450,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OpenBrowserWindowDto dco_decode_open_browser_window_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return OpenBrowserWindowDto(
+      family: dco_decode_String(arr[0]),
+      title: dco_decode_String(arr[1]),
+      pid: dco_decode_u_32(arr[2]),
+      isPrivate: dco_decode_bool(arr[3]),
+      isForeground: dco_decode_bool(arr[4]),
+    );
+  }
+
+  @protected
   String? dco_decode_opt_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_bool(raw);
   }
 
   @protected
@@ -4358,9 +9495,91 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
+  }
+
+  @protected
+  List<String>? dco_decode_opt_list_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_list_String(raw);
+  }
+
+  @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_list_prim_u_8_strict(raw);
+  }
+
+  @protected
+  PairedDeviceDto dco_decode_paired_device_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return PairedDeviceDto(
+      deviceId: dco_decode_String(arr[0]),
+      displayName: dco_decode_String(arr[1]),
+      role: dco_decode_String(arr[2]),
+      platform: dco_decode_String(arr[3]),
+      peerAddr: dco_decode_opt_String(arr[4]),
+      pairedAtUtc: dco_decode_i_64(arr[5]),
+      lastSeenUtc: dco_decode_i_64(arr[6]),
+      lastSeqApplied: dco_decode_u_64(arr[7]),
+      lastSyncStatus: dco_decode_String(arr[8]),
+      lastError: dco_decode_opt_String(arr[9]),
+    );
+  }
+
+  @protected
+  PairingSessionDto dco_decode_pairing_session_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return PairingSessionDto(
+      active: dco_decode_bool(arr[0]),
+      sessionId: dco_decode_String(arr[1]),
+      pinCode: dco_decode_String(arr[2]),
+      formattedPin: dco_decode_String(arr[3]),
+      wordCode: dco_decode_String(arr[4]),
+      qrPayload: dco_decode_String(arr[5]),
+      addresses: dco_decode_list_String(arr[6]),
+      expiresAtUtc: dco_decode_i_64(arr[7]),
+      lockoutRemainingSecs: dco_decode_i_64(arr[8]),
+      error: dco_decode_opt_String(arr[9]),
+    );
+  }
+
+  @protected
+  ParentalAlertDto dco_decode_parental_alert_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return ParentalAlertDto(
+      deviceId: dco_decode_String(arr[0]),
+      deviceName: dco_decode_String(arr[1]),
+      atUtc: dco_decode_i_64(arr[2]),
+      receivedAtUtc: dco_decode_i_64(arr[3]),
+      kind: dco_decode_String(arr[4]),
+      title: dco_decode_String(arr[5]),
+      detail: dco_decode_String(arr[6]),
+      unread: dco_decode_bool(arr[7]),
+    );
+  }
+
+  @protected
+  ParentalNotificationDto dco_decode_parental_notification_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return ParentalNotificationDto(
+      title: dco_decode_String(arr[0]),
+      body: dco_decode_String(arr[1]),
+    );
   }
 
   @protected
@@ -4409,6 +9628,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  QuotaReminderConfigDto dco_decode_quota_reminder_config_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return QuotaReminderConfigDto(
+      enabled: dco_decode_bool(arr[0]),
+      percentThresholds: dco_decode_list_prim_i_64_strict(arr[1]),
+      remainingMinutesEnabled: dco_decode_bool(arr[2]),
+      remainingMinutes: dco_decode_list_prim_i_64_strict(arr[3]),
+    );
+  }
+
+  @protected
+  QuotaReminderEventDto dco_decode_quota_reminder_event_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    return QuotaReminderEventDto(
+      seq: dco_decode_i_64(arr[0]),
+      entityId: dco_decode_String(arr[1]),
+      displayName: dco_decode_String(arr[2]),
+      thresholdKey: dco_decode_String(arr[3]),
+      kind: dco_decode_String(arr[4]),
+      value: dco_decode_i_64(arr[5]),
+      level: dco_decode_String(arr[6]),
+      remainingSeconds: dco_decode_i_64(arr[7]),
+      consumedSeconds: dco_decode_i_64(arr[8]),
+      dailyQuotaSeconds: dco_decode_i_64(arr[9]),
+      atMs: dco_decode_i_64(arr[10]),
+    );
+  }
+
+  @protected
   ReleaseAssetDto dco_decode_release_asset_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -4441,8 +9695,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RuleItemDto dco_decode_rule_item_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
     return RuleItemDto(
       entityId: dco_decode_String(arr[0]),
       displayName: dco_decode_String(arr[1]),
@@ -4457,6 +9711,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       scheduleJson: dco_decode_opt_String(arr[10]),
       reason: dco_decode_opt_String(arr[11]),
       icon: dco_decode_opt_String(arr[12]),
+      breathSeconds: dco_decode_i_64(arr[13]),
+    );
+  }
+
+  @protected
+  RuleQuotaReminderConfigDto dco_decode_rule_quota_reminder_config_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return RuleQuotaReminderConfigDto(
+      useGlobal: dco_decode_bool(arr[0]),
+      config: dco_decode_quota_reminder_config_dto(arr[1]),
+    );
+  }
+
+  @protected
+  RuleWeekUsageDto dco_decode_rule_week_usage_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return RuleWeekUsageDto(
+      entityId: dco_decode_String(arr[0]),
+      displayName: dco_decode_String(arr[1]),
+      seconds: dco_decode_i_64(arr[2]),
+      dailyQuotaSeconds: dco_decode_i_64(arr[3]),
     );
   }
 
@@ -4464,8 +9747,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ScreenAlertDto dco_decode_screen_alert_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return ScreenAlertDto(
       seq: dco_decode_i_64(arr[0]),
       atMs: dco_decode_i_64(arr[1]),
@@ -4473,6 +9756,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       name: dco_decode_String(arr[3]),
       reason: dco_decode_String(arr[4]),
       address: dco_decode_String(arr[5]),
+      entityId: dco_decode_String(arr[6]),
+      breathSeconds: dco_decode_i_64(arr[7]),
     );
   }
 
@@ -4480,8 +9765,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SiteStatusDto dco_decode_site_status_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
     return SiteStatusDto(
       entityId: dco_decode_String(arr[0]),
       displayName: dco_decode_String(arr[1]),
@@ -4494,6 +9779,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       emergencyTokensRemaining: dco_decode_i_64(arr[8]),
       isWeekend: dco_decode_bool(arr[9]),
       weekendQuotaSeconds: dco_decode_opt_box_autoadd_i_64(arr[10]),
+      breathSeconds: dco_decode_i_64(arr[11]),
     );
   }
 
@@ -4537,6 +9823,55 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SyncGroupStatusDto dco_decode_sync_group_status_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return SyncGroupStatusDto(
+      cloudConnected: dco_decode_bool(arr[0]),
+      joined: dco_decode_bool(arr[1]),
+      cloudHasGroup: dco_decode_bool(arr[2]),
+      isParental: dco_decode_bool(arr[3]),
+      error: dco_decode_opt_String(arr[4]),
+    );
+  }
+
+  @protected
+  SyncInstalledAppInput dco_decode_sync_installed_app_input(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return SyncInstalledAppInput(
+      id: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      exec: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  SyncStatusDto dco_decode_sync_status_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    return SyncStatusDto(
+      deviceId: dco_decode_String(arr[0]),
+      appMode: dco_decode_String(arr[1]),
+      deviceRole: dco_decode_String(arr[2]),
+      isPaired: dco_decode_bool(arr[3]),
+      syncPort: dco_decode_u_16(arr[4]),
+      serverListening: dco_decode_bool(arr[5]),
+      localAddresses: dco_decode_list_String(arr[6]),
+      lastSyncUtc: dco_decode_i_64(arr[7]),
+      keyEpoch: dco_decode_u_64(arr[8]),
+      pairedDevices: dco_decode_list_paired_device_dto(arr[9]),
+      discoveredPeers: dco_decode_list_discovered_peer_dto(arr[10]),
+    );
+  }
+
+  @protected
   TagDisplayEntryDto dco_decode_tag_display_entry_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -4576,6 +9911,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TopAttemptEntityDto dco_decode_top_attempt_entity_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return TopAttemptEntityDto(
+      ruleId: dco_decode_String(arr[0]),
+      displayName: dco_decode_String(arr[1]),
+      targetType: dco_decode_String(arr[2]),
+      totalCount: dco_decode_i_64(arr[3]),
+      blockedCount: dco_decode_i_64(arr[4]),
+      gaveUpCount: dco_decode_i_64(arr[5]),
+      openedCount: dco_decode_i_64(arr[6]),
+    );
+  }
+
+  @protected
   TopEntityDto dco_decode_top_entity_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -4591,6 +9943,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TzStatusDto dco_decode_tz_status_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return TzStatusDto(
+      locked: dco_decode_String(arr[0]),
+      system: dco_decode_opt_String(arr[1]),
+      differs: dco_decode_bool(arr[2]),
+    );
+  }
+
+  @protected
   int dco_decode_u_16(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -4600,6 +9965,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int dco_decode_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
+  }
+
+  @protected
+  BigInt dco_decode_u_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeU64(raw);
   }
 
   @protected
@@ -4638,6 +10009,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       displayName: dco_decode_String(arr[1]),
       items: dco_decode_String(arr[2]),
       createdAtUtc: dco_decode_i_64(arr[3]),
+    );
+  }
+
+  @protected
+  WindowsPipeResponseDto dco_decode_windows_pipe_response_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return WindowsPipeResponseDto(
+      ok: dco_decode_bool(arr[0]),
+      response: dco_decode_String(arr[1]),
+      error: dco_decode_String(arr[2]),
     );
   }
 
@@ -4685,6 +10069,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_String(deserializer);
     return AnyhowException(inner);
+  }
+
+  @protected
+  RustStreamSink<PlatformInt64> sse_decode_StreamSink_i_64_Sse(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    throw UnimplementedError('Unreachable ()');
   }
 
   @protected
@@ -4790,6 +10182,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  AndroidClockSyncResult sse_decode_android_clock_sync_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_trustedNowUtc = sse_decode_i_64(deserializer);
+    var var_offsetSeconds = sse_decode_i_64(deserializer);
+    var var_clockTamperDetected = sse_decode_bool(deserializer);
+    var var_eventDetail = sse_decode_opt_String(deserializer);
+    return AndroidClockSyncResult(
+      trustedNowUtc: var_trustedNowUtc,
+      offsetSeconds: var_offsetSeconds,
+      clockTamperDetected: var_clockTamperDetected,
+      eventDetail: var_eventDetail,
+    );
+  }
+
+  @protected
   AntiCheatStateDto sse_decode_anti_cheat_state_dto(
     SseDeserializer deserializer,
   ) {
@@ -4807,6 +10216,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  AttemptsSummaryDto sse_decode_attempts_summary_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_totalToday = sse_decode_i_64(deserializer);
+    var var_blockedToday = sse_decode_i_64(deserializer);
+    var var_gaveUpToday = sse_decode_i_64(deserializer);
+    var var_openedToday = sse_decode_i_64(deserializer);
+    var var_total7D = sse_decode_i_64(deserializer);
+    var var_gaveUp7D = sse_decode_i_64(deserializer);
+    var var_dailyBreakdown7D = sse_decode_list_daily_attempts_dto(deserializer);
+    var var_topEntities7D = sse_decode_list_top_attempt_entity_dto(
+      deserializer,
+    );
+    return AttemptsSummaryDto(
+      totalToday: var_totalToday,
+      blockedToday: var_blockedToday,
+      gaveUpToday: var_gaveUpToday,
+      openedToday: var_openedToday,
+      total7D: var_total7D,
+      gaveUp7D: var_gaveUp7D,
+      dailyBreakdown7D: var_dailyBreakdown7D,
+      topEntities7D: var_topEntities7D,
+    );
+  }
+
+  @protected
   BackupFileDto sse_decode_backup_file_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_path = sse_decode_String(deserializer);
@@ -4818,6 +10254,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fileName: var_fileName,
       modifiedUtc: var_modifiedUtc,
       sizeBytes: var_sizeBytes,
+    );
+  }
+
+  @protected
+  BackupPathsDto sse_decode_backup_paths_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_exportDir = sse_decode_String(deserializer);
+    var var_searchDirs = sse_decode_list_String(deserializer);
+    var var_examplePath = sse_decode_String(deserializer);
+    return BackupPathsDto(
+      exportDir: var_exportDir,
+      searchDirs: var_searchDirs,
+      examplePath: var_examplePath,
     );
   }
 
@@ -4855,6 +10304,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bool(deserializer));
+  }
+
+  @protected
   FocusFiltersDto sse_decode_box_autoadd_focus_filters_dto(
     SseDeserializer deserializer,
   ) {
@@ -4885,6 +10340,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  QuotaReminderConfigDto sse_decode_box_autoadd_quota_reminder_config_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_quota_reminder_config_dto(deserializer));
+  }
+
+  @protected
   TimeLeftDto sse_decode_box_autoadd_time_left_dto(
     SseDeserializer deserializer,
   ) {
@@ -4893,11 +10356,194 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_u_32(deserializer));
+  }
+
+  @protected
+  ChildDeviceOverviewDto sse_decode_child_device_overview_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_peerAddr = sse_decode_opt_String(deserializer);
+    var var_lastSeenUtc = sse_decode_i_64(deserializer);
+    var var_lastSyncStatus = sse_decode_String(deserializer);
+    var var_lastError = sse_decode_opt_String(deserializer);
+    var var_todayAttemptsCount = sse_decode_i_64(deserializer);
+    var var_rulesUsage = sse_decode_list_child_rule_usage_dto(deserializer);
+    var var_appVersion = sse_decode_String(deserializer);
+    var var_needsUpdate = sse_decode_bool(deserializer);
+    return ChildDeviceOverviewDto(
+      deviceId: var_deviceId,
+      displayName: var_displayName,
+      platform: var_platform,
+      peerAddr: var_peerAddr,
+      lastSeenUtc: var_lastSeenUtc,
+      lastSyncStatus: var_lastSyncStatus,
+      lastError: var_lastError,
+      todayAttemptsCount: var_todayAttemptsCount,
+      rulesUsage: var_rulesUsage,
+      appVersion: var_appVersion,
+      needsUpdate: var_needsUpdate,
+    );
+  }
+
+  @protected
+  ChildRuleUsageDto sse_decode_child_rule_usage_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_entityId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_targetType = sse_decode_String(deserializer);
+    var var_dailyQuotaSeconds = sse_decode_i_64(deserializer);
+    var var_consumedTodaySeconds = sse_decode_i_64(deserializer);
+    var var_isBlockedCompletely = sse_decode_bool(deserializer);
+    var var_updatedAtUtc = sse_decode_i_64(deserializer);
+    return ChildRuleUsageDto(
+      entityId: var_entityId,
+      displayName: var_displayName,
+      targetType: var_targetType,
+      dailyQuotaSeconds: var_dailyQuotaSeconds,
+      consumedTodaySeconds: var_consumedTodaySeconds,
+      isBlockedCompletely: var_isBlockedCompletely,
+      updatedAtUtc: var_updatedAtUtc,
+    );
+  }
+
+  @protected
+  ChildWeeklyReportDto sse_decode_child_weekly_report_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_deviceName = sse_decode_String(deserializer);
+    var var_periodStartUtc = sse_decode_i_64(deserializer);
+    var var_periodEndUtc = sse_decode_i_64(deserializer);
+    var var_totalSeconds = sse_decode_i_64(deserializer);
+    var var_rules = sse_decode_list_rule_week_usage_dto(deserializer);
+    var var_attempts = sse_decode_i_64(deserializer);
+    var var_alerts = sse_decode_i_64(deserializer);
+    var var_rulesChanged = sse_decode_i_64(deserializer);
+    var var_daysWithinQuota = sse_decode_i_64(deserializer);
+    var var_streakDays = sse_decode_i_64(deserializer);
+    var var_error = sse_decode_opt_String(deserializer);
+    return ChildWeeklyReportDto(
+      deviceId: var_deviceId,
+      deviceName: var_deviceName,
+      periodStartUtc: var_periodStartUtc,
+      periodEndUtc: var_periodEndUtc,
+      totalSeconds: var_totalSeconds,
+      rules: var_rules,
+      attempts: var_attempts,
+      alerts: var_alerts,
+      rulesChanged: var_rulesChanged,
+      daysWithinQuota: var_daysWithinQuota,
+      streakDays: var_streakDays,
+      error: var_error,
+    );
+  }
+
+  @protected
+  CloudOAuthStartDto sse_decode_cloud_o_auth_start_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_authUrl = sse_decode_String(deserializer);
+    var var_error = sse_decode_opt_String(deserializer);
+    return CloudOAuthStartDto(authUrl: var_authUrl, error: var_error);
+  }
+
+  @protected
+  CloudProviderDto sse_decode_cloud_provider_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_available = sse_decode_bool(deserializer);
+    return CloudProviderDto(
+      id: var_id,
+      name: var_name,
+      available: var_available,
+    );
+  }
+
+  @protected
+  CloudStatusDto sse_decode_cloud_status_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_connected = sse_decode_bool(deserializer);
+    var var_provider = sse_decode_String(deserializer);
+    var var_providerName = sse_decode_String(deserializer);
+    var var_label = sse_decode_String(deserializer);
+    var var_lastSyncUtc = sse_decode_i_64(deserializer);
+    var var_lastError = sse_decode_opt_String(deserializer);
+    var var_lastWarnings = sse_decode_list_String(deserializer);
+    var var_tamperCount = sse_decode_u_32(deserializer);
+    var var_lastTamperUtc = sse_decode_i_64(deserializer);
+    var var_providers = sse_decode_list_cloud_provider_dto(deserializer);
+    var var_managedByGuardian = sse_decode_bool(deserializer);
+    var var_disconnectBlockReason = sse_decode_opt_String(deserializer);
+    return CloudStatusDto(
+      connected: var_connected,
+      provider: var_provider,
+      providerName: var_providerName,
+      label: var_label,
+      lastSyncUtc: var_lastSyncUtc,
+      lastError: var_lastError,
+      lastWarnings: var_lastWarnings,
+      tamperCount: var_tamperCount,
+      lastTamperUtc: var_lastTamperUtc,
+      providers: var_providers,
+      managedByGuardian: var_managedByGuardian,
+      disconnectBlockReason: var_disconnectBlockReason,
+    );
+  }
+
+  @protected
   ConflictDto sse_decode_conflict_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_kind = sse_decode_String(deserializer);
     var var_message = sse_decode_String(deserializer);
     return ConflictDto(kind: var_kind, message: var_message);
+  }
+
+  @protected
+  CreatePersonResultDto sse_decode_create_person_result_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_success = sse_decode_bool(deserializer);
+    var var_message = sse_decode_String(deserializer);
+    var var_personId = sse_decode_String(deserializer);
+    return CreatePersonResultDto(
+      success: var_success,
+      message: var_message,
+      personId: var_personId,
+    );
+  }
+
+  @protected
+  DailyAttemptsDto sse_decode_daily_attempts_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_dayLabel = sse_decode_String(deserializer);
+    var var_dateStr = sse_decode_String(deserializer);
+    var var_totalCount = sse_decode_i_64(deserializer);
+    var var_blockedCount = sse_decode_i_64(deserializer);
+    var var_gaveUpCount = sse_decode_i_64(deserializer);
+    var var_openedCount = sse_decode_i_64(deserializer);
+    var var_isToday = sse_decode_bool(deserializer);
+    return DailyAttemptsDto(
+      dayLabel: var_dayLabel,
+      dateStr: var_dateStr,
+      totalCount: var_totalCount,
+      blockedCount: var_blockedCount,
+      gaveUpCount: var_gaveUpCount,
+      openedCount: var_openedCount,
+      isToday: var_isToday,
+    );
   }
 
   @protected
@@ -4927,6 +10573,52 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       totalIntervals: var_totalIntervals,
       totalQuarantineItems: var_totalQuarantineItems,
       emergencyTokens: var_emergencyTokens,
+    );
+  }
+
+  @protected
+  DeviceGroupRuleDto sse_decode_device_group_rule_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_sourceDeviceId = sse_decode_String(deserializer);
+    var var_entityId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_dailyQuotaSeconds = sse_decode_i_64(deserializer);
+    var var_isBlockedCompletely = sse_decode_bool(deserializer);
+    var var_targetType = sse_decode_String(deserializer);
+    var var_alreadyOnThisDevice = sse_decode_bool(deserializer);
+    var var_deviceScope = sse_decode_list_String(deserializer);
+    return DeviceGroupRuleDto(
+      sourceDeviceId: var_sourceDeviceId,
+      entityId: var_entityId,
+      displayName: var_displayName,
+      dailyQuotaSeconds: var_dailyQuotaSeconds,
+      isBlockedCompletely: var_isBlockedCompletely,
+      targetType: var_targetType,
+      alreadyOnThisDevice: var_alreadyOnThisDevice,
+      deviceScope: var_deviceScope,
+    );
+  }
+
+  @protected
+  DiscoveredPeerDto sse_decode_discovered_peer_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_role = sse_decode_String(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_addresses = sse_decode_list_String(deserializer);
+    var var_lastSeenUtc = sse_decode_i_64(deserializer);
+    return DiscoveredPeerDto(
+      deviceId: var_deviceId,
+      displayName: var_displayName,
+      role: var_role,
+      platform: var_platform,
+      addresses: var_addresses,
+      lastSeenUtc: var_lastSeenUtc,
     );
   }
 
@@ -4985,6 +10677,240 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   double sse_decode_f_64(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getFloat64();
+  }
+
+  @protected
+  FamilyDeviceGroupDto sse_decode_family_device_group_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_groupId = sse_decode_String(deserializer);
+    var var_devices = sse_decode_list_family_device_row_dto(deserializer);
+    return FamilyDeviceGroupDto(groupId: var_groupId, devices: var_devices);
+  }
+
+  @protected
+  FamilyDeviceRowDto sse_decode_family_device_row_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_state = sse_decode_String(deserializer);
+    var var_online = sse_decode_bool(deserializer);
+    var var_lastSeenUtc = sse_decode_i_64(deserializer);
+    var var_invitedAtUtc = sse_decode_i_64(deserializer);
+    var var_appVersion = sse_decode_String(deserializer);
+    var var_needsUpdate = sse_decode_bool(deserializer);
+    return FamilyDeviceRowDto(
+      deviceId: var_deviceId,
+      name: var_name,
+      platform: var_platform,
+      kind: var_kind,
+      state: var_state,
+      online: var_online,
+      lastSeenUtc: var_lastSeenUtc,
+      invitedAtUtc: var_invitedAtUtc,
+      appVersion: var_appVersion,
+      needsUpdate: var_needsUpdate,
+    );
+  }
+
+  @protected
+  FamilyInviteDto sse_decode_family_invite_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_success = sse_decode_bool(deserializer);
+    var var_message = sse_decode_String(deserializer);
+    var var_inviteId = sse_decode_String(deserializer);
+    var var_link = sse_decode_String(deserializer);
+    var var_code = sse_decode_String(deserializer);
+    var var_expiresAtUtc = sse_decode_i_64(deserializer);
+    var var_needsGuardianPassword = sse_decode_bool(deserializer);
+    return FamilyInviteDto(
+      success: var_success,
+      message: var_message,
+      inviteId: var_inviteId,
+      link: var_link,
+      code: var_code,
+      expiresAtUtc: var_expiresAtUtc,
+      needsGuardianPassword: var_needsGuardianPassword,
+    );
+  }
+
+  @protected
+  FamilyInviteStatusDto sse_decode_family_invite_status_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_state = sse_decode_String(deserializer);
+    var var_message = sse_decode_String(deserializer);
+    var var_parentDisplayName = sse_decode_String(deserializer);
+    var var_personName = sse_decode_String(deserializer);
+    var var_expiresAtUtc = sse_decode_i_64(deserializer);
+    var var_needsOwnPassword = sse_decode_bool(deserializer);
+    return FamilyInviteStatusDto(
+      state: var_state,
+      message: var_message,
+      parentDisplayName: var_parentDisplayName,
+      personName: var_personName,
+      expiresAtUtc: var_expiresAtUtc,
+      needsOwnPassword: var_needsOwnPassword,
+    );
+  }
+
+  @protected
+  FamilyJoinRequestDto sse_decode_family_join_request_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_inviteId = sse_decode_String(deserializer);
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_personId = sse_decode_String(deserializer);
+    var var_personName = sse_decode_String(deserializer);
+    var var_role = sse_decode_String(deserializer);
+    var var_requestedAtUtc = sse_decode_i_64(deserializer);
+    return FamilyJoinRequestDto(
+      inviteId: var_inviteId,
+      deviceId: var_deviceId,
+      displayName: var_displayName,
+      platform: var_platform,
+      kind: var_kind,
+      personId: var_personId,
+      personName: var_personName,
+      role: var_role,
+      requestedAtUtc: var_requestedAtUtc,
+    );
+  }
+
+  @protected
+  FamilyPeopleDto sse_decode_family_people_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_people = sse_decode_list_family_person_dto(deserializer);
+    var var_unassigned = sse_decode_list_family_person_device_dto(deserializer);
+    var var_guardians = sse_decode_list_family_person_device_dto(deserializer);
+    var var_error = sse_decode_opt_String(deserializer);
+    return FamilyPeopleDto(
+      people: var_people,
+      unassigned: var_unassigned,
+      guardians: var_guardians,
+      error: var_error,
+    );
+  }
+
+  @protected
+  FamilyPersonDeviceDto sse_decode_family_person_device_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_lastSeenUtc = sse_decode_i_64(deserializer);
+    var var_disconnected = sse_decode_bool(deserializer);
+    var var_todaySeconds = sse_decode_i_64(deserializer);
+    return FamilyPersonDeviceDto(
+      deviceId: var_deviceId,
+      name: var_name,
+      platform: var_platform,
+      kind: var_kind,
+      lastSeenUtc: var_lastSeenUtc,
+      disconnected: var_disconnected,
+      todaySeconds: var_todaySeconds,
+    );
+  }
+
+  @protected
+  FamilyPersonDto sse_decode_family_person_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_personId = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_role = sse_decode_String(deserializer);
+    var var_colorBg = sse_decode_String(deserializer);
+    var var_colorFg = sse_decode_String(deserializer);
+    var var_devices = sse_decode_list_family_person_device_dto(deserializer);
+    var var_todaySeconds = sse_decode_i_64(deserializer);
+    var var_rules = sse_decode_list_family_person_rule_dto(deserializer);
+    return FamilyPersonDto(
+      personId: var_personId,
+      name: var_name,
+      role: var_role,
+      colorBg: var_colorBg,
+      colorFg: var_colorFg,
+      devices: var_devices,
+      todaySeconds: var_todaySeconds,
+      rules: var_rules,
+    );
+  }
+
+  @protected
+  FamilyPersonRuleDto sse_decode_family_person_rule_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_entityId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_dailyQuotaSeconds = sse_decode_i_64(deserializer);
+    var var_isBlockedCompletely = sse_decode_bool(deserializer);
+    var var_consumedTodaySeconds = sse_decode_i_64(deserializer);
+    var var_onDeviceIds = sse_decode_list_String(deserializer);
+    var var_createdBy = sse_decode_String(deserializer);
+    return FamilyPersonRuleDto(
+      entityId: var_entityId,
+      displayName: var_displayName,
+      dailyQuotaSeconds: var_dailyQuotaSeconds,
+      isBlockedCompletely: var_isBlockedCompletely,
+      consumedTodaySeconds: var_consumedTodaySeconds,
+      onDeviceIds: var_onDeviceIds,
+      createdBy: var_createdBy,
+    );
+  }
+
+  @protected
+  FilterGuardDecisionDto sse_decode_filter_guard_decision_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_action = sse_decode_String(deserializer);
+    var var_serviceId = sse_decode_String(deserializer);
+    var var_serviceName = sse_decode_String(deserializer);
+    var var_host = sse_decode_String(deserializer);
+    var var_reason = sse_decode_String(deserializer);
+    var var_blockedUrl = sse_decode_String(deserializer);
+    return FilterGuardDecisionDto(
+      action: var_action,
+      serviceId: var_serviceId,
+      serviceName: var_serviceName,
+      host: var_host,
+      reason: var_reason,
+      blockedUrl: var_blockedUrl,
+    );
+  }
+
+  @protected
+  FocusDndStatusDto sse_decode_focus_dnd_status_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_available = sse_decode_bool(deserializer);
+    var var_backend = sse_decode_String(deserializer);
+    var var_enabledDuringFocus = sse_decode_bool(deserializer);
+    var var_systemDndActive = sse_decode_bool(deserializer);
+    var var_managedByChronos = sse_decode_bool(deserializer);
+    var var_reason = sse_decode_String(deserializer);
+    return FocusDndStatusDto(
+      available: var_available,
+      backend: var_backend,
+      enabledDuringFocus: var_enabledDuringFocus,
+      systemDndActive: var_systemDndActive,
+      managedByChronos: var_managedByChronos,
+      reason: var_reason,
+    );
   }
 
   @protected
@@ -5055,6 +10981,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       launcherFilterEnabled: var_launcherFilterEnabled,
       launcherBlockedTags: var_launcherBlockedTags,
       launcherBlockedNames: var_launcherBlockedNames,
+    );
+  }
+
+  @protected
+  ForegroundDecisionDto sse_decode_foreground_decision_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_identity = sse_decode_String(deserializer);
+    var var_isBlocked = sse_decode_bool(deserializer);
+    var var_isWhitelisted = sse_decode_bool(deserializer);
+    var var_matchedEntityId = sse_decode_opt_String(deserializer);
+    var var_displayName = sse_decode_opt_String(deserializer);
+    var var_reason = sse_decode_String(deserializer);
+    var var_customReason = sse_decode_opt_String(deserializer);
+    var var_secondsUntilUnlock = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_remainingSeconds = sse_decode_i_64(deserializer);
+    var var_dailyQuotaSeconds = sse_decode_i_64(deserializer);
+    var var_consumedSeconds = sse_decode_i_64(deserializer);
+    var var_breathSeconds = sse_decode_i_64(deserializer);
+    var var_requiresBreath = sse_decode_bool(deserializer);
+    var var_breathGraceUntilUtc = sse_decode_opt_box_autoadd_i_64(deserializer);
+    return ForegroundDecisionDto(
+      identity: var_identity,
+      isBlocked: var_isBlocked,
+      isWhitelisted: var_isWhitelisted,
+      matchedEntityId: var_matchedEntityId,
+      displayName: var_displayName,
+      reason: var_reason,
+      customReason: var_customReason,
+      secondsUntilUnlock: var_secondsUntilUnlock,
+      remainingSeconds: var_remainingSeconds,
+      dailyQuotaSeconds: var_dailyQuotaSeconds,
+      consumedSeconds: var_consumedSeconds,
+      breathSeconds: var_breathSeconds,
+      requiresBreath: var_requiresBreath,
+      breathGraceUntilUtc: var_breathGraceUntilUtc,
     );
   }
 
@@ -5148,6 +11111,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  InstalledAppsReportDto sse_decode_installed_apps_report_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_apps = sse_decode_list_installed_app_dto(deserializer);
+    var var_error = sse_decode_opt_String(deserializer);
+    return InstalledAppsReportDto(apps: var_apps, error: var_error);
+  }
+
+  @protected
   LauncherGameDto sse_decode_launcher_game_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
@@ -5209,6 +11182,48 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<ChildDeviceOverviewDto> sse_decode_list_child_device_overview_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ChildDeviceOverviewDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_child_device_overview_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<ChildRuleUsageDto> sse_decode_list_child_rule_usage_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ChildRuleUsageDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_child_rule_usage_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<CloudProviderDto> sse_decode_list_cloud_provider_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <CloudProviderDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_cloud_provider_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<ConflictDto> sse_decode_list_conflict_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -5216,6 +11231,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <ConflictDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_conflict_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<DailyAttemptsDto> sse_decode_list_daily_attempts_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <DailyAttemptsDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_daily_attempts_dto(deserializer));
     }
     return ans_;
   }
@@ -5230,6 +11259,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <DailyUsageDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_daily_usage_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<DeviceGroupRuleDto> sse_decode_list_device_group_rule_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <DeviceGroupRuleDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_device_group_rule_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<DiscoveredPeerDto> sse_decode_list_discovered_peer_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <DiscoveredPeerDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_discovered_peer_dto(deserializer));
     }
     return ans_;
   }
@@ -5258,6 +11315,90 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <ExtensionReportDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_extension_report_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FamilyDeviceGroupDto> sse_decode_list_family_device_group_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FamilyDeviceGroupDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_family_device_group_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FamilyDeviceRowDto> sse_decode_list_family_device_row_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FamilyDeviceRowDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_family_device_row_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FamilyJoinRequestDto> sse_decode_list_family_join_request_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FamilyJoinRequestDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_family_join_request_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FamilyPersonDeviceDto> sse_decode_list_family_person_device_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FamilyPersonDeviceDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_family_person_device_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FamilyPersonDto> sse_decode_list_family_person_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FamilyPersonDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_family_person_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FamilyPersonRuleDto> sse_decode_list_family_person_rule_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FamilyPersonRuleDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_family_person_rule_dto(deserializer));
     }
     return ans_;
   }
@@ -5317,6 +11458,83 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<MyDeviceDto> sse_decode_list_my_device_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <MyDeviceDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_my_device_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<OpenBrowserWindowDto> sse_decode_list_open_browser_window_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <OpenBrowserWindowDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_open_browser_window_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<PairedDeviceDto> sse_decode_list_paired_device_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <PairedDeviceDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_paired_device_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<ParentalAlertDto> sse_decode_list_parental_alert_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ParentalAlertDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_parental_alert_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<ParentalNotificationDto> sse_decode_list_parental_notification_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ParentalNotificationDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_parental_notification_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var len_ = sse_decode_i_32(deserializer);
+    return deserializer.buffer.getInt64List(len_);
+  }
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
@@ -5345,6 +11563,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<QuotaReminderEventDto> sse_decode_list_quota_reminder_event_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <QuotaReminderEventDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_quota_reminder_event_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<ReleaseAssetDto> sse_decode_list_release_asset_dto(
     SseDeserializer deserializer,
   ) {
@@ -5368,6 +11600,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <RuleItemDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_rule_item_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<RuleWeekUsageDto> sse_decode_list_rule_week_usage_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <RuleWeekUsageDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_rule_week_usage_dto(deserializer));
     }
     return ans_;
   }
@@ -5415,6 +11661,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<SyncInstalledAppInput> sse_decode_list_sync_installed_app_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <SyncInstalledAppInput>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_sync_installed_app_input(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<TagDisplayEntryDto> sse_decode_list_tag_display_entry_dto(
     SseDeserializer deserializer,
   ) {
@@ -5438,6 +11698,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <TamperEventDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_tamper_event_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<TopAttemptEntityDto> sse_decode_list_top_attempt_entity_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <TopAttemptEntityDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_top_attempt_entity_dto(deserializer));
     }
     return ans_;
   }
@@ -5554,6 +11828,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MyDeviceDto sse_decode_my_device_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_isThis = sse_decode_bool(deserializer);
+    var var_lastSeenUtc = sse_decode_i_64(deserializer);
+    var var_online = sse_decode_bool(deserializer);
+    var var_todaySeconds = sse_decode_i_64(deserializer);
+    var var_appVersion = sse_decode_String(deserializer);
+    var var_needsUpdate = sse_decode_bool(deserializer);
+    return MyDeviceDto(
+      deviceId: var_deviceId,
+      name: var_name,
+      kind: var_kind,
+      platform: var_platform,
+      isThis: var_isThis,
+      lastSeenUtc: var_lastSeenUtc,
+      online: var_online,
+      todaySeconds: var_todaySeconds,
+      appVersion: var_appVersion,
+      needsUpdate: var_needsUpdate,
+    );
+  }
+
+  @protected
   OnboardingStateDto sse_decode_onboarding_state_dto(
     SseDeserializer deserializer,
   ) {
@@ -5577,11 +11878,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OpenBrowserWindowDto sse_decode_open_browser_window_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_family = sse_decode_String(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_pid = sse_decode_u_32(deserializer);
+    var var_isPrivate = sse_decode_bool(deserializer);
+    var var_isForeground = sse_decode_bool(deserializer);
+    return OpenBrowserWindowDto(
+      family: var_family,
+      title: var_title,
+      pid: var_pid,
+      isPrivate: var_isPrivate,
+      isForeground: var_isForeground,
+    );
+  }
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bool(deserializer));
     } else {
       return null;
     }
@@ -5625,6 +11956,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_u_32(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  List<String>? sse_decode_opt_list_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_list_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -5633,6 +11986,95 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     } else {
       return null;
     }
+  }
+
+  @protected
+  PairedDeviceDto sse_decode_paired_device_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_role = sse_decode_String(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_peerAddr = sse_decode_opt_String(deserializer);
+    var var_pairedAtUtc = sse_decode_i_64(deserializer);
+    var var_lastSeenUtc = sse_decode_i_64(deserializer);
+    var var_lastSeqApplied = sse_decode_u_64(deserializer);
+    var var_lastSyncStatus = sse_decode_String(deserializer);
+    var var_lastError = sse_decode_opt_String(deserializer);
+    return PairedDeviceDto(
+      deviceId: var_deviceId,
+      displayName: var_displayName,
+      role: var_role,
+      platform: var_platform,
+      peerAddr: var_peerAddr,
+      pairedAtUtc: var_pairedAtUtc,
+      lastSeenUtc: var_lastSeenUtc,
+      lastSeqApplied: var_lastSeqApplied,
+      lastSyncStatus: var_lastSyncStatus,
+      lastError: var_lastError,
+    );
+  }
+
+  @protected
+  PairingSessionDto sse_decode_pairing_session_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_active = sse_decode_bool(deserializer);
+    var var_sessionId = sse_decode_String(deserializer);
+    var var_pinCode = sse_decode_String(deserializer);
+    var var_formattedPin = sse_decode_String(deserializer);
+    var var_wordCode = sse_decode_String(deserializer);
+    var var_qrPayload = sse_decode_String(deserializer);
+    var var_addresses = sse_decode_list_String(deserializer);
+    var var_expiresAtUtc = sse_decode_i_64(deserializer);
+    var var_lockoutRemainingSecs = sse_decode_i_64(deserializer);
+    var var_error = sse_decode_opt_String(deserializer);
+    return PairingSessionDto(
+      active: var_active,
+      sessionId: var_sessionId,
+      pinCode: var_pinCode,
+      formattedPin: var_formattedPin,
+      wordCode: var_wordCode,
+      qrPayload: var_qrPayload,
+      addresses: var_addresses,
+      expiresAtUtc: var_expiresAtUtc,
+      lockoutRemainingSecs: var_lockoutRemainingSecs,
+      error: var_error,
+    );
+  }
+
+  @protected
+  ParentalAlertDto sse_decode_parental_alert_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_deviceName = sse_decode_String(deserializer);
+    var var_atUtc = sse_decode_i_64(deserializer);
+    var var_receivedAtUtc = sse_decode_i_64(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_detail = sse_decode_String(deserializer);
+    var var_unread = sse_decode_bool(deserializer);
+    return ParentalAlertDto(
+      deviceId: var_deviceId,
+      deviceName: var_deviceName,
+      atUtc: var_atUtc,
+      receivedAtUtc: var_receivedAtUtc,
+      kind: var_kind,
+      title: var_title,
+      detail: var_detail,
+      unread: var_unread,
+    );
+  }
+
+  @protected
+  ParentalNotificationDto sse_decode_parental_notification_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_title = sse_decode_String(deserializer);
+    var var_body = sse_decode_String(deserializer);
+    return ParentalNotificationDto(title: var_title, body: var_body);
   }
 
   @protected
@@ -5691,6 +12133,54 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  QuotaReminderConfigDto sse_decode_quota_reminder_config_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_enabled = sse_decode_bool(deserializer);
+    var var_percentThresholds = sse_decode_list_prim_i_64_strict(deserializer);
+    var var_remainingMinutesEnabled = sse_decode_bool(deserializer);
+    var var_remainingMinutes = sse_decode_list_prim_i_64_strict(deserializer);
+    return QuotaReminderConfigDto(
+      enabled: var_enabled,
+      percentThresholds: var_percentThresholds,
+      remainingMinutesEnabled: var_remainingMinutesEnabled,
+      remainingMinutes: var_remainingMinutes,
+    );
+  }
+
+  @protected
+  QuotaReminderEventDto sse_decode_quota_reminder_event_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_seq = sse_decode_i_64(deserializer);
+    var var_entityId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_thresholdKey = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_value = sse_decode_i_64(deserializer);
+    var var_level = sse_decode_String(deserializer);
+    var var_remainingSeconds = sse_decode_i_64(deserializer);
+    var var_consumedSeconds = sse_decode_i_64(deserializer);
+    var var_dailyQuotaSeconds = sse_decode_i_64(deserializer);
+    var var_atMs = sse_decode_i_64(deserializer);
+    return QuotaReminderEventDto(
+      seq: var_seq,
+      entityId: var_entityId,
+      displayName: var_displayName,
+      thresholdKey: var_thresholdKey,
+      kind: var_kind,
+      value: var_value,
+      level: var_level,
+      remainingSeconds: var_remainingSeconds,
+      consumedSeconds: var_consumedSeconds,
+      dailyQuotaSeconds: var_dailyQuotaSeconds,
+      atMs: var_atMs,
+    );
+  }
+
+  @protected
   ReleaseAssetDto sse_decode_release_asset_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_platform = sse_decode_String(deserializer);
@@ -5742,6 +12232,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_scheduleJson = sse_decode_opt_String(deserializer);
     var var_reason = sse_decode_opt_String(deserializer);
     var var_icon = sse_decode_opt_String(deserializer);
+    var var_breathSeconds = sse_decode_i_64(deserializer);
     return RuleItemDto(
       entityId: var_entityId,
       displayName: var_displayName,
@@ -5756,6 +12247,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       scheduleJson: var_scheduleJson,
       reason: var_reason,
       icon: var_icon,
+      breathSeconds: var_breathSeconds,
+    );
+  }
+
+  @protected
+  RuleQuotaReminderConfigDto sse_decode_rule_quota_reminder_config_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_useGlobal = sse_decode_bool(deserializer);
+    var var_config = sse_decode_quota_reminder_config_dto(deserializer);
+    return RuleQuotaReminderConfigDto(
+      useGlobal: var_useGlobal,
+      config: var_config,
+    );
+  }
+
+  @protected
+  RuleWeekUsageDto sse_decode_rule_week_usage_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_entityId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_seconds = sse_decode_i_64(deserializer);
+    var var_dailyQuotaSeconds = sse_decode_i_64(deserializer);
+    return RuleWeekUsageDto(
+      entityId: var_entityId,
+      displayName: var_displayName,
+      seconds: var_seconds,
+      dailyQuotaSeconds: var_dailyQuotaSeconds,
     );
   }
 
@@ -5768,6 +12290,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_name = sse_decode_String(deserializer);
     var var_reason = sse_decode_String(deserializer);
     var var_address = sse_decode_String(deserializer);
+    var var_entityId = sse_decode_String(deserializer);
+    var var_breathSeconds = sse_decode_i_64(deserializer);
     return ScreenAlertDto(
       seq: var_seq,
       atMs: var_atMs,
@@ -5775,6 +12299,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       name: var_name,
       reason: var_reason,
       address: var_address,
+      entityId: var_entityId,
+      breathSeconds: var_breathSeconds,
     );
   }
 
@@ -5792,6 +12318,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_emergencyTokensRemaining = sse_decode_i_64(deserializer);
     var var_isWeekend = sse_decode_bool(deserializer);
     var var_weekendQuotaSeconds = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_breathSeconds = sse_decode_i_64(deserializer);
     return SiteStatusDto(
       entityId: var_entityId,
       displayName: var_displayName,
@@ -5804,6 +12331,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       emergencyTokensRemaining: var_emergencyTokensRemaining,
       isWeekend: var_isWeekend,
       weekendQuotaSeconds: var_weekendQuotaSeconds,
+      breathSeconds: var_breathSeconds,
     );
   }
 
@@ -5848,6 +12376,65 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SyncGroupStatusDto sse_decode_sync_group_status_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_cloudConnected = sse_decode_bool(deserializer);
+    var var_joined = sse_decode_bool(deserializer);
+    var var_cloudHasGroup = sse_decode_bool(deserializer);
+    var var_isParental = sse_decode_bool(deserializer);
+    var var_error = sse_decode_opt_String(deserializer);
+    return SyncGroupStatusDto(
+      cloudConnected: var_cloudConnected,
+      joined: var_joined,
+      cloudHasGroup: var_cloudHasGroup,
+      isParental: var_isParental,
+      error: var_error,
+    );
+  }
+
+  @protected
+  SyncInstalledAppInput sse_decode_sync_installed_app_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_exec = sse_decode_String(deserializer);
+    return SyncInstalledAppInput(id: var_id, name: var_name, exec: var_exec);
+  }
+
+  @protected
+  SyncStatusDto sse_decode_sync_status_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_appMode = sse_decode_String(deserializer);
+    var var_deviceRole = sse_decode_String(deserializer);
+    var var_isPaired = sse_decode_bool(deserializer);
+    var var_syncPort = sse_decode_u_16(deserializer);
+    var var_serverListening = sse_decode_bool(deserializer);
+    var var_localAddresses = sse_decode_list_String(deserializer);
+    var var_lastSyncUtc = sse_decode_i_64(deserializer);
+    var var_keyEpoch = sse_decode_u_64(deserializer);
+    var var_pairedDevices = sse_decode_list_paired_device_dto(deserializer);
+    var var_discoveredPeers = sse_decode_list_discovered_peer_dto(deserializer);
+    return SyncStatusDto(
+      deviceId: var_deviceId,
+      appMode: var_appMode,
+      deviceRole: var_deviceRole,
+      isPaired: var_isPaired,
+      syncPort: var_syncPort,
+      serverListening: var_serverListening,
+      localAddresses: var_localAddresses,
+      lastSyncUtc: var_lastSyncUtc,
+      keyEpoch: var_keyEpoch,
+      pairedDevices: var_pairedDevices,
+      discoveredPeers: var_discoveredPeers,
+    );
+  }
+
+  @protected
   TagDisplayEntryDto sse_decode_tag_display_entry_dto(
     SseDeserializer deserializer,
   ) {
@@ -5885,6 +12472,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TopAttemptEntityDto sse_decode_top_attempt_entity_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_ruleId = sse_decode_String(deserializer);
+    var var_displayName = sse_decode_String(deserializer);
+    var var_targetType = sse_decode_String(deserializer);
+    var var_totalCount = sse_decode_i_64(deserializer);
+    var var_blockedCount = sse_decode_i_64(deserializer);
+    var var_gaveUpCount = sse_decode_i_64(deserializer);
+    var var_openedCount = sse_decode_i_64(deserializer);
+    return TopAttemptEntityDto(
+      ruleId: var_ruleId,
+      displayName: var_displayName,
+      targetType: var_targetType,
+      totalCount: var_totalCount,
+      blockedCount: var_blockedCount,
+      gaveUpCount: var_gaveUpCount,
+      openedCount: var_openedCount,
+    );
+  }
+
+  @protected
   TopEntityDto sse_decode_top_entity_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_entityId = sse_decode_String(deserializer);
@@ -5902,6 +12512,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TzStatusDto sse_decode_tz_status_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_locked = sse_decode_String(deserializer);
+    var var_system = sse_decode_opt_String(deserializer);
+    var var_differs = sse_decode_bool(deserializer);
+    return TzStatusDto(
+      locked: var_locked,
+      system: var_system,
+      differs: var_differs,
+    );
+  }
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint16();
@@ -5911,6 +12534,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int sse_decode_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint32();
+  }
+
+  @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getBigUint64();
   }
 
   @protected
@@ -5951,6 +12580,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       displayName: var_displayName,
       items: var_items,
       createdAtUtc: var_createdAtUtc,
+    );
+  }
+
+  @protected
+  WindowsPipeResponseDto sse_decode_windows_pipe_response_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_ok = sse_decode_bool(deserializer);
+    var var_response = sse_decode_String(deserializer);
+    var var_error = sse_decode_String(deserializer);
+    return WindowsPipeResponseDto(
+      ok: var_ok,
+      response: var_response,
+      error: var_error,
     );
   }
 
@@ -6001,6 +12645,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.message, serializer);
+  }
+
+  @protected
+  void sse_encode_StreamSink_i_64_Sse(
+    RustStreamSink<PlatformInt64> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(
+      self.setupAndSerialize(
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_i_64,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+      ),
+      serializer,
+    );
   }
 
   @protected
@@ -6089,6 +12750,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_android_clock_sync_result(
+    AndroidClockSyncResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.trustedNowUtc, serializer);
+    sse_encode_i_64(self.offsetSeconds, serializer);
+    sse_encode_bool(self.clockTamperDetected, serializer);
+    sse_encode_opt_String(self.eventDetail, serializer);
+  }
+
+  @protected
   void sse_encode_anti_cheat_state_dto(
     AntiCheatStateDto self,
     SseSerializer serializer,
@@ -6101,6 +12774,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_attempts_summary_dto(
+    AttemptsSummaryDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.totalToday, serializer);
+    sse_encode_i_64(self.blockedToday, serializer);
+    sse_encode_i_64(self.gaveUpToday, serializer);
+    sse_encode_i_64(self.openedToday, serializer);
+    sse_encode_i_64(self.total7D, serializer);
+    sse_encode_i_64(self.gaveUp7D, serializer);
+    sse_encode_list_daily_attempts_dto(self.dailyBreakdown7D, serializer);
+    sse_encode_list_top_attempt_entity_dto(self.topEntities7D, serializer);
+  }
+
+  @protected
   void sse_encode_backup_file_dto(
     BackupFileDto self,
     SseSerializer serializer,
@@ -6110,6 +12799,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.fileName, serializer);
     sse_encode_i_64(self.modifiedUtc, serializer);
     sse_encode_i_64(self.sizeBytes, serializer);
+  }
+
+  @protected
+  void sse_encode_backup_paths_dto(
+    BackupPathsDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.exportDir, serializer);
+    sse_encode_list_String(self.searchDirs, serializer);
+    sse_encode_String(self.examplePath, serializer);
   }
 
   @protected
@@ -6136,6 +12836,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_adult_filter_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self, serializer);
   }
 
   @protected
@@ -6175,6 +12881,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_quota_reminder_config_dto(
+    QuotaReminderConfigDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_quota_reminder_config_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_time_left_dto(
     TimeLeftDto self,
     SseSerializer serializer,
@@ -6184,10 +12899,137 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self, serializer);
+  }
+
+  @protected
+  void sse_encode_child_device_overview_dto(
+    ChildDeviceOverviewDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_opt_String(self.peerAddr, serializer);
+    sse_encode_i_64(self.lastSeenUtc, serializer);
+    sse_encode_String(self.lastSyncStatus, serializer);
+    sse_encode_opt_String(self.lastError, serializer);
+    sse_encode_i_64(self.todayAttemptsCount, serializer);
+    sse_encode_list_child_rule_usage_dto(self.rulesUsage, serializer);
+    sse_encode_String(self.appVersion, serializer);
+    sse_encode_bool(self.needsUpdate, serializer);
+  }
+
+  @protected
+  void sse_encode_child_rule_usage_dto(
+    ChildRuleUsageDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.entityId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_String(self.targetType, serializer);
+    sse_encode_i_64(self.dailyQuotaSeconds, serializer);
+    sse_encode_i_64(self.consumedTodaySeconds, serializer);
+    sse_encode_bool(self.isBlockedCompletely, serializer);
+    sse_encode_i_64(self.updatedAtUtc, serializer);
+  }
+
+  @protected
+  void sse_encode_child_weekly_report_dto(
+    ChildWeeklyReportDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.deviceName, serializer);
+    sse_encode_i_64(self.periodStartUtc, serializer);
+    sse_encode_i_64(self.periodEndUtc, serializer);
+    sse_encode_i_64(self.totalSeconds, serializer);
+    sse_encode_list_rule_week_usage_dto(self.rules, serializer);
+    sse_encode_i_64(self.attempts, serializer);
+    sse_encode_i_64(self.alerts, serializer);
+    sse_encode_i_64(self.rulesChanged, serializer);
+    sse_encode_i_64(self.daysWithinQuota, serializer);
+    sse_encode_i_64(self.streakDays, serializer);
+    sse_encode_opt_String(self.error, serializer);
+  }
+
+  @protected
+  void sse_encode_cloud_o_auth_start_dto(
+    CloudOAuthStartDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.authUrl, serializer);
+    sse_encode_opt_String(self.error, serializer);
+  }
+
+  @protected
+  void sse_encode_cloud_provider_dto(
+    CloudProviderDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_bool(self.available, serializer);
+  }
+
+  @protected
+  void sse_encode_cloud_status_dto(
+    CloudStatusDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.connected, serializer);
+    sse_encode_String(self.provider, serializer);
+    sse_encode_String(self.providerName, serializer);
+    sse_encode_String(self.label, serializer);
+    sse_encode_i_64(self.lastSyncUtc, serializer);
+    sse_encode_opt_String(self.lastError, serializer);
+    sse_encode_list_String(self.lastWarnings, serializer);
+    sse_encode_u_32(self.tamperCount, serializer);
+    sse_encode_i_64(self.lastTamperUtc, serializer);
+    sse_encode_list_cloud_provider_dto(self.providers, serializer);
+    sse_encode_bool(self.managedByGuardian, serializer);
+    sse_encode_opt_String(self.disconnectBlockReason, serializer);
+  }
+
+  @protected
   void sse_encode_conflict_dto(ConflictDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.kind, serializer);
     sse_encode_String(self.message, serializer);
+  }
+
+  @protected
+  void sse_encode_create_person_result_dto(
+    CreatePersonResultDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.success, serializer);
+    sse_encode_String(self.message, serializer);
+    sse_encode_String(self.personId, serializer);
+  }
+
+  @protected
+  void sse_encode_daily_attempts_dto(
+    DailyAttemptsDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.dayLabel, serializer);
+    sse_encode_String(self.dateStr, serializer);
+    sse_encode_i_64(self.totalCount, serializer);
+    sse_encode_i_64(self.blockedCount, serializer);
+    sse_encode_i_64(self.gaveUpCount, serializer);
+    sse_encode_i_64(self.openedCount, serializer);
+    sse_encode_bool(self.isToday, serializer);
   }
 
   @protected
@@ -6212,6 +13054,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.totalIntervals, serializer);
     sse_encode_i_64(self.totalQuarantineItems, serializer);
     sse_encode_i_64(self.emergencyTokens, serializer);
+  }
+
+  @protected
+  void sse_encode_device_group_rule_dto(
+    DeviceGroupRuleDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.sourceDeviceId, serializer);
+    sse_encode_String(self.entityId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_i_64(self.dailyQuotaSeconds, serializer);
+    sse_encode_bool(self.isBlockedCompletely, serializer);
+    sse_encode_String(self.targetType, serializer);
+    sse_encode_bool(self.alreadyOnThisDevice, serializer);
+    sse_encode_list_String(self.deviceScope, serializer);
+  }
+
+  @protected
+  void sse_encode_discovered_peer_dto(
+    DiscoveredPeerDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_String(self.role, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_list_String(self.addresses, serializer);
+    sse_encode_i_64(self.lastSeenUtc, serializer);
   }
 
   @protected
@@ -6261,6 +13133,166 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_family_device_group_dto(
+    FamilyDeviceGroupDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.groupId, serializer);
+    sse_encode_list_family_device_row_dto(self.devices, serializer);
+  }
+
+  @protected
+  void sse_encode_family_device_row_dto(
+    FamilyDeviceRowDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_String(self.state, serializer);
+    sse_encode_bool(self.online, serializer);
+    sse_encode_i_64(self.lastSeenUtc, serializer);
+    sse_encode_i_64(self.invitedAtUtc, serializer);
+    sse_encode_String(self.appVersion, serializer);
+    sse_encode_bool(self.needsUpdate, serializer);
+  }
+
+  @protected
+  void sse_encode_family_invite_dto(
+    FamilyInviteDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.success, serializer);
+    sse_encode_String(self.message, serializer);
+    sse_encode_String(self.inviteId, serializer);
+    sse_encode_String(self.link, serializer);
+    sse_encode_String(self.code, serializer);
+    sse_encode_i_64(self.expiresAtUtc, serializer);
+    sse_encode_bool(self.needsGuardianPassword, serializer);
+  }
+
+  @protected
+  void sse_encode_family_invite_status_dto(
+    FamilyInviteStatusDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.state, serializer);
+    sse_encode_String(self.message, serializer);
+    sse_encode_String(self.parentDisplayName, serializer);
+    sse_encode_String(self.personName, serializer);
+    sse_encode_i_64(self.expiresAtUtc, serializer);
+    sse_encode_bool(self.needsOwnPassword, serializer);
+  }
+
+  @protected
+  void sse_encode_family_join_request_dto(
+    FamilyJoinRequestDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.inviteId, serializer);
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_String(self.personId, serializer);
+    sse_encode_String(self.personName, serializer);
+    sse_encode_String(self.role, serializer);
+    sse_encode_i_64(self.requestedAtUtc, serializer);
+  }
+
+  @protected
+  void sse_encode_family_people_dto(
+    FamilyPeopleDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_family_person_dto(self.people, serializer);
+    sse_encode_list_family_person_device_dto(self.unassigned, serializer);
+    sse_encode_list_family_person_device_dto(self.guardians, serializer);
+    sse_encode_opt_String(self.error, serializer);
+  }
+
+  @protected
+  void sse_encode_family_person_device_dto(
+    FamilyPersonDeviceDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_i_64(self.lastSeenUtc, serializer);
+    sse_encode_bool(self.disconnected, serializer);
+    sse_encode_i_64(self.todaySeconds, serializer);
+  }
+
+  @protected
+  void sse_encode_family_person_dto(
+    FamilyPersonDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.personId, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.role, serializer);
+    sse_encode_String(self.colorBg, serializer);
+    sse_encode_String(self.colorFg, serializer);
+    sse_encode_list_family_person_device_dto(self.devices, serializer);
+    sse_encode_i_64(self.todaySeconds, serializer);
+    sse_encode_list_family_person_rule_dto(self.rules, serializer);
+  }
+
+  @protected
+  void sse_encode_family_person_rule_dto(
+    FamilyPersonRuleDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.entityId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_i_64(self.dailyQuotaSeconds, serializer);
+    sse_encode_bool(self.isBlockedCompletely, serializer);
+    sse_encode_i_64(self.consumedTodaySeconds, serializer);
+    sse_encode_list_String(self.onDeviceIds, serializer);
+    sse_encode_String(self.createdBy, serializer);
+  }
+
+  @protected
+  void sse_encode_filter_guard_decision_dto(
+    FilterGuardDecisionDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.action, serializer);
+    sse_encode_String(self.serviceId, serializer);
+    sse_encode_String(self.serviceName, serializer);
+    sse_encode_String(self.host, serializer);
+    sse_encode_String(self.reason, serializer);
+    sse_encode_String(self.blockedUrl, serializer);
+  }
+
+  @protected
+  void sse_encode_focus_dnd_status_dto(
+    FocusDndStatusDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.available, serializer);
+    sse_encode_String(self.backend, serializer);
+    sse_encode_bool(self.enabledDuringFocus, serializer);
+    sse_encode_bool(self.systemDndActive, serializer);
+    sse_encode_bool(self.managedByChronos, serializer);
+    sse_encode_String(self.reason, serializer);
+  }
+
+  @protected
   void sse_encode_focus_filters_dto(
     FocusFiltersDto self,
     SseSerializer serializer,
@@ -6298,6 +13330,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.launcherFilterEnabled, serializer);
     sse_encode_list_String(self.launcherBlockedTags, serializer);
     sse_encode_list_String(self.launcherBlockedNames, serializer);
+  }
+
+  @protected
+  void sse_encode_foreground_decision_dto(
+    ForegroundDecisionDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.identity, serializer);
+    sse_encode_bool(self.isBlocked, serializer);
+    sse_encode_bool(self.isWhitelisted, serializer);
+    sse_encode_opt_String(self.matchedEntityId, serializer);
+    sse_encode_opt_String(self.displayName, serializer);
+    sse_encode_String(self.reason, serializer);
+    sse_encode_opt_String(self.customReason, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.secondsUntilUnlock, serializer);
+    sse_encode_i_64(self.remainingSeconds, serializer);
+    sse_encode_i_64(self.dailyQuotaSeconds, serializer);
+    sse_encode_i_64(self.consumedSeconds, serializer);
+    sse_encode_i_64(self.breathSeconds, serializer);
+    sse_encode_bool(self.requiresBreath, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.breathGraceUntilUtc, serializer);
   }
 
   @protected
@@ -6372,6 +13426,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_installed_apps_report_dto(
+    InstalledAppsReportDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_installed_app_dto(self.apps, serializer);
+    sse_encode_opt_String(self.error, serializer);
+  }
+
+  @protected
   void sse_encode_launcher_game_dto(
     LauncherGameDto self,
     SseSerializer serializer,
@@ -6420,6 +13484,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_child_device_overview_dto(
+    List<ChildDeviceOverviewDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_child_device_overview_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_child_rule_usage_dto(
+    List<ChildRuleUsageDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_child_rule_usage_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_cloud_provider_dto(
+    List<CloudProviderDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_cloud_provider_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_conflict_dto(
     List<ConflictDto> self,
     SseSerializer serializer,
@@ -6432,6 +13532,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_daily_attempts_dto(
+    List<DailyAttemptsDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_daily_attempts_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_daily_usage_dto(
     List<DailyUsageDto> self,
     SseSerializer serializer,
@@ -6440,6 +13552,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_daily_usage_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_device_group_rule_dto(
+    List<DeviceGroupRuleDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_device_group_rule_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_discovered_peer_dto(
+    List<DiscoveredPeerDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_discovered_peer_dto(item, serializer);
     }
   }
 
@@ -6464,6 +13600,78 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_extension_report_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_family_device_group_dto(
+    List<FamilyDeviceGroupDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_family_device_group_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_family_device_row_dto(
+    List<FamilyDeviceRowDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_family_device_row_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_family_join_request_dto(
+    List<FamilyJoinRequestDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_family_join_request_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_family_person_device_dto(
+    List<FamilyPersonDeviceDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_family_person_device_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_family_person_dto(
+    List<FamilyPersonDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_family_person_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_family_person_rule_dto(
+    List<FamilyPersonRuleDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_family_person_rule_dto(item, serializer);
     }
   }
 
@@ -6516,6 +13724,76 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_my_device_dto(
+    List<MyDeviceDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_my_device_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_open_browser_window_dto(
+    List<OpenBrowserWindowDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_open_browser_window_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_paired_device_dto(
+    List<PairedDeviceDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_paired_device_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_parental_alert_dto(
+    List<ParentalAlertDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_parental_alert_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_parental_notification_dto(
+    List<ParentalNotificationDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_parental_notification_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_prim_i_64_strict(
+    Int64List self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    serializer.buffer.putInt64List(self);
+  }
+
+  @protected
   void sse_encode_list_prim_u_8_loose(
     List<int> self,
     SseSerializer serializer,
@@ -6550,6 +13828,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_quota_reminder_event_dto(
+    List<QuotaReminderEventDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_quota_reminder_event_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_release_asset_dto(
     List<ReleaseAssetDto> self,
     SseSerializer serializer,
@@ -6570,6 +13860,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_rule_item_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_rule_week_usage_dto(
+    List<RuleWeekUsageDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_rule_week_usage_dto(item, serializer);
     }
   }
 
@@ -6610,6 +13912,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_sync_installed_app_input(
+    List<SyncInstalledAppInput> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_sync_installed_app_input(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_tag_display_entry_dto(
     List<TagDisplayEntryDto> self,
     SseSerializer serializer,
@@ -6630,6 +13944,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_tamper_event_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_top_attempt_entity_dto(
+    List<TopAttemptEntityDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_top_attempt_entity_dto(item, serializer);
     }
   }
 
@@ -6718,6 +14044,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_my_device_dto(MyDeviceDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_bool(self.isThis, serializer);
+    sse_encode_i_64(self.lastSeenUtc, serializer);
+    sse_encode_bool(self.online, serializer);
+    sse_encode_i_64(self.todaySeconds, serializer);
+    sse_encode_String(self.appVersion, serializer);
+    sse_encode_bool(self.needsUpdate, serializer);
+  }
+
+  @protected
   void sse_encode_onboarding_state_dto(
     OnboardingStateDto self,
     SseSerializer serializer,
@@ -6733,12 +14074,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_open_browser_window_dto(
+    OpenBrowserWindowDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.family, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_u_32(self.pid, serializer);
+    sse_encode_bool(self.isPrivate, serializer);
+    sse_encode_bool(self.isForeground, serializer);
+  }
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bool(self, serializer);
     }
   }
 
@@ -6782,6 +14146,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_u_32(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_list_String(
+    List<String>? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_list_String(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_list_prim_u_8_strict(
     Uint8List? self,
     SseSerializer serializer,
@@ -6792,6 +14179,68 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     if (self != null) {
       sse_encode_list_prim_u_8_strict(self, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_paired_device_dto(
+    PairedDeviceDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_String(self.role, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_opt_String(self.peerAddr, serializer);
+    sse_encode_i_64(self.pairedAtUtc, serializer);
+    sse_encode_i_64(self.lastSeenUtc, serializer);
+    sse_encode_u_64(self.lastSeqApplied, serializer);
+    sse_encode_String(self.lastSyncStatus, serializer);
+    sse_encode_opt_String(self.lastError, serializer);
+  }
+
+  @protected
+  void sse_encode_pairing_session_dto(
+    PairingSessionDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.active, serializer);
+    sse_encode_String(self.sessionId, serializer);
+    sse_encode_String(self.pinCode, serializer);
+    sse_encode_String(self.formattedPin, serializer);
+    sse_encode_String(self.wordCode, serializer);
+    sse_encode_String(self.qrPayload, serializer);
+    sse_encode_list_String(self.addresses, serializer);
+    sse_encode_i_64(self.expiresAtUtc, serializer);
+    sse_encode_i_64(self.lockoutRemainingSecs, serializer);
+    sse_encode_opt_String(self.error, serializer);
+  }
+
+  @protected
+  void sse_encode_parental_alert_dto(
+    ParentalAlertDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.deviceName, serializer);
+    sse_encode_i_64(self.atUtc, serializer);
+    sse_encode_i_64(self.receivedAtUtc, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.detail, serializer);
+    sse_encode_bool(self.unread, serializer);
+  }
+
+  @protected
+  void sse_encode_parental_notification_dto(
+    ParentalNotificationDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.body, serializer);
   }
 
   @protected
@@ -6831,6 +14280,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.platform, serializer);
     sse_encode_String(self.status, serializer);
     sse_encode_i_64(self.requestedAtUtc, serializer);
+  }
+
+  @protected
+  void sse_encode_quota_reminder_config_dto(
+    QuotaReminderConfigDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.enabled, serializer);
+    sse_encode_list_prim_i_64_strict(self.percentThresholds, serializer);
+    sse_encode_bool(self.remainingMinutesEnabled, serializer);
+    sse_encode_list_prim_i_64_strict(self.remainingMinutes, serializer);
+  }
+
+  @protected
+  void sse_encode_quota_reminder_event_dto(
+    QuotaReminderEventDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.seq, serializer);
+    sse_encode_String(self.entityId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_String(self.thresholdKey, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_i_64(self.value, serializer);
+    sse_encode_String(self.level, serializer);
+    sse_encode_i_64(self.remainingSeconds, serializer);
+    sse_encode_i_64(self.consumedSeconds, serializer);
+    sse_encode_i_64(self.dailyQuotaSeconds, serializer);
+    sse_encode_i_64(self.atMs, serializer);
   }
 
   @protected
@@ -6874,6 +14354,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.scheduleJson, serializer);
     sse_encode_opt_String(self.reason, serializer);
     sse_encode_opt_String(self.icon, serializer);
+    sse_encode_i_64(self.breathSeconds, serializer);
+  }
+
+  @protected
+  void sse_encode_rule_quota_reminder_config_dto(
+    RuleQuotaReminderConfigDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.useGlobal, serializer);
+    sse_encode_quota_reminder_config_dto(self.config, serializer);
+  }
+
+  @protected
+  void sse_encode_rule_week_usage_dto(
+    RuleWeekUsageDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.entityId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_i_64(self.seconds, serializer);
+    sse_encode_i_64(self.dailyQuotaSeconds, serializer);
   }
 
   @protected
@@ -6888,6 +14391,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.name, serializer);
     sse_encode_String(self.reason, serializer);
     sse_encode_String(self.address, serializer);
+    sse_encode_String(self.entityId, serializer);
+    sse_encode_i_64(self.breathSeconds, serializer);
   }
 
   @protected
@@ -6907,6 +14412,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.emergencyTokensRemaining, serializer);
     sse_encode_bool(self.isWeekend, serializer);
     sse_encode_opt_box_autoadd_i_64(self.weekendQuotaSeconds, serializer);
+    sse_encode_i_64(self.breathSeconds, serializer);
   }
 
   @protected
@@ -6940,6 +14446,49 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_sync_group_status_dto(
+    SyncGroupStatusDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.cloudConnected, serializer);
+    sse_encode_bool(self.joined, serializer);
+    sse_encode_bool(self.cloudHasGroup, serializer);
+    sse_encode_bool(self.isParental, serializer);
+    sse_encode_opt_String(self.error, serializer);
+  }
+
+  @protected
+  void sse_encode_sync_installed_app_input(
+    SyncInstalledAppInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.exec, serializer);
+  }
+
+  @protected
+  void sse_encode_sync_status_dto(
+    SyncStatusDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.appMode, serializer);
+    sse_encode_String(self.deviceRole, serializer);
+    sse_encode_bool(self.isPaired, serializer);
+    sse_encode_u_16(self.syncPort, serializer);
+    sse_encode_bool(self.serverListening, serializer);
+    sse_encode_list_String(self.localAddresses, serializer);
+    sse_encode_i_64(self.lastSyncUtc, serializer);
+    sse_encode_u_64(self.keyEpoch, serializer);
+    sse_encode_list_paired_device_dto(self.pairedDevices, serializer);
+    sse_encode_list_discovered_peer_dto(self.discoveredPeers, serializer);
+  }
+
+  @protected
   void sse_encode_tag_display_entry_dto(
     TagDisplayEntryDto self,
     SseSerializer serializer,
@@ -6970,6 +14519,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_top_attempt_entity_dto(
+    TopAttemptEntityDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.ruleId, serializer);
+    sse_encode_String(self.displayName, serializer);
+    sse_encode_String(self.targetType, serializer);
+    sse_encode_i_64(self.totalCount, serializer);
+    sse_encode_i_64(self.blockedCount, serializer);
+    sse_encode_i_64(self.gaveUpCount, serializer);
+    sse_encode_i_64(self.openedCount, serializer);
+  }
+
+  @protected
   void sse_encode_top_entity_dto(TopEntityDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.entityId, serializer);
@@ -6977,6 +14541,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.targetType, serializer);
     sse_encode_i_64(self.consumedSeconds, serializer);
     sse_encode_f_64(self.percentage, serializer);
+  }
+
+  @protected
+  void sse_encode_tz_status_dto(TzStatusDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.locked, serializer);
+    sse_encode_opt_String(self.system, serializer);
+    sse_encode_bool(self.differs, serializer);
   }
 
   @protected
@@ -6989,6 +14561,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_u_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putUint32(self);
+  }
+
+  @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putBigUint64(self);
   }
 
   @protected
@@ -7023,6 +14601,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.displayName, serializer);
     sse_encode_String(self.items, serializer);
     sse_encode_i_64(self.createdAtUtc, serializer);
+  }
+
+  @protected
+  void sse_encode_windows_pipe_response_dto(
+    WindowsPipeResponseDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.ok, serializer);
+    sse_encode_String(self.response, serializer);
+    sse_encode_String(self.error, serializer);
   }
 
   @protected

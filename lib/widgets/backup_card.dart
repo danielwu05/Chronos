@@ -1,18 +1,23 @@
+import 'dart:io';
+
+import 'package:chronos_app/platform/android_platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart';
+import 'package:chronos_app/services/locked_time_format.dart';
 import 'package:flutter/material.dart';
 
 import '../src/rust/api/backup.dart';
 import '../theme/theme_context.dart';
 import 'collapsible_section.dart';
 
-/// Card for exporting and importing Chronos settings backups
-/// (`~/Documents/chronos-backup-*.json`).
+/// Card for exporting and importing Chronos settings backups.
 class BackupCard extends StatefulWidget {
   final bool antiCheatActive;
   final VoidCallback? onImported;
   final Future<BackupResult> Function()? exportFn;
   final Future<List<BackupFileDto>> Function()? listBackupsFn;
   final Future<BackupResult> Function(String path)? importFn;
+  final Future<BackupPathsDto> Function()? getBackupPathsFn;
+  final Future<String?> Function()? pickBackupFileFn;
   final bool forceExpanded;
   final bool initiallyExpanded;
 
@@ -23,6 +28,8 @@ class BackupCard extends StatefulWidget {
     this.exportFn,
     this.listBackupsFn,
     this.importFn,
+    this.getBackupPathsFn,
+    this.pickBackupFileFn,
     this.forceExpanded = false,
     this.initiallyExpanded = true,
   });
@@ -34,6 +41,7 @@ class BackupCard extends StatefulWidget {
 class _BackupCardState extends State<BackupCard> {
   final TextEditingController _pathCtrl = TextEditingController();
   List<BackupFileDto> _backups = const [];
+  BackupPathsDto? _paths;
   bool _loadingList = false;
   bool _busy = false;
   String? _lastExportPath;
@@ -41,7 +49,21 @@ class _BackupCardState extends State<BackupCard> {
   @override
   void initState() {
     super.initState();
+    _loadPaths();
     _refreshBackups();
+  }
+
+  void _loadPaths() {
+    try {
+      if (widget.getBackupPathsFn != null) {
+        widget.getBackupPathsFn!().then((p) {
+          if (mounted) setState(() => _paths = p);
+        }).catchError((_) {});
+      } else {
+        final p = getBackupPaths();
+        _paths = p;
+      }
+    } catch (_) {}
   }
 
   @override
@@ -84,8 +106,19 @@ class _BackupCardState extends State<BackupCard> {
       final res = await fn();
       if (!mounted) return;
       if (res.success) {
-        setState(() => _lastExportPath = res.path);
-        _snack(tr.backupExportadoPara(res.path), true);
+        var exportPath = res.path;
+        if (Platform.isAndroid && res.path.isNotEmpty) {
+          final savedTo = await AndroidPlatformServices().shareOrSaveExport(
+            filePath: res.path,
+            mimeType: 'application/json',
+            title: tr.backupDasConfiguracoes,
+          );
+          if (savedTo != null && savedTo.isNotEmpty) {
+            exportPath = savedTo;
+          }
+        }
+        setState(() => _lastExportPath = exportPath);
+        _snack(tr.backupExportadoPara(exportPath), true);
         await _refreshBackups();
       } else {
         _snack(res.message, false);
@@ -130,14 +163,19 @@ class _BackupCardState extends State<BackupCard> {
       final res = await fn(cleanPath);
       if (!mounted) return;
       if (res.success) {
-        _snack(
-          tr.backupResumoImportado(
-            res.rulesCount.toInt(),
-            res.whitelistGroupsCount.toInt(),
-            res.configCount.toInt(),
-          ),
-          true,
+        final summary = tr.backupResumoImportado(
+          res.rulesCount.toInt(),
+          res.whitelistGroupsCount.toInt(),
+          res.configCount.toInt(),
         );
+        final msgLower = res.message.toLowerCase();
+        final hasSelfWarn = msgLower.contains('não pode bloquear a si mesmo') ||
+            msgLower.contains('cannot block itself') ||
+            res.message.contains('Chronos');
+        final snackText = hasSelfWarn
+            ? '$summary ${tr.chronosNaoPodeBloquearASiMesmo}'
+            : summary;
+        _snack(snackText, true);
         widget.onImported?.call();
       } else {
         _snack(res.message, false);
@@ -149,10 +187,19 @@ class _BackupCardState extends State<BackupCard> {
     }
   }
 
+  Future<void> _handlePickFile() async {
+    if (_busy || widget.antiCheatActive) return;
+    final picker = widget.pickBackupFileFn ?? (() => AndroidPlatformServices().pickBackupFile());
+    final picked = await picker();
+    if (picked == null || picked.trim().isEmpty || !mounted) return;
+    final name = picked.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).lastOrNull ?? picked;
+    _pathCtrl.text = picked.trim();
+    if (name.isEmpty) return;
+    await _confirmAndImport(picked.trim(), name);
+  }
+
   String _formatDateAndSize(BackupFileDto f) {
-    final dt = DateTime.fromMillisecondsSinceEpoch(f.modifiedUtc.toInt() * 1000);
-    String two(int n) => n.toString().padLeft(2, '0');
-    final dateStr = '${two(dt.day)}/${two(dt.month)}/${dt.year} ${two(dt.hour)}:${two(dt.minute)}';
+    final dateStr = formatLockedTs(f.modifiedUtc.toInt(), '%d/%m/%Y %H:%M');
     final bytes = f.sizeBytes.toInt();
     final sizeStr = bytes >= 1024 ? '${(bytes / 1024).toStringAsFixed(1)} KB' : '$bytes B';
     return '$dateStr · $sizeStr';
@@ -166,6 +213,25 @@ class _BackupCardState extends State<BackupCard> {
     final summaryStr = _backups.isNotEmpty
         ? '${_backups.length} ${_backups.length == 1 ? 'backup' : 'backups'}'
         : null;
+    final exportDirText = Platform.isAndroid ? 'Download/Chronos' : _paths?.exportDir;
+    final searchDirsText = Platform.isAndroid
+        ? 'Download/Chronos'
+        : ((_paths != null && _paths!.searchDirs.isNotEmpty)
+            ? _paths!.searchDirs.join(' · ')
+            : exportDirText);
+    final descriptionText = (exportDirText != null && exportDirText.isNotEmpty)
+        ? tr.backupDescricaoEm(exportDirText)
+        : tr.backupDescricao;
+    final foundHeaderText = (searchDirsText != null && searchDirsText.isNotEmpty)
+        ? tr.backupsEncontradosEm(searchDirsText)
+        : tr.backupsEncontrados;
+    final emptyListText = (searchDirsText != null && searchDirsText.isNotEmpty)
+        ? tr.nenhumBackupEncontradoEm(searchDirsText)
+        : tr.nenhumBackupEncontrado;
+    final placeholderText = (_paths != null && _paths!.examplePath.isNotEmpty)
+        ? _paths!.examplePath
+        : tr.caminhoManualPlaceholder;
+    final showSystemPicker = Platform.isAndroid || widget.pickBackupFileFn != null;
 
     return CollapsibleSection(
       id: 'backup',
@@ -179,7 +245,7 @@ class _BackupCardState extends State<BackupCard> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            tr.backupDescricao,
+            descriptionText,
             style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
           ),
           SizedBox(height: context.space(3)),
@@ -197,6 +263,12 @@ class _BackupCardState extends State<BackupCard> {
                 label: Text(tr.atualizarLista),
                 onPressed: (_busy || _loadingList) ? null : _refreshBackups,
               ),
+              if (showSystemPicker)
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.folder_open_outlined, size: 16),
+                  label: Text(tr.escolherArquivoBackup),
+                  onPressed: (_busy || antiCheat) ? null : _handlePickFile,
+                ),
             ],
           ),
           if (_lastExportPath != null) ...[
@@ -250,7 +322,7 @@ class _BackupCardState extends State<BackupCard> {
           ],
           Divider(height: context.space(6), color: tokens.border),
           Text(
-            tr.backupsEncontrados,
+            foundHeaderText,
             style: context.text.bodyMedium?.copyWith(
               fontWeight: FontWeight.w600,
               color: tokens.text,
@@ -261,7 +333,7 @@ class _BackupCardState extends State<BackupCard> {
             const LinearProgressIndicator()
           else if (_backups.isEmpty)
             Text(
-              tr.nenhumBackupEncontrado,
+              emptyListText,
               style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
             )
           else
@@ -332,7 +404,7 @@ class _BackupCardState extends State<BackupCard> {
                 controller: _pathCtrl,
                 enabled: !_busy && !antiCheat,
                 decoration: InputDecoration(
-                  hintText: tr.caminhoManualPlaceholder,
+                  hintText: placeholderText,
                   isDense: true,
                 ),
                 onSubmitted: (val) => _confirmAndImport(val, val.trim()),

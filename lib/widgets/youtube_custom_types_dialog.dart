@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:chronos_app/services/app_locale.dart';
+import 'package:chronos_app/widgets/a11y_safe_tooltip.dart';
 import 'package:flutter/material.dart';
 
 import '../src/rust/api/youtube.dart';
@@ -8,7 +11,10 @@ import '../theme/theme_context.dart';
 /// Edits user rules that assign a YouTube content type by channel or keyword
 /// (e.g. "Flow Podcast" -> Podcasts, or a new type "Minecraft" by keyword).
 class YoutubeCustomTypesDialog extends StatefulWidget {
-  const YoutubeCustomTypesDialog({super.key});
+  @visibleForTesting
+  final bool? isAndroidOverride;
+
+  const YoutubeCustomTypesDialog({super.key, this.isAndroidOverride});
 
   @override
   State<YoutubeCustomTypesDialog> createState() => _YoutubeCustomTypesDialogState();
@@ -27,6 +33,8 @@ class _RuleDraft {
 }
 
 class _YoutubeCustomTypesDialogState extends State<YoutubeCustomTypesDialog> {
+  bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
+
   static const _newType = '__new__';
   late final List<YtContentTypeDto> _builtin;
   final List<_RuleDraft> _rules = [];
@@ -98,8 +106,8 @@ class _YoutubeCustomTypesDialogState extends State<YoutubeCustomTypesDialog> {
       insetPadding: isCompact
           ? EdgeInsets.zero
           : const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560),
+      content: SizedBox(
+        width: isCompact ? double.maxFinite : 520,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -111,6 +119,29 @@ class _YoutubeCustomTypesDialogState extends State<YoutubeCustomTypesDialog> {
                 height: 1.4,
               ),
             ),
+            if (_isAndroid) ...[
+              SizedBox(height: context.space(2)),
+              Container(
+                width: double.infinity,
+                padding: EdgeInsets.symmetric(horizontal: context.space(2), vertical: context.space(1)),
+                decoration: BoxDecoration(
+                  color: tokens.warning.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(tokens.radiusSm),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline, size: 14, color: tokens.warning),
+                    SizedBox(width: context.space(1)),
+                    Expanded(
+                      child: Text(
+                        tr.funcionaApenasNoFirefoxAndroidComExtensao,
+                        style: context.text.labelSmall?.copyWith(color: tokens.warning),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             SizedBox(height: context.space(3)),
             Flexible(
               child: ListView.separated(
@@ -143,10 +174,12 @@ class _YoutubeCustomTypesDialogState extends State<YoutubeCustomTypesDialog> {
                               ),
                             ),
                           ],
-                          IconButton(
-                            tooltip: tr.remover,
-                            icon: Icon(Icons.delete_outline, color: tokens.danger),
-                            onPressed: () => setState(() => _rules.removeAt(i)),
+                          A11ySafeTooltip(
+                            message: tr.remover,
+                            child: IconButton(
+                              icon: Icon(Icons.delete_outline, color: tokens.danger),
+                              onPressed: () => setState(() => _rules.removeAt(i)),
+                            ),
                           ),
                         ],
                       ),

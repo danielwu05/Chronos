@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/chronos_guard_service.dart';
 import 'package:chronos_app/services/extension_packager.dart';
@@ -9,6 +11,8 @@ import 'package:chronos_app/services/web_block_server.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 
 void main() {
+  setUp(() => appLocale.value = const Locale('pt'));
+
   group('ExtensionPackager & CRX3/XPI/PAC', () {
     test('Builds valid CRX3 v1.1.0+, XPI, Root CA, and fail-open PAC', () async {
       final tmpHome = await Directory.systemTemp.createTemp('chronos_pkg_test_');
@@ -1585,7 +1589,7 @@ console.log("HUD_PANEL_OK");
       final launcherScript = r'''
 const assert = require("assert");
 const path = require("path");
-require(path.resolve("chronos_extension/focus_filters_core.js"));
+const core = require(path.resolve("chronos_extension/focus_filters_core.js"));
 
 const launcherFilter = global.ChronosLauncherDomFilter;
 assert.ok(launcherFilter && typeof launcherFilter.apply === "function");
@@ -1791,6 +1795,48 @@ assert.strictEqual(resolvedBatches[0].length, 60, "First batch should resolve 60
 setTimeout(() => {
   assert.ok(resolvedBatches.length >= 2, "Remaining cards 61..65 must be scheduled automatically after batch 1");
   assert.strictEqual(manyCards[manyCards.length - 1].style.display, "none", "Card #65 after batch cap must also be hidden");
+
+  // 6. Enable -> disable -> re-enable with stale in-flight resolveItems callback must NOT poison cache!
+  const raceFilter = core.createLauncherDomFilter();
+  const raceCard = makeEl({ attrs: { "data-ds-appid": "339800" }, matches: ["[data-ds-appid]"] });
+  raceCard.querySelector = () => makeEl({ textContent: "HuniePop" });
+  const raceDoc = {
+    title: "Steam Store",
+    querySelectorAll: (sel) => (sel === "[data-ds-appid]" ? [raceCard] : []),
+    querySelector: () => null,
+  };
+  let pendingCb = null;
+  raceFilter.apply(
+    { launcherFilterEnabled: true, launcherBlockedTags: ["Hentai"], launcherBlockedNames: [] },
+    {
+      document: raceDoc,
+      url: "https://store.steampowered.com/",
+      host: "store.steampowered.com",
+      resolveItems: (_items, done) => { pendingCb = done; },
+    }
+  );
+  // Disable while resolve is still in-flight, then re-enable
+  raceFilter.apply(
+    { launcherFilterEnabled: false, launcherBlockedTags: ["Hentai"], launcherBlockedNames: [] },
+    { document: raceDoc, url: "https://store.steampowered.com/", host: "store.steampowered.com" }
+  );
+  // Now resolve the stale callback from before disable with blocked: false -> must be ignored!
+  pendingCb({ success: true, filterEnabled: false, results: [{ id: "c:0", appId: 339800, blocked: false }] });
+  let reenabledCalls = 0;
+  raceFilter.apply(
+    { launcherFilterEnabled: true, launcherBlockedTags: ["Hentai"], launcherBlockedNames: [] },
+    {
+      document: raceDoc,
+      url: "https://store.steampowered.com/",
+      host: "store.steampowered.com",
+      resolveItems: (items, done) => {
+        reenabledCalls += 1;
+        done({ success: true, filterEnabled: true, results: items.map((i) => ({ id: i.id, appId: i.appId, blocked: true, reason: "Hentai" })) });
+      },
+    }
+  );
+  assert.strictEqual(reenabledCalls, 1, "Re-enabling must re-resolve instead of sticking in inflight/stale cache");
+  assert.strictEqual(raceCard.getAttribute("data-chronos-launcher-hidden"), "1");
   console.log("LAUNCHER_DOM_OK");
 }, 120);
 ''';
@@ -1865,7 +1911,7 @@ console.log("YT_TYPE_FILTER_OK");
       final lutrisScript = r'''
 const assert = require("assert");
 const path = require("path");
-require(path.resolve("chronos_extension/focus_filters_core.js"));
+const core = require(path.resolve("chronos_extension/focus_filters_core.js"));
 const launcherFilter = global.ChronosLauncherDomFilter;
 
 function el(tagName, opts) {
@@ -2471,6 +2517,175 @@ console.log("ANTICHEAT_OFF_SYNC_OK");
       expect(devAttempt.version, equals('1.1.201'));
       final metaAfterDev = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
       expect(metaAfterDev['appVersion'], equals('0.0.0-dev'));
+    });
+
+    test('FILT-W1: TikTok /foryou, Instagram Reels, YouTube Shorts/ShowOnly, and LinkedIn filters across both extensions', () async {
+      final projectRoot = ExtensionPackager.findProjectRoot()!;
+      // Both extensions must keep focus_filters_core.js synchronized and Firefox must start with null cache.
+      final chromeCore = File('$projectRoot/chronos_extension/focus_filters_core.js').readAsStringSync();
+      final ffCore = File('$projectRoot/chronos_extension_firefox/focus_filters_core.js').readAsStringSync();
+      expect(ffCore, equals(chromeCore));
+      final ffBg = File('$projectRoot/chronos_extension_firefox/background.js').readAsStringSync();
+      expect(ffBg, contains('let cachedFocusFilters = null;'));
+      final chromeContent = File('$projectRoot/chronos_extension/content.js').readAsStringSync();
+      final ffContent = File('$projectRoot/chronos_extension_firefox/content.js').readAsStringSync();
+      expect(chromeContent, contains('pauseBlockedMedia'));
+      expect(ffContent, contains('pauseBlockedMedia'));
+
+      final nodeScript = '''
+const assert = require("assert");
+const path = require("path");
+
+for (const extDir of ["chronos_extension", "chronos_extension_firefox"]) {
+  delete global.ChronosFocusCore;
+  delete global.ChronosLauncherDomFilter;
+  delete global.ChronosYoutubeTypeFilter;
+  const modPath = path.resolve(${jsonEncode(projectRoot)}, extDir, "focus_filters_core.js");
+  delete require.cache[modPath];
+  const core = require(modPath);
+
+  function makeRoot() {
+    const attrs = new Map();
+    const classes = new Set();
+    return {
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      removeAttribute(k) { attrs.delete(k); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    };
+  }
+
+  function makeMedia(ancestorMatch) {
+    const listeners = {};
+    const attrs = new Map();
+    const media = {
+      autoplay: true,
+      muted: false,
+      paused: false,
+      pause() { media.paused = true; },
+      play() {
+        media.paused = false;
+        for (const fn of (listeners["play"] || [])) fn();
+      },
+      closest(sel) {
+        return ancestorMatch && sel.includes(ancestorMatch) ? {} : null;
+      },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      addEventListener(ev, fn) {
+        listeners[ev] = listeners[ev] || [];
+        listeners[ev].push(fn);
+      },
+    };
+    return media;
+  }
+
+  // 1. TikTok /foryou HTML example: marks root, hides modern feed containers & pauses/mutes <video>
+  const ttRoot = makeRoot();
+  core.syncHtmlAttributes({ ttBlockFeed: true }, "www.tiktok.com", "/foryou", ttRoot);
+  assert.strictEqual(ttRoot.getAttribute("data-chronos-tt-feed"), "1");
+  const ttCss = core.buildFocusCss({ ttBlockFeed: true }, "www.tiktok.com", "/foryou");
+  assert.ok(ttCss.includes("#main-content-homepage_hot"));
+  assert.ok(ttCss.includes("#column-list-container"));
+  assert.ok(ttCss.includes('[data-e2e="feed-video"]'));
+  assert.ok(ttCss.includes('html[data-chronos-tt-feed="1"] video'));
+
+  const ttFeedVideo = makeMedia('[data-e2e="recommend-list-item-container"]');
+  const ttDoc = { querySelectorAll(sel) { return sel === "video, audio" ? [ttFeedVideo] : []; } };
+  const pausedTt = core.pauseBlockedMedia({ ttBlockFeed: true }, "www.tiktok.com", "/foryou", ttDoc);
+  assert.strictEqual(pausedTt, 1);
+  assert.strictEqual(ttFeedVideo.paused, true);
+  assert.strictEqual(ttFeedVideo.muted, true);
+  assert.strictEqual(ttFeedVideo.autoplay, false);
+  // If TikTok JS tries to resume playback on /foryou, guard pauses it immediately
+  ttFeedVideo.play();
+  assert.strictEqual(ttFeedVideo.paused, true);
+
+  // Direct video URL (not a feed path, not inside feed container) is not paused when ttBlockFeed=true
+  const ttDirectVideo = makeMedia(null);
+  const ttDirectDoc = { querySelectorAll(sel) { return sel === "video, audio" ? [ttDirectVideo] : []; } };
+  assert.strictEqual(core.pauseBlockedMedia({ ttBlockFeed: true }, "www.tiktok.com", "/@creator/video/7400000000000000000", ttDirectDoc), 0);
+  assert.strictEqual(ttDirectVideo.paused, false);
+
+  // 2. Instagram /reels and /reel/ABC
+  assert.strictEqual(
+    core.getRedirectTarget({ igBlockReels: true }, "www.instagram.com", "/reels/", "https://www.instagram.com"),
+    "https://www.instagram.com/"
+  );
+  assert.strictEqual(
+    core.getRedirectTarget({ igBlockReels: true }, "www.instagram.com", "/reel/C123456/", "https://www.instagram.com"),
+    "https://www.instagram.com/"
+  );
+  const igCss = core.buildFocusCss({ igBlockReels: true, igBlockFeed: true }, "www.instagram.com", "/");
+  assert.ok(igCss.includes('a[href*="/reel/"]'));
+  assert.ok(igCss.includes('article:has(a[href*="/reel/"])'));
+  const igReelVideo = makeMedia(null);
+  assert.strictEqual(
+    core.pauseBlockedMedia({ igBlockReels: true }, "www.instagram.com", "/reel/C123456/", {
+      querySelectorAll(sel) { return sel === "video, audio" ? [igReelVideo] : []; },
+    }),
+    1
+  );
+  assert.strictEqual(igReelVideo.paused, true);
+
+  // 3. YouTube Shorts & Show-Only fast retry
+  assert.strictEqual(
+    core.getRedirectTarget({ ytBlockShorts: true }, "www.youtube.com", "/shorts/dQw4w9WgXcQ", "https://www.youtube.com"),
+    "https://www.youtube.com/"
+  );
+  const ytCss = core.buildFocusCss({ ytBlockShorts: true }, "www.youtube.com", "/");
+  assert.ok(ytCss.includes('yt-lockup-view-model:has(a[href*="/shorts/"])'));
+  assert.ok(ytCss.includes('ytd-rich-section-renderer:has(a[href*="/shorts/"])'));
+
+  // 4. LinkedIn modern React feed selectors
+  const liCss = core.buildFocusCss({ liBlockFeed: true }, "www.linkedin.com", "/feed/");
+  assert.ok(liCss.includes('[data-testid="mainFeed"]'));
+  assert.ok(liCss.includes('[data-view-name="feed-full-update"]'));
+}
+
+// 5. YouTube Show-Only retries unknown video within ~2.5s (Windows non-blocking classify path)
+(async () => {
+  const core = require(path.resolve(${jsonEncode(projectRoot)}, "chronos_extension/focus_filters_core.js"));
+  const ytFilter = core.createYoutubeTypeFilter();
+  const attrs = new Map();
+  const cardEl = {
+    getAttribute(k) { return attrs.get(k) || null; },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    removeAttribute(k) { attrs.delete(k); },
+    querySelectorAll() {
+      return [{ getAttribute() { return "/watch?v=MusicVid123"; } }];
+    },
+  };
+  let calls = 0;
+  ytFilter.apply(
+    { ytShowOnlyEnabled: true, ytShowOnlyTypes: ["musica"] },
+    {
+      document: { querySelectorAll() { return [cardEl]; } },
+      location: { hostname: "www.youtube.com", pathname: "/" },
+      classifyItems(items, done) {
+        calls += 1;
+        if (calls === 1) {
+          done({ success: true, results: [{ id: "MusicVid123", types: [], known: false }] });
+        } else {
+          done({ success: true, results: [{ id: "MusicVid123", types: ["musica"], known: true }] });
+        }
+      },
+    }
+  );
+  assert.strictEqual(attrs.get("data-chronos-yt-ok"), undefined);
+  await new Promise((r) => setTimeout(r, 2700));
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(attrs.get("data-chronos-yt-ok"), "1");
+  console.log("FILTERS_CORE_W1_OK");
+})();
+''';
+      final res = await Process.run('node', ['-e', nodeScript]);
+      expect(res.exitCode, equals(0), reason: 'stderr: ${res.stderr}\nstdout: ${res.stdout}');
+      expect(res.stdout.toString(), contains('FILTERS_CORE_W1_OK'));
     });
 
     test('ChronosFocusCore blocks YouTube Playables (/playables redirect and CSS selectors)', () async {

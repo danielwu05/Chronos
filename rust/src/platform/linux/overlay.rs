@@ -94,7 +94,7 @@ fn wake(ctrl: &OverlayControl) {
 
 impl Overlay for LinuxOverlay {
     fn is_supported(&self) -> bool {
-        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        if !super::wayland_available() {
             return false;
         }
         let ctrl = control();
@@ -538,11 +538,11 @@ impl Dispatch<WpFractionalScaleV1, u32> for OverlayApp {
 }
 
 fn apply_compositor_rules() {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+    if super::resolve_hyprland_instance().is_none() {
         return;
     }
     let run = |args: &[&str]| {
-        std::process::Command::new("hyprctl")
+        super::hyprctl_command()
             .args(args)
             .output()
             .map(|o| {
@@ -570,7 +570,7 @@ fn run_session(state: &Arc<Mutex<OverlayCommand>>, wake_rx: &mut UnixStream, sup
     use std::io::Read;
     use std::os::fd::AsRawFd;
 
-    let conn = Connection::connect_to_env().map_err(|e| format!("wayland: {e}"))?;
+    let conn = super::connect_wayland()?;
     let (globals, mut queue) = registry_queue_init(&conn).map_err(|e| format!("registry: {e}"))?;
     let qh = queue.handle();
     let compositor = CompositorState::bind(&globals, &qh).map_err(|e| format!("compositor: {e}"))?;
@@ -666,7 +666,7 @@ fn run_session(state: &Arc<Mutex<OverlayCommand>>, wake_rx: &mut UnixStream, sup
 
 fn run_thread(state: Arc<Mutex<OverlayCommand>>, mut wake_rx: UnixStream, supported: Arc<AtomicU8>) {
     loop {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if super::wayland_available() {
             match run_session(&state, &mut wake_rx, &supported) {
                 Ok(()) => {}
                 Err(e) if e.contains("no layer-shell") => {

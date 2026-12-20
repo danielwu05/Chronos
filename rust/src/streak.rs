@@ -18,6 +18,9 @@ pub struct RuleQuota {
     /// If None or empty, active all 7 days.
     pub active_days: Option<Vec<u8>>,
     pub is_blocked_completely: bool,
+    /// Local civil date `(year, month, day)` when the rule was created.
+    /// `None` means a legacy rule (`created_at_utc == 0`), applied to all days.
+    pub created_date: Option<(i32, u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +83,12 @@ pub fn calculate_streak(rules: &[RuleQuota], days: &[DayUsage]) -> (u32, u32) {
 
         if !is_holiday {
             for rule in rules {
+                if let Some(created) = rule.created_date {
+                    if day.date < created {
+                        continue;
+                    }
+                }
+
                 let is_active = match &rule.active_days {
                     Some(active_list) if !active_list.is_empty() => active_list.contains(&iso_dow),
                     _ => true,
@@ -133,11 +142,18 @@ pub fn get_streak() -> StreakDto {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
 
-    let (rules_data, min_day_str, usage_rows) = {
+    // Warm locked_tz cache before taking DB_CONN lock so SQLite UDFs don't fall back on cold cache.
+    let _ = crate::locked_tz::locked_tz();
+
+    let (rules_data, min_day_str, usage_rows, today_str) = {
         let conn = conn_mutex.lock();
 
         let mut stmt = match conn.prepare(
-            "SELECT entity_id, daily_quota_seconds, weekend_quota_seconds, schedule_json, is_blocked_completely
+            "SELECT entity_id, daily_quota_seconds, weekend_quota_seconds, schedule_json, is_blocked_completely,
+                    CASE WHEN COALESCE(created_at_utc, 0) > 0
+                         THEN chronos_localdate(created_at_utc)
+                         ELSE NULL
+                    END AS created_day_str
              FROM rules",
         ) {
             Ok(s) => s,
@@ -151,11 +167,15 @@ pub fn get_streak() -> StreakDto {
                 row.get::<_, Option<i64>>(2)?,
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, i32>(4)? == 1,
+                row.get::<_, Option<String>>(5)?,
             ))
         });
 
         let rules_data = match rules_rows {
-            Ok(mapped) => mapped.filter_map(Result::ok).collect::<Vec<_>>(),
+            Ok(mapped) => mapped
+                .filter_map(Result::ok)
+                .filter(|(eid, ..)| crate::sync::merge::is_rule_active_on_local_device(&conn, eid))
+                .collect::<Vec<_>>(),
             Err(_) => return StreakDto { current: 0, best: 0 },
         };
 
@@ -168,26 +188,29 @@ pub fn get_streak() -> StreakDto {
 
         let min_day_str: Option<String> = conn
             .query_row(
-                "SELECT date(MIN(started_at_utc), 'unixepoch', 'localtime') FROM usage_intervals",
+                "SELECT chronos_localdate(MIN(started_at_utc)) FROM usage_intervals",
                 [],
                 |r| r.get(0),
             )
             .ok()
             .flatten();
 
+        let (_, today_end, today_str) =
+            db::local_day_bounds_and_date(&conn, crate::trusted_time::now_secs());
         let mut usage_stmt = match conn.prepare(
             "SELECT
-                date(started_at_utc, 'unixepoch', 'localtime') AS day_str,
+                chronos_localdate(started_at_utc) AS day_str,
                 entity_id,
                 SUM(ended_at_utc - started_at_utc) AS total_seconds
              FROM usage_intervals
+             WHERE started_at_utc < ?1
              GROUP BY day_str, entity_id",
         ) {
             Ok(s) => s,
             Err(_) => return StreakDto { current: 0, best: 0 },
         };
 
-        let usage_rows: Vec<(String, String, i64)> = match usage_stmt.query_map([], |row| {
+        let usage_rows: Vec<(String, String, i64)> = match usage_stmt.query_map([today_end], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -198,24 +221,26 @@ pub fn get_streak() -> StreakDto {
             Err(_) => Vec::new(),
         };
 
-        (rules_data, min_day_str, usage_rows)
+        (rules_data, min_day_str, usage_rows, today_str)
     };
 
     let rules: Vec<RuleQuota> = rules_data
         .into_iter()
-        .map(|(entity_id, daily, weekend, sched, blocked)| {
+        .map(|(entity_id, daily, weekend, sched, blocked, created_day_str)| {
             let active_days = parse_active_days(sched.as_deref());
+            let created_date = created_day_str.as_deref().and_then(holidays::parse_ymd);
             RuleQuota {
                 entity_id,
                 daily_quota_seconds: daily,
                 weekend_quota_seconds: weekend,
                 active_days,
                 is_blocked_completely: blocked,
+                created_date,
             }
         })
         .collect();
 
-    let today = holidays::today_local();
+    let today = holidays::parse_ymd(&today_str).unwrap_or_else(holidays::today_local);
     let today_days = holidays::to_days(today.0, today.1, today.2);
 
     let start_days = min_day_str
@@ -269,6 +294,7 @@ mod tests {
             weekend_quota_seconds: None,
             active_days: None,
             is_blocked_completely: false,
+            created_date: None,
         }
     }
 
@@ -416,5 +442,330 @@ mod tests {
         let streak2 = get_streak();
         assert_eq!(streak2.current, 1);
         assert_eq!(streak2.best, 10);
+    }
+
+    #[test]
+    fn test_streak_new_rule_does_not_fail_past_days() {
+        let legacy = make_rule("old_rule", 3600);
+        let mut new_rule = make_rule("calc", 60);
+        new_rule.is_blocked_completely = true;
+        new_rule.created_date = Some((2026, 11, 26));
+
+        let rules = vec![legacy, new_rule];
+        let days = vec![
+            make_day(2026, 11, 24, false, &[("old_rule", 1000), ("calc", 1800)]),
+            make_day(2026, 11, 25, false, &[("old_rule", 1200)]),
+            make_day(2026, 11, 26, false, &[("old_rule", 500)]),
+        ];
+
+        let (current, best) = calculate_streak(&rules, &days);
+        assert_eq!(current, 3);
+        assert_eq!(best, 3);
+
+        // If the blocked rule were a legacy rule (created_date = None), Day 1 would fail -> streak 2.
+        let mut legacy_calc = make_rule("calc", 60);
+        legacy_calc.is_blocked_completely = true;
+        let (current_legacy, _) = calculate_streak(&[make_rule("old_rule", 3600), legacy_calc], &days);
+        assert_eq!(current_legacy, 2);
+    }
+
+    struct EnvClockGuard {
+        prev_tz: Option<std::ffi::OsString>,
+    }
+
+    impl EnvClockGuard {
+        #[cfg(unix)]
+        fn set_brt_and_time(target_utc_secs: i64) -> Self {
+            extern "C" {
+                fn tzset();
+            }
+            let prev_tz = std::env::var_os("TZ");
+            std::env::set_var("TZ", "BRT3");
+            unsafe {
+                tzset();
+            }
+            let sys = crate::trusted_time::system_now_secs();
+            crate::trusted_time::set_runtime_offset(target_utc_secs - sys);
+            Self { prev_tz }
+        }
+
+        #[cfg(not(unix))]
+        fn set_time_only(target_utc_secs: i64) -> Self {
+            let prev_tz = std::env::var_os("TZ");
+            let sys = crate::trusted_time::system_now_secs();
+            crate::trusted_time::set_runtime_offset(target_utc_secs - sys);
+            Self { prev_tz }
+        }
+
+        fn move_time(target_utc_secs: i64) {
+            let sys = crate::trusted_time::system_now_secs();
+            crate::trusted_time::set_runtime_offset(target_utc_secs - sys);
+        }
+    }
+
+    impl Drop for EnvClockGuard {
+        fn drop(&mut self) {
+            crate::trusted_time::clear_runtime_offset();
+            match &self.prev_tz {
+                Some(v) => std::env::set_var("TZ", v),
+                None => std::env::remove_var("TZ"),
+            }
+            #[cfg(unix)]
+            unsafe {
+                extern "C" {
+                    fn tzset();
+                }
+                tzset();
+            }
+        }
+    }
+
+    fn brt_ts(y: i32, m: u32, d: u32, hour: i64, min: i64) -> i64 {
+        // -03:00 -> UTC = local + 3 hours
+        holidays::to_days(y, m, d) * 86400 + (hour + 3) * 3600 + min * 60
+    }
+
+    #[test]
+    fn test_streak_rule_created_today_with_prior_usage_keeps_streak() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = init_temp_db("new_rule_prior_usage");
+
+        #[cfg(unix)]
+        let _guard = EnvClockGuard::set_brt_and_time(brt_ts(2026, 11, 26, 14, 0));
+        #[cfg(not(unix))]
+        let _guard = EnvClockGuard::set_time_only(holidays::to_days(2026, 11, 26) * 86400 + 17 * 3600);
+
+        // Existing rule created on Day 1 (2026-11-24).
+        let day1_ts = holidays::to_days(2026, 11, 24) * 86400 + 15 * 3600;
+        let day2_ts = holidays::to_days(2026, 11, 25) * 86400 + 15 * 3600;
+        {
+            let conn = db::get_conn().lock();
+            conn.execute(
+                "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, mode, target_type, pattern, updated_at_utc, created_at_utc)
+                 VALUES ('yt', 'YouTube', 3600, 'SELF_CONTROL', 'SITE', 'youtube.com', ?1, ?1)",
+                [day1_ts],
+            )
+            .unwrap();
+            // Simulate historical usage for 'calc' recorded before a rule for 'calc' existed.
+            conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
+            conn.execute(
+                "INSERT INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc)
+                 VALUES ('i1', 'yt', 'dev', ?1, ?2), ('i2', 'yt', 'dev', ?3, ?4), ('i3', 'calc', 'dev', ?1, ?5)",
+                rusqlite::params![day1_ts, day1_ts + 600, day2_ts, day2_ts + 600, day1_ts + 1800],
+            )
+            .unwrap();
+            conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
+        }
+
+        // Before creating the new rule: 3-day streak (Nov 24, 25, 26).
+        assert_eq!(get_streak().current, 3);
+
+        // Creating a blocked rule today for an app with usage on Day 1 must NOT drop the streak.
+        crate::engine::save_rule(
+            "calc",
+            "Calculator",
+            0,
+            "SELF_CONTROL",
+            "APP",
+            "calculator",
+            None,
+            None,
+        )
+        .unwrap();
+        crate::engine::toggle_entity_block("calc", true).unwrap();
+
+        assert_eq!(get_streak().current, 3);
+        assert_eq!(get_streak().best, 3);
+
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_streak_midnight_boundary_minus_03_and_same_day_stability() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = init_temp_db("midnight_brt");
+
+        // Morning of 2026-11-26 in -03:00 (10:00 BRT = 13:00 UTC)
+        let _guard = EnvClockGuard::set_brt_and_time(brt_ts(2026, 11, 26, 10, 0));
+
+        let day1_ts = brt_ts(2026, 11, 24, 15, 0);
+        let day2_ts = brt_ts(2026, 11, 25, 22, 30); // 2026-11-26 01:30 UTC, still Nov 25 in -03:00!
+        {
+            let conn = db::get_conn().lock();
+            conn.execute(
+                "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, mode, target_type, pattern, updated_at_utc, created_at_utc)
+                 VALUES ('yt', 'YouTube', 3600, 'SELF_CONTROL', 'SITE', 'youtube.com', ?1, 0)",
+                [day1_ts],
+            )
+            .unwrap();
+            // Explicitly verify legacy rule (created_at_utc = 0) applies to all history.
+            conn.execute("UPDATE rules SET created_at_utc = 0 WHERE entity_id = 'yt'", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc)
+                 VALUES ('u1', 'yt', 'dev', ?1, ?2), ('u2', 'yt', 'dev', ?3, ?4)",
+                rusqlite::params![day1_ts, day1_ts + 500, day2_ts, day2_ts + 500],
+            )
+            .unwrap();
+        }
+
+        // Same day 10:00 -03:00 -> Nov 24, 25, 26 = 3 days.
+        assert_eq!(holidays::today_local(), (2026, 11, 26));
+        assert_eq!(get_streak().current, 3);
+
+        // Same local day at 21:15 -03:00 == 2026-11-27 00:15 UTC (already next day in UTC!).
+        EnvClockGuard::move_time(brt_ts(2026, 11, 26, 21, 15));
+        assert_eq!(holidays::today_local(), (2026, 11, 26));
+        assert_eq!(get_streak().current, 3);
+
+        // Same local day at 23:55 -03:00 == 2026-11-27 02:55 UTC.
+        EnvClockGuard::move_time(brt_ts(2026, 11, 26, 23, 55));
+        assert_eq!(holidays::today_local(), (2026, 11, 26));
+        assert_eq!(get_streak().current, 3);
+
+        // Adding a new rule at 23:55 -03:00 (already Nov 27 UTC) must keep streak = 3.
+        crate::engine::save_rule(
+            "late_app",
+            "Late App",
+            600,
+            "SELF_CONTROL",
+            "APP",
+            "late_app",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(get_streak().current, 3);
+
+        // After local midnight: 2026-11-27 00:05 -03:00 == 2026-11-27 03:05 UTC -> 4 days!
+        EnvClockGuard::move_time(brt_ts(2026, 11, 27, 0, 5));
+        assert_eq!(holidays::today_local(), (2026, 11, 27));
+        assert_eq!(get_streak().current, 4);
+
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_streak_ignores_future_day_intervals() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = init_temp_db("future_day_streak");
+
+        let _guard = EnvClockGuard::set_brt_and_time(brt_ts(2026, 11, 26, 12, 0));
+        let day_d = brt_ts(2026, 11, 26, 10, 0);
+        let day_next_midnight = brt_ts(2026, 11, 27, 0, 0);
+        let day_d2 = brt_ts(2026, 11, 28, 12, 0);
+
+        {
+            let conn = db::get_conn().lock();
+            conn.execute(
+                "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, mode, target_type, pattern, updated_at_utc, created_at_utc)
+                 VALUES ('yt', 'YouTube', 600, 'SELF_CONTROL', 'SITE', 'youtube.com', ?1, ?1)",
+                [day_d],
+            )
+            .unwrap();
+            // Uso dentro da cota em D, estouro em D+1 00:00:00 e D+2 -> não deve quebrar nem contar dia futuro.
+            conn.execute(
+                "INSERT INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc)
+                 VALUES ('u_d', 'yt', 'dev', ?1, ?2),
+                        ('u_next', 'yt', 'dev', ?3, ?4),
+                        ('u_d2', 'yt', 'dev', ?5, ?6)",
+                rusqlite::params![day_d, day_d + 100, day_next_midnight, day_next_midnight + 1200, day_d2, day_d2 + 1200],
+            )
+            .unwrap();
+        }
+
+        let s = get_streak();
+        assert_eq!(s.current, 1);
+        assert_eq!(s.best, 1);
+
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tz_lock_e3b1_2_streak_counts_locked_sp_day() {
+        struct TzGuard(Option<std::ffi::OsString>);
+        impl TzGuard {
+            fn set(tz: &str) -> Self {
+                extern "C" {
+                    fn tzset();
+                }
+                let prev = std::env::var_os("TZ");
+                std::env::set_var("TZ", tz);
+                unsafe {
+                    tzset();
+                }
+                Self(prev)
+            }
+        }
+        impl Drop for TzGuard {
+            fn drop(&mut self) {
+                extern "C" {
+                    fn tzset();
+                }
+                crate::trusted_time::clear_runtime_offset();
+                crate::locked_tz::invalidate_cache();
+                match &self.0 {
+                    Some(v) => std::env::set_var("TZ", v),
+                    None => std::env::remove_var("TZ"),
+                }
+                unsafe {
+                    tzset();
+                }
+            }
+        }
+
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _tz = TzGuard::set("Europe/Lisbon");
+        let db_file = init_temp_db("e3b1_streak");
+
+        db::set_config(crate::locked_tz::CONFIG_KEY, "America/Sao_Paulo").unwrap();
+        crate::locked_tz::set_cache_for_test(
+            jiff::tz::TimeZone::get("America/Sao_Paulo").unwrap(),
+        );
+
+        let utc = |y: i16, m: i8, d: i8, h: i8, min: i8| {
+            jiff::civil::date(y, m, d)
+                .at(h, min, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
+
+        // Created 2026-12-05 12:00 SP = 15:00 UTC
+        let created_ts = utc(2026, 12, 5, 15, 0);
+        // Burst (>600s) on 2026-12-06 22:00 SP = 2026-12-07 01:00 UTC (already Dec 7 in Lisbon!)
+        let burst_sp_dec6 = utc(2026, 12, 7, 1, 0);
+        {
+            let conn = db::get_conn().lock();
+            conn.execute(
+                "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, mode, target_type, pattern, updated_at_utc, created_at_utc)
+                 VALUES ('yt', 'YouTube', 600, 'SELF_CONTROL', 'SITE', 'youtube.com', ?1, ?1)",
+                [created_ts],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc)
+                 VALUES ('u1', 'yt', 'dev', ?1, ?2), ('u2', 'yt', 'dev', ?3, ?4)",
+                rusqlite::params![created_ts + 60, created_ts + 160, burst_sp_dec6, burst_sp_dec6 + 800],
+            )
+            .unwrap();
+        }
+
+        // At 2026-12-07 22:30 SP = 2026-12-08 01:30 UTC: Dec 6 burst, Dec 7 ok => streak 1 in SP.
+        // At 2026-12-08 10:00 SP = 2026-12-08 13:00 UTC: Dec 7 + Dec 8 ok => streak 2 in SP (Lisbon puts burst on Dec 7 => 1).
+        let now_dec7_night = utc(2026, 12, 8, 1, 30);
+        let sys_now = crate::trusted_time::system_now_secs();
+        crate::trusted_time::set_runtime_offset(now_dec7_night - sys_now);
+        assert_eq!(get_streak().current, 1, "2026-12-07 22:30 SP conta só dia 07 após estouro em 06");
+
+        let now_dec8_morning = utc(2026, 12, 8, 13, 0);
+        crate::trusted_time::set_runtime_offset(now_dec8_morning - sys_now);
+        let s = get_streak();
+        let _ = std::fs::remove_file(db_file);
+        assert_eq!(s.current, 2, "estouro de 22:00 SP em 06/12 não pode cair em 07/12 (Lisboa)");
     }
 }

@@ -425,6 +425,20 @@
     <span id="conn-status" class="badge badge-offline">Conectando...</span>
   </div>
 
+  <div id="pairing-card" class="active-tab-card" style="border-color: rgba(255, 179, 0, 0.45);" hidden>
+    <div class="active-tab-title" style="color: #ffb300;">
+      <span>Parear com o Chronos</span>
+    </div>
+    <div class="active-tab-desc" style="margin-bottom: 6px;">
+      Cole o token secreto gerado no app Chronos para autenticar a API local.
+    </div>
+    <div class="term-row">
+      <input type="password" id="api-token-input" class="term-in" placeholder="Token da API local...">
+      <button type="button" id="pair-token-btn" class="term-btn">Parear</button>
+    </div>
+    <div id="pair-status-msg" class="active-tab-desc" style="margin-top: 5px;" hidden></div>
+  </div>
+
   <div id="active-tab-card" class="active-tab-card">
     <div class="active-tab-title">
       <span>Aba em Foco</span>
@@ -595,7 +609,10 @@
 
   <div class="footer">
     <span id="port-label">Daemon :4545</span>
-    <button id="sync-btn" class="sync-btn">Sincronizar</button>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <button type="button" id="toggle-pair-btn" class="sync-btn" title="Parear token da API local">Token</button>
+      <button id="sync-btn" class="sync-btn">Sincronizar</button>
+    </div>
   </div>
 
   <script src="i18n.js"></script>

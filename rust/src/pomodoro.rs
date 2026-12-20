@@ -99,7 +99,9 @@ pub fn status_at(started: i64, now: i64, cfg: PomodoroConfig) -> PomodoroStatus 
 }
 
 fn cfg_i64(key: &str) -> Option<i64> {
-    db::get_config(key).and_then(|v| v.trim().parse::<i64>().ok())
+    db::try_get_conn()
+        .and_then(|_| db::get_config(key))
+        .and_then(|v| v.trim().parse::<i64>().ok())
 }
 
 /// Stored parameters (defaults when unset).
@@ -131,6 +133,7 @@ pub fn start(cfg: PomodoroConfig, now: i64) -> Result<PomodoroStatus, String> {
     db::set_config(CYCLES_KEY, &cfg.cycles.to_string()).map_err(|e| e.to_string())?;
     db::set_config(STARTED_KEY, &now.to_string()).map_err(|e| e.to_string())?;
     let _ = db::bump_state_revision();
+    crate::dnd::sync_focus_dnd(true);
     Ok(status_at(now, now, cfg))
 }
 
@@ -141,6 +144,7 @@ pub fn stop() -> Result<(), String> {
     }
     db::set_config(STARTED_KEY, "0").map_err(|e| e.to_string())?;
     let _ = db::bump_state_revision();
+    crate::dnd::sync_focus_dnd(false);
     Ok(())
 }
 

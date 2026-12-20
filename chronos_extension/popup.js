@@ -6,9 +6,27 @@ document.addEventListener("DOMContentLoaded", () => {
   const syncBtn = document.getElementById("sync-btn");
   const portLabel = document.getElementById("port-label");
   const toggleHudBtn = document.getElementById("toggle-hud-btn");
+  const pairingCard = document.getElementById("pairing-card");
+  const apiTokenInput = document.getElementById("api-token-input");
+  const pairTokenBtn = document.getElementById("pair-token-btn");
+  const pairStatusMsg = document.getElementById("pair-status-msg");
+  const togglePairBtn = document.getElementById("toggle-pair-btn");
   let activeTabIdForHud = null;
   let activeHudHidden = false;
   let lastHudQueriedTabId = null;
+  let currentApiToken = "";
+  let authRequiredState = false;
+  let pairingManuallyToggled = false;
+  const SERVER_CANDIDATES = ["http://127.0.0.1:4545", "http://127.0.0.1:5545"];
+  let activeServerUrl = SERVER_CANDIDATES[0];
+
+  function updateServerUrl(url) {
+    if (typeof url !== "string" || !SERVER_CANDIDATES.includes(url)) return;
+    activeServerUrl = url;
+    if (portLabel) {
+      portLabel.innerText = url.endsWith(":5545") ? "Daemon :5545" : "Daemon :4545";
+    }
+  }
 
   function renderHudToggle(available, hidden) {
     if (!toggleHudBtn) return;
@@ -663,6 +681,91 @@ document.addEventListener("DOMContentLoaded", () => {
     return `${m}m ${s < 10 ? "0" + s : s}s`;
   }
 
+  function knownDomainsForApp(appStr) {
+    const s = String(appStr || "").trim().toLowerCase();
+    if (!s) return [];
+    const base = s.split(/[\\/]/).pop() || s;
+    const baseNoExe = base.endsWith(".exe") ? base.slice(0, -4) : base;
+    const out = [];
+    for (const key of Object.keys(KNOWN_APP_DOMAINS)) {
+      const hit = key === "x"
+        ? (s === "x" || baseNoExe === "x")
+        : s.includes(key);
+      if (hit) {
+        for (const d of KNOWN_APP_DOMAINS[key]) out.push(d);
+      }
+    }
+    return out;
+  }
+
+  function cleanSiteOrKeywordItem(raw) {
+    let s = String(raw || "").trim().toLowerCase();
+    if (s.startsWith("https://")) s = s.slice(8);
+    else if (s.startsWith("http://")) s = s.slice(7);
+    else if (s.startsWith("webapp://")) s = s.slice(9);
+    while (s.startsWith("www.")) s = s.slice(4);
+    return s.replace(/\/+$/, "");
+  }
+
+  function normalizeDomainHost(rawHost) {
+    let h = String(rawHost || "").trim().toLowerCase();
+    while (h.startsWith("www.")) h = h.slice(4);
+    h = h.replace(/\.+$/, "");
+    if (!h) return "";
+    try {
+      const ascii = new URL("http://" + h).hostname.toLowerCase();
+      return ascii.replace(/^www\./, "").replace(/\.+$/, "");
+    } catch (_) {
+      return h;
+    }
+  }
+
+  function hostMatchesDomain(urlHost, targetDomain) {
+    const h = normalizeDomainHost(urlHost);
+    const d = normalizeDomainHost(targetDomain);
+    return !!h && !!d && (h === d || h.endsWith("." + d));
+  }
+
+  function isSiteDomainPattern(raw) {
+    const clean = cleanSiteOrKeywordItem(raw);
+    if (!clean || /\s/.test(clean)) return false;
+    const hostPart = clean.split(/[/?#]/)[0];
+    const atIdx = hostPart.lastIndexOf("@");
+    const noAuth = atIdx >= 0 ? hostPart.slice(atIdx + 1) : hostPart;
+    const host = noAuth.split(":")[0].replace(/\.+$/, "");
+    return host.includes(".") && !host.startsWith(".") && !host.endsWith(".");
+  }
+
+  function extractPatternHostAndPath(cleanPat) {
+    const slashIdx = cleanPat.indexOf("/");
+    const hostPort = slashIdx >= 0 ? cleanPat.slice(0, slashIdx) : cleanPat;
+    const rawPath = slashIdx >= 0 ? cleanPat.slice(slashIdx + 1) : "";
+    const beforeQueryHost = hostPort.split(/[?#]/)[0];
+    const atIdx = beforeQueryHost.lastIndexOf("@");
+    const noAuth = atIdx >= 0 ? beforeQueryHost.slice(atIdx + 1) : beforeQueryHost;
+    const targetHost = noAuth.split(":")[0].replace(/^www\./, "").replace(/\.+$/, "");
+    const targetPath = slashIdx >= 0
+      ? rawPath.split(/[?#]/)[0].replace(/^\/+|\/+$/g, "")
+      : "";
+    return { targetHost, targetPath, hasSlash: slashIdx >= 0 };
+  }
+
+  function matchesSiteOrKeyword(pat, parsedUrl, urlStr, titleStr = "") {
+    const clean = cleanSiteOrKeywordItem(pat);
+    if (!clean) return false;
+    const full = String(urlStr || "").trim().toLowerCase();
+    const titleLower = String(titleStr || "").toLowerCase();
+    if (isSiteDomainPattern(clean)) {
+      const urlHost = (parsedUrl.hostname || "").toLowerCase();
+      const { targetHost, targetPath, hasSlash } = extractPatternHostAndPath(clean);
+      if (!hostMatchesDomain(urlHost, targetHost)) return false;
+      if (!hasSlash || !targetPath) return true;
+      const urlPath = (parsedUrl.pathname || "").toLowerCase().replace(/^\/+|\/+$/g, "");
+      return urlPath === targetPath || urlPath.startsWith(targetPath + "/");
+    }
+    return (!!full && full.includes(clean)) || (!!titleLower && titleLower.includes(clean));
+  }
+
   function extractSitePatterns(site) {
     const out = new Set();
     const grp = parseGroupPatternData(site);
@@ -671,16 +774,21 @@ document.addEventListener("DOMContentLoaded", () => {
         const c = String(s).trim().toLowerCase();
         if (c) out.add(c);
       }
+      for (const k of grp.keywords || []) {
+        const c = String(k).trim().toLowerCase();
+        if (c) out.add(c);
+      }
       for (const app of grp.apps) {
-        const appName = String(app.name || "").trim().toLowerCase();
-        const appExec = String(app.exec || "").trim().toLowerCase();
-        for (const key of Object.keys(KNOWN_APP_DOMAINS)) {
-          if (appName.includes(key) || appExec.includes(key)) {
-            for (const d of KNOWN_APP_DOMAINS[key]) out.add(d);
-          }
-        }
+        const appName = typeof app === "string" ? app : String((app && app.name) || "");
+        const appExec = typeof app === "string" ? "" : String((app && app.exec) || "");
+        for (const d of knownDomainsForApp(appName)) out.add(d);
+        for (const d of knownDomainsForApp(appExec)) out.add(d);
       }
       return Array.from(out);
+    }
+    const type = String(site.targetType || "SITE").toUpperCase();
+    if (type === "APP") {
+      return knownDomainsForApp(site.displayName || site.entityId || "");
     }
     const raw = (site.pattern || "").trim();
     const list = raw
@@ -699,7 +807,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const currentActiveTab = tabs[0];
       const url = currentActiveTab.url || "";
 
-      if (!url.startsWith("http")) {
+      if (!/^https?:/i.test(url)) {
         tabStatusPill.innerText = "Guia Interna";
         tabStatusPill.style.color = "#8b949e";
         tabUrlText.innerText = url.substring(0, 40) || "Página em branco";
@@ -740,8 +848,7 @@ document.addEventListener("DOMContentLoaded", () => {
         for (const site of sites || []) {
           const patterns = extractSitePatterns(site);
           for (const pat of patterns) {
-            const clean = pat.replace("https://", "").replace("http://", "").replace("www.", "");
-            if (clean && (parsed.hostname.toLowerCase().includes(clean) || url.toLowerCase().includes(clean))) {
+            if (matchesSiteOrKeyword(pat, parsed, url, currentActiveTab.title || "")) {
               matched = site;
               break;
             }
@@ -901,8 +1008,95 @@ document.addEventListener("DOMContentLoaded", () => {
     container.innerHTML = html;
   }
 
+  function renderConnectionBadge(isConnected, authRequired) {
+    if (authRequired) {
+      statusBadge.innerText = "Parear token";
+      statusBadge.className = "badge badge-offline";
+    } else if (isConnected) {
+      statusBadge.innerText = "Conectado";
+      statusBadge.className = "badge badge-online";
+    } else {
+      statusBadge.innerText = "Desconectado";
+      statusBadge.className = "badge badge-offline";
+    }
+    if (pairingCard) {
+      if (authRequired) {
+        pairingCard.hidden = false;
+      } else if (isConnected && !pairingManuallyToggled) {
+        pairingCard.hidden = true;
+      }
+    }
+  }
+
+  function submitPairingToken() {
+    if (!apiTokenInput) return;
+    const token = String(apiTokenInput.value || "").trim();
+    if (!token) {
+      if (pairStatusMsg) {
+        pairStatusMsg.hidden = false;
+        pairStatusMsg.style.color = "#f85149";
+        pairStatusMsg.textContent = "Informe o token secreto do Chronos.";
+      }
+      return;
+    }
+    if (pairTokenBtn) pairTokenBtn.disabled = true;
+    chrome.runtime.sendMessage({ type: "SET_API_TOKEN", token }, (resp) => {
+      if (pairTokenBtn) pairTokenBtn.disabled = false;
+      if (chrome.runtime.lastError || !resp) {
+        if (pairStatusMsg) {
+          pairStatusMsg.hidden = false;
+          pairStatusMsg.style.color = "#f85149";
+          pairStatusMsg.textContent = "Falha ao salvar token na extensão.";
+        }
+        return;
+      }
+      currentApiToken = token;
+      authRequiredState = !!resp.authRequired;
+      const connected = !!resp.isConnected;
+      if (pairStatusMsg) {
+        pairStatusMsg.hidden = false;
+        pairStatusMsg.style.color = connected ? "#3fb950" : "#f85149";
+        pairStatusMsg.textContent = connected
+          ? "Token pareado e conectado."
+          : (authRequiredState ? "Token recusado (401)." : "Token salvo; daemon offline.");
+      }
+      if (connected) {
+        pairingManuallyToggled = false;
+      }
+      renderConnectionBadge(connected, authRequiredState);
+      fetchStatus();
+    });
+  }
+
+  if (pairTokenBtn) {
+    pairTokenBtn.addEventListener("click", submitPairingToken);
+  }
+  if (apiTokenInput) {
+    apiTokenInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitPairingToken();
+      }
+    });
+  }
+  if (togglePairBtn && pairingCard) {
+    togglePairBtn.addEventListener("click", () => {
+      pairingManuallyToggled = pairingCard.hidden;
+      pairingCard.hidden = !pairingCard.hidden;
+      if (!pairingCard.hidden && apiTokenInput && currentApiToken && !apiTokenInput.value) {
+        apiTokenInput.value = currentApiToken;
+      }
+    });
+  }
+
   function applyStatusPayload(payload) {
     if (!payload || typeof payload !== "object") return;
+    if (typeof payload.apiToken === "string" && payload.apiToken) {
+      currentApiToken = payload.apiToken;
+    }
+    if (typeof payload.authRequired === "boolean") {
+      authRequiredState = payload.authRequired;
+    }
     if (payload.tagDisplayMap && typeof payload.tagDisplayMap === "object") {
       tagDisplayMap = Object.assign({}, tagDisplayMap, payload.tagDisplayMap);
     }
@@ -925,14 +1119,11 @@ document.addEventListener("DOMContentLoaded", () => {
     if (Array.isArray(payload.sites)) {
       localSites = payload.sites;
     }
-    const isConnected = !!payload.isConnected;
-    if (isConnected) {
-      statusBadge.innerText = "Conectado";
-      statusBadge.className = "badge badge-online";
-    } else {
-      statusBadge.innerText = "Desconectado";
-      statusBadge.className = "badge badge-offline";
+    if (payload.serverUrl) {
+      updateServerUrl(payload.serverUrl);
     }
+    const isConnected = !!payload.isConnected;
+    renderConnectionBadge(isConnected, authRequiredState);
     renderSites(localSites, isConnected);
   }
 
@@ -941,6 +1132,12 @@ document.addEventListener("DOMContentLoaded", () => {
       if (globalThis.ChronosI18n) {
         globalThis.ChronosI18n.setLang((response && response.primaryLanguage) || "pt-BR");
         globalThis.ChronosI18n.observe(document.body);
+      }
+      if (response && typeof response.apiToken === "string" && response.apiToken) {
+        currentApiToken = response.apiToken;
+      }
+      if (response && typeof response.authRequired === "boolean") {
+        authRequiredState = response.authRequired;
       }
       let isConnected = response && response.isConnected;
       let sites = response && response.sites ? response.sites : [];
@@ -962,14 +1159,33 @@ document.addEventListener("DOMContentLoaded", () => {
           renderAllLauncherLists();
         }
       }
+      if (response && response.serverUrl) {
+        updateServerUrl(response.serverUrl);
+      }
       if (response && response.focusFilters) {
         updateFilterCheckboxes(response.focusFilters);
       }
 
       if (!isConnected || sites.length === 0) {
         try {
-          const res = await fetch("http://127.0.0.1:4545/api/status");
-          if (res.ok) {
+          const headers = currentApiToken ? { Authorization: `Bearer ${currentApiToken}` } : {};
+          const candidates = [
+            activeServerUrl,
+            ...SERVER_CANDIDATES.filter((c) => c !== activeServerUrl),
+          ];
+          let res = null;
+          for (const candidate of candidates) {
+            try {
+              res = await fetch(`${candidate}/api/status`, { headers });
+              updateServerUrl(candidate);
+              break;
+            } catch (_) {}
+          }
+          if (res && res.status === 401) {
+            authRequiredState = true;
+            isConnected = false;
+          } else if (res.ok) {
+            authRequiredState = false;
             const data = await res.json();
             isConnected = true;
             sites = data.sites || [];
@@ -995,13 +1211,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       localSites = sites;
 
-      if (isConnected) {
-        statusBadge.innerText = "Conectado";
-        statusBadge.className = "badge badge-online";
-      } else {
-        statusBadge.innerText = "Desconectado";
-        statusBadge.className = "badge badge-offline";
-      }
+      renderConnectionBadge(isConnected, authRequiredState);
 
       renderSites(localSites, isConnected);
     });

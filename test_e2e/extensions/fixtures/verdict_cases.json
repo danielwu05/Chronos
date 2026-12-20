@@ -1,0 +1,666 @@
+{
+  "schemaVersion": 1,
+  "description": "Tabela unica de casos de veredito (API /api/check, Proxy HTTPS MITM, Extensoes Chrome/Firefox e futura base de Acessibilidade Android).",
+  "cases": [
+    {
+      "id": "SMOKE-ALLOW",
+      "smoke": true,
+      "category": "rule",
+      "title": "Regra SITE com cota disponivel permite acesso na API, no proxy HTTPS e na extensao",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "smoke_allow",
+          "displayName": "Allow Local",
+          "targetType": "SITE",
+          "pattern": "allow.local",
+          "dailyQuotaSeconds": 1800,
+          "consumedSeconds": 0,
+          "completelyBlocked": false,
+          "breathSeconds": 0
+        }
+      ],
+      "request": {
+        "url": "https://allow.local/index.html",
+        "host": "allow.local",
+        "path": "/index.html"
+      },
+      "expected": {
+        "apiCheck": {
+          "blocked": false,
+          "entityId": "smoke_allow",
+          "dailyQuotaSeconds": 1800,
+          "remainingSeconds": 1800,
+          "requiresBreath": false
+        },
+        "proxyHttps": {
+          "action": "allow",
+          "status": 200,
+          "bodyContains": "OK:allow.local:/index.html"
+        },
+        "extension": {
+          "action": "allow"
+        }
+      }
+    },
+    {
+      "id": "SMOKE-BLOCK-TOTAL",
+      "smoke": true,
+      "category": "rule",
+      "title": "Regra SITE com bloqueio total bloqueia na API, redireciona no proxy HTTPS para /blocked e redireciona na extensao",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "smoke_block",
+          "displayName": "Block Local",
+          "targetType": "SITE",
+          "pattern": "blocked.local",
+          "dailyQuotaSeconds": 1800,
+          "consumedSeconds": 0,
+          "completelyBlocked": true,
+          "breathSeconds": 0
+        }
+      ],
+      "request": {
+        "url": "https://blocked.local/watch",
+        "host": "blocked.local",
+        "path": "/watch"
+      },
+      "expected": {
+        "apiCheck": {
+          "blocked": true,
+          "entityId": "smoke_block",
+          "requiresBreath": false
+        },
+        "proxyHttps": {
+          "action": "redirect_blocked",
+          "status": 302,
+          "locationPath": "/blocked",
+          "locationEntityId": "smoke_block"
+        },
+        "extension": {
+          "action": "redirect_blocked",
+          "entityParam": "smoke_block"
+        }
+      }
+    },
+    {
+      "id": "SMOKE-ADULT-BLOCK",
+      "smoke": true,
+      "category": "adult",
+      "title": "Filtro adulto ativo bloqueia dominio adulto conhecido na API, no proxy HTTPS e na extensao",
+      "adultFilter": { "enabled": true, "useDomainList": true, "safeSearch": true },
+      "rules": [],
+      "request": {
+        "url": "https://pornhub.com/",
+        "host": "pornhub.com",
+        "path": "/"
+      },
+      "expected": {
+        "apiCheck": {
+          "blocked": true,
+          "entityId": "adult_filter",
+          "targetType": "ADULT"
+        },
+        "proxyHttps": {
+          "action": "redirect_blocked",
+          "status": 302,
+          "locationPath": "/blocked",
+          "locationEntityId": "adult_filter"
+        },
+        "extension": {
+          "action": "redirect_blocked",
+          "entityParam": "adult_filter"
+        }
+      }
+    },
+    {
+      "id": "V-SITE-ALLOW",
+      "category": "verdict",
+      "title": "Regra SITE com cota disponivel e sem bloqueio permite acesso",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_allow",
+          "displayName": "Allow",
+          "targetType": "SITE",
+          "pattern": "allow.local",
+          "dailyQuotaSeconds": 1800,
+          "consumedSeconds": 0,
+          "completelyBlocked": false,
+          "breathSeconds": 0
+        }
+      ],
+      "request": { "url": "https://allow.local/page", "host": "allow.local", "path": "/page" },
+      "expected": {
+        "apiCheck": { "blocked": false, "entityId": "v_allow", "remainingSeconds": 1800 },
+        "proxyHttps": { "action": "allow", "status": 200, "bodyContains": "OK:allow.local:/page" },
+        "extension": { "action": "allow" }
+      }
+    },
+    {
+      "id": "V-SITE-TOTAL",
+      "category": "verdict",
+      "title": "Regra SITE com is_blocked_completely=1 bloqueia raiz e subdominio",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_total",
+          "displayName": "Total",
+          "targetType": "SITE",
+          "pattern": "blocked.local",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": true
+        }
+      ],
+      "request": { "url": "https://sub.blocked.local/x", "host": "sub.blocked.local", "path": "/x" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_total" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_total" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_total" }
+      }
+    },
+    {
+      "id": "V-SITE-BOUNDARY",
+      "category": "verdict",
+      "title": "Dominios parecidos (notexample.com, example.com.evil.org) nao casam regra example.com",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_bound",
+          "displayName": "Example",
+          "targetType": "SITE",
+          "pattern": "example.com",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": true
+        }
+      ],
+      "request": { "url": "https://notexample.com/", "host": "notexample.com", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": false, "matched": false },
+        "proxyHttps": { "action": "allow", "status": 200, "bodyContains": "OK:notexample.com:/" },
+        "extension": { "action": "allow" }
+      }
+    },
+    {
+      "id": "V-QUOTA-ZERO",
+      "category": "verdict",
+      "title": "Regra SITE com cota esgotada bloqueia com remainingSeconds=0",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_quota",
+          "displayName": "Quota",
+          "targetType": "SITE",
+          "pattern": "quota.local",
+          "dailyQuotaSeconds": 600,
+          "consumedSeconds": 600,
+          "completelyBlocked": false
+        }
+      ],
+      "request": { "url": "https://quota.local/", "host": "quota.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_quota", "remainingSeconds": 0 },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_quota" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_quota" }
+      }
+    },
+    {
+      "id": "V-KEYWORD",
+      "category": "verdict",
+      "title": "Regra KEYWORD casando em path/query bloqueia na API, Proxy e Extensao",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_kw",
+          "displayName": "Jogos",
+          "targetType": "KEYWORD",
+          "pattern": "jogos",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": true
+        }
+      ],
+      "request": { "url": "https://news.local/a?q=jogos", "host": "news.local", "path": "/a?q=jogos" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_kw", "targetType": "KEYWORD" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_kw" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_kw" }
+      }
+    },
+    {
+      "id": "V-GROUP-SITE",
+      "category": "verdict",
+      "title": "Regra SITE_GROUP com multiplos dominios retorna mesmo entityId bloqueado",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_grp",
+          "displayName": "Group",
+          "targetType": "SITE_GROUP",
+          "pattern": "a.local,b.local",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": true
+        }
+      ],
+      "request": { "url": "https://b.local/feed", "host": "b.local", "path": "/feed" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_grp", "targetType": "SITE_GROUP" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_grp" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_grp" }
+      }
+    },
+    {
+      "id": "V-APP-KNOWN-DOMAINS",
+      "category": "verdict",
+      "title": "Regra GROUP para app conhecido (youtube) bloqueia dominios mapeados",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "youtube",
+          "displayName": "YouTube",
+          "targetType": "GROUP",
+          "pattern": "youtube",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": true
+        }
+      ],
+      "request": { "url": "https://www.youtube.com/watch?v=1", "host": "www.youtube.com", "path": "/watch?v=1" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "youtube" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "youtube" },
+        "extension": { "action": "redirect_blocked", "entityParam": "youtube" }
+      }
+    },
+    {
+      "id": "V-WHITELIST-OVERRIDE",
+      "category": "verdict",
+      "title": "Host na whitelist de produtividade ignora regra/keyword bloqueada",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_wl_kw",
+          "displayName": "Docs",
+          "targetType": "KEYWORD",
+          "pattern": "docs",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": true
+        }
+      ],
+      "request": { "url": "https://docs.python.local/guide", "host": "docs.python.local", "path": "/guide" },
+      "expected": {
+        "apiCheck": { "blocked": false, "whitelisted": true },
+        "proxyHttps": { "action": "allow", "status": 200, "bodyContains": "OK:docs.python.local:/guide" },
+        "extension": { "action": "allow" }
+      }
+    },
+    {
+      "id": "V-SELF-GUARD",
+      "category": "verdict",
+      "title": "URL do proprio Chronos nunca bloqueia mesmo sob regra/keyword",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_self_kw",
+          "displayName": "Blocked KW",
+          "targetType": "KEYWORD",
+          "pattern": "blocked",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": true
+        }
+      ],
+      "request": { "url": "http://127.0.0.1:4545/blocked?entity=x", "host": "127.0.0.1", "path": "/blocked?entity=x" },
+      "expected": {
+        "apiCheck": { "blocked": false, "matched": false },
+        "proxyHttps": { "action": "allow", "status": 200 },
+        "extension": { "action": "allow" }
+      }
+    },
+    {
+      "id": "V-NORM-CASE-PCT",
+      "category": "verdict",
+      "title": "Host em maiusculas e percent-encoding no path nao burlam bloqueio",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_norm_case",
+          "displayName": "Case",
+          "targetType": "SITE",
+          "pattern": "blocked.local",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": true
+        }
+      ],
+      "request": { "url": "https://WWW.BLOCKED.LOCAL/%50ath", "host": "www.blocked.local", "path": "/%50ath" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_norm_case" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_norm_case" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_norm_case" }
+      }
+    },
+    {
+      "id": "V-NORM-TRAILING-DOT",
+      "category": "verdict",
+      "title": "Host com ponto final (example.com.) normaliza para mesmo veredito sem bypass",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_dot",
+          "displayName": "Dot",
+          "targetType": "SITE",
+          "pattern": "example.com",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": true
+        }
+      ],
+      "request": { "url": "https://example.com./", "host": "example.com.", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_dot" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_dot" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_dot" }
+      }
+    },
+    {
+      "id": "V-SCHED-OUTSIDE",
+      "category": "verdict",
+      "title": "Regra SITE fora da janela permitida bloqueia na API, Proxy e Extensao",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_sched_out",
+          "displayName": "Sched Out",
+          "targetType": "SITE",
+          "pattern": "schedout.local",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": false
+        }
+      ],
+      "request": { "url": "https://schedout.local/", "host": "schedout.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_sched_out" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_sched_out" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_sched_out" }
+      }
+    },
+    {
+      "id": "V-SCHED-INSIDE",
+      "category": "verdict",
+      "title": "Regra SITE dentro da janela permitida com cota > 0 permite acesso",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_sched_in",
+          "displayName": "Sched In",
+          "targetType": "SITE",
+          "pattern": "schedin.local",
+          "dailyQuotaSeconds": 1800,
+          "completelyBlocked": false
+        }
+      ],
+      "request": { "url": "https://schedin.local/", "host": "schedin.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": false, "entityId": "v_sched_in", "remainingSeconds": 1800 },
+        "proxyHttps": { "action": "allow", "status": 200, "bodyContains": "OK:schedin.local:/" },
+        "extension": { "action": "allow" }
+      }
+    },
+    {
+      "id": "V-SCHED-OVERNIGHT",
+      "category": "verdict",
+      "title": "Janela cruzando meia-noite (22:00-06:00) bloqueia fora da faixa",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_sched_night",
+          "displayName": "Overnight",
+          "targetType": "SITE",
+          "pattern": "night.local",
+          "dailyQuotaSeconds": 1800
+        }
+      ],
+      "request": { "url": "https://night.local/", "host": "night.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_sched_night" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_sched_night" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_sched_night" }
+      }
+    },
+    {
+      "id": "V-TZ-SCHED-LOCKED",
+      "category": "verdict",
+      "title": "Janela segue tz_locked independente do TZ do sistema",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_tz_sched",
+          "displayName": "TZ Sched",
+          "targetType": "SITE",
+          "pattern": "tzsched.local",
+          "dailyQuotaSeconds": 1800
+        }
+      ],
+      "request": { "url": "https://tzsched.local/", "host": "tzsched.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_tz_sched" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_tz_sched" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_tz_sched" }
+      }
+    },
+    {
+      "id": "V-TZ-TODAY-BOUNDS",
+      "category": "verdict",
+      "title": "Limites de hoje seguem tz_locked (uso de ontem nao zera cota de hoje)",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_tz_bounds",
+          "displayName": "TZ Bounds",
+          "targetType": "SITE",
+          "pattern": "tzbounds.local",
+          "dailyQuotaSeconds": 1800
+        }
+      ],
+      "request": { "url": "https://tzbounds.local/", "host": "tzbounds.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": false, "entityId": "v_tz_bounds", "remainingSeconds": 1800 },
+        "proxyHttps": { "action": "allow", "status": 200, "bodyContains": "OK:tzbounds.local:/" },
+        "extension": { "action": "allow" }
+      }
+    },
+    {
+      "id": "V-POMO-FOCUS",
+      "category": "verdict",
+      "title": "Pomodoro em Focus bloqueia regra com cota disponivel e motivo focus",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_pomo",
+          "displayName": "Pomo",
+          "targetType": "SITE",
+          "pattern": "pomo.local",
+          "dailyQuotaSeconds": 1800
+        }
+      ],
+      "request": { "url": "https://pomo.local/", "host": "pomo.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "v_pomo", "blockReason": "focus", "focusEndsAt": 1999999999 },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "v_pomo" },
+        "extension": { "action": "redirect_blocked", "entityParam": "v_pomo", "reasonParam": "focus" }
+      }
+    },
+    {
+      "id": "V-BREATH-API-REQ",
+      "category": "breath",
+      "title": "Regra com breath_seconds=10 sem graca retorna requiresBreath=true e abre breath.html",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_breath",
+          "displayName": "Breath",
+          "targetType": "SITE",
+          "pattern": "breath.local",
+          "dailyQuotaSeconds": 1800,
+          "breathSeconds": 10
+        }
+      ],
+      "request": { "url": "https://breath.local/", "host": "breath.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": false, "entityId": "v_breath", "requiresBreath": true, "breathSeconds": 10, "breathGraceUntil": null },
+        "proxyHttps": { "action": "allow", "status": 200 },
+        "extension": { "action": "redirect_breath", "entityParam": "v_breath" }
+      }
+    },
+    {
+      "id": "V-BREATH-PROXY-L",
+      "category": "breath",
+      "title": "Navegacao doc HTTPS p/ regra com requiresBreath=true (bug conhecido BREATH-PROXY-L no proxy; extensao abre breath.html)",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "v_breath_proxy",
+          "displayName": "Breath Proxy",
+          "targetType": "SITE",
+          "pattern": "breathproxy.local",
+          "dailyQuotaSeconds": 1800,
+          "breathSeconds": 10
+        }
+      ],
+      "request": { "url": "https://breathproxy.local/", "host": "breathproxy.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": false, "entityId": "v_breath_proxy", "requiresBreath": true, "breathSeconds": 10 },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/breath", "locationEntityId": "v_breath_proxy" },
+        "extension": { "action": "redirect_breath", "entityParam": "v_breath_proxy" }
+      }
+    },
+    {
+      "id": "B-BREATH-COMPLETE-OK",
+      "category": "breath",
+      "title": "Apos concluir respiro, graca ativa libera acesso sem redirecionar",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "b_ok",
+          "displayName": "Breath OK",
+          "targetType": "SITE",
+          "pattern": "breathok.local",
+          "dailyQuotaSeconds": 1800,
+          "breathSeconds": 10
+        }
+      ],
+      "request": { "url": "https://breathok.local/", "host": "breathok.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": false, "entityId": "b_ok", "requiresBreath": false, "breathSeconds": 10, "breathGraceOffsetSeconds": 300 },
+        "proxyHttps": { "action": "allow", "status": 200 },
+        "extension": { "action": "allow" }
+      }
+    },
+    {
+      "id": "B-BREATH-GRACE-EXPIRED",
+      "category": "breath",
+      "title": "Apos expirar tolerancia do respiro, volta requiresBreath=true",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "b_exp",
+          "displayName": "Breath Exp",
+          "targetType": "SITE",
+          "pattern": "breathexp.local",
+          "dailyQuotaSeconds": 1800,
+          "breathSeconds": 10
+        }
+      ],
+      "request": { "url": "https://breathexp.local/", "host": "breathexp.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": false, "entityId": "b_exp", "requiresBreath": true, "breathSeconds": 10, "breathGraceUntil": null },
+        "proxyHttps": { "action": "allow", "status": 200 },
+        "extension": { "action": "redirect_breath", "entityParam": "b_exp" }
+      }
+    },
+    {
+      "id": "V-ADULT-DOMAIN",
+      "category": "adult",
+      "title": "Filtro adulto ativo bloqueia pornhub.com na API, Proxy e Extensao",
+      "adultFilter": { "enabled": true, "useDomainList": true, "safeSearch": false },
+      "rules": [],
+      "request": { "url": "https://pornhub.com/", "host": "pornhub.com", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "adult_filter", "targetType": "ADULT" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "adult_filter" },
+        "extension": { "action": "redirect_blocked", "entityParam": "adult_filter" }
+      }
+    },
+    {
+      "id": "V-ADULT-ALLOWLIST",
+      "category": "adult",
+      "title": "Allowlist do filtro adulto libera dominio permitido sem furar regras proprias",
+      "adultFilter": { "enabled": true, "useDomainList": true, "safeSearch": false },
+      "rules": [],
+      "request": { "url": "https://m.pornhub.com/", "host": "m.pornhub.com", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": false, "matched": false },
+        "proxyHttps": { "action": "allow", "status": 200 },
+        "extension": { "action": "allow" }
+      }
+    },
+    {
+      "id": "V-ADULT-BEATS-WHITELIST",
+      "category": "adult",
+      "title": "Filtro adulto roda antes da whitelist de produtividade",
+      "adultFilter": { "enabled": true, "useDomainList": true, "safeSearch": false },
+      "rules": [],
+      "request": { "url": "https://pornhub.com/", "host": "pornhub.com", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": true, "entityId": "adult_filter", "targetType": "ADULT" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/blocked", "locationEntityId": "adult_filter" },
+        "extension": { "action": "redirect_blocked", "entityParam": "adult_filter" }
+      }
+    },
+    {
+      "id": "V-SAFESEARCH-REDIR",
+      "category": "adult",
+      "title": "SafeSearch redireciona busca Google sem filtro para safe=active",
+      "adultFilter": { "enabled": true, "useDomainList": false, "safeSearch": true },
+      "rules": [],
+      "request": { "url": "https://www.google.com/search?q=linux", "host": "www.google.com", "path": "/search?q=linux" },
+      "expected": {
+        "apiCheck": { "blocked": false, "safeSearchRedirect": "https://www.google.com/search?q=linux&safe=active" },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "safe=active" },
+        "extension": { "action": "redirect_url", "targetUrl": "https://www.google.com/search?q=linux&safe=active" }
+      }
+    },
+    {
+      "id": "V-YT-FOCUS-SHORTS",
+      "category": "focus",
+      "title": "YouTube Shorts com yt_block_shorts=true redireciona no Proxy; Watch recebe HUD",
+      "adultFilter": { "enabled": false },
+      "rules": [],
+      "request": { "url": "https://www.youtube.com/shorts/abc", "host": "www.youtube.com", "path": "/shorts/abc" },
+      "expected": {
+        "apiCheck": { "blocked": false, "matched": false },
+        "proxyHttps": { "action": "redirect_blocked", "status": 302, "locationPath": "/" },
+        "extension": { "action": "allow" }
+      }
+    },
+    {
+      "id": "T-TOKEN-USE-OK",
+      "category": "token",
+      "title": "Regra esgotada apos uso de token de emergencia volta a blocked=false",
+      "adultFilter": { "enabled": false },
+      "rules": [
+        {
+          "entityId": "t_ok",
+          "displayName": "Token OK",
+          "targetType": "SITE",
+          "pattern": "tokenok.local",
+          "dailyQuotaSeconds": 600,
+          "consumedSeconds": 600
+        }
+      ],
+      "request": { "url": "https://tokenok.local/", "host": "tokenok.local", "path": "/" },
+      "expected": {
+        "apiCheck": { "blocked": false, "entityId": "t_ok", "emergencyTokensRemaining": 1 },
+        "proxyHttps": { "action": "allow", "status": 200 },
+        "extension": { "action": "allow" }
+      }
+    }
+  ]
+}

@@ -1,21 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
+import '../l10n/app_localizations.dart';
 import '../theme/chronos_icons.dart';
 import '../theme/theme_context.dart';
 
 class RuleIconChoice {
   final String name;
-  final String label;
+  final String Function(AppLocalizations tr) labelBuilder;
   final String category;
   final IconData icon;
 
   const RuleIconChoice({
     required this.name,
-    required this.label,
+    required this.labelBuilder,
     required this.category,
     required this.icon,
   });
+
+  String localizedLabel(AppLocalizations tr) => labelBuilder(tr);
 
   Object iconForStyle([PhosphorIconsStyle style = PhosphorIconsStyle.regular]) =>
       styledPhosphorIcon(icon, style);
@@ -28,31 +31,31 @@ final List<RuleIconChoice> kRuleIconChoices = [
   // Jogos & Entretenimento
   RuleIconChoice(
     name: 'gameController',
-    label: 'Jogos / Console',
+    labelBuilder: (tr) => tr.iconeJogosConsole,
     category: 'Jogos',
     icon: PhosphorIcons.gameController,
   ),
   RuleIconChoice(
     name: 'alien',
-    label: 'Fliperama / Sci-Fi',
+    labelBuilder: (tr) => tr.iconeFliperamaSciFi,
     category: 'Jogos',
     icon: PhosphorIcons.alien,
   ),
   RuleIconChoice(
     name: 'diceSix',
-    label: 'Cassino / Sorte',
+    labelBuilder: (tr) => tr.iconeCassinoSorte,
     category: 'Jogos',
     icon: PhosphorIcons.diceSix,
   ),
   RuleIconChoice(
     name: 'robot',
-    label: 'Robôs / IA',
+    labelBuilder: (tr) => tr.iconeRobosIa,
     category: 'Jogos',
     icon: PhosphorIcons.robot,
   ),
   RuleIconChoice(
     name: 'puzzlePiece',
-    label: 'Puzzle / Passatempo',
+    labelBuilder: (tr) => tr.iconePuzzlePassatempo,
     category: 'Jogos',
     icon: PhosphorIcons.puzzlePiece,
   ),
@@ -60,31 +63,31 @@ final List<RuleIconChoice> kRuleIconChoices = [
   // Vídeo & Streaming
   RuleIconChoice(
     name: 'filmStrip',
-    label: 'Cinema / Filmes',
+    labelBuilder: (tr) => tr.iconeCinemaFilmes,
     category: 'Vídeo',
     icon: PhosphorIcons.filmStrip,
   ),
   RuleIconChoice(
     name: 'television',
-    label: 'TV / Séries',
+    labelBuilder: (tr) => tr.iconeTvSeries,
     category: 'Vídeo',
     icon: PhosphorIcons.television,
   ),
   RuleIconChoice(
     name: 'playCircle',
-    label: 'Vídeo / Player',
+    labelBuilder: (tr) => tr.iconeVideoPlayer,
     category: 'Vídeo',
     icon: PhosphorIcons.playCircle,
   ),
   RuleIconChoice(
     name: 'monitorPlay',
-    label: 'Streaming ao vivo',
+    labelBuilder: (tr) => tr.iconeStreamingAoVivo,
     category: 'Vídeo',
     icon: PhosphorIcons.monitorPlay,
   ),
   RuleIconChoice(
     name: 'youtubeLogo',
-    label: 'YouTube',
+    labelBuilder: (tr) => tr.iconeYoutube,
     category: 'Vídeo',
     icon: PhosphorIcons.youtubeLogo,
   ),
@@ -92,37 +95,37 @@ final List<RuleIconChoice> kRuleIconChoices = [
   // Redes Sociais & Web
   RuleIconChoice(
     name: 'globe',
-    label: 'Web / Navegador',
+    labelBuilder: (tr) => tr.iconeWebNavegador,
     category: 'Social',
     icon: PhosphorIcons.globe,
   ),
   RuleIconChoice(
     name: 'shareNetwork',
-    label: 'Redes Sociais',
+    labelBuilder: (tr) => tr.iconeRedesSociais,
     category: 'Social',
     icon: PhosphorIcons.shareNetwork,
   ),
   RuleIconChoice(
     name: 'camera',
-    label: 'Fotos / Instagram',
+    labelBuilder: (tr) => tr.iconeFotosInstagram,
     category: 'Social',
     icon: PhosphorIcons.camera,
   ),
   RuleIconChoice(
     name: 'thumbsUp',
-    label: 'Curtidas / Reações',
+    labelBuilder: (tr) => tr.iconeCurtidasReacoes,
     category: 'Social',
     icon: PhosphorIcons.thumbsUp,
   ),
   RuleIconChoice(
     name: 'hash',
-    label: 'Hashtag / Tendências',
+    labelBuilder: (tr) => tr.iconeHashtagTendencias,
     category: 'Social',
     icon: PhosphorIcons.hash,
   ),
   RuleIconChoice(
     name: 'at',
-    label: 'Mencione / Usuários',
+    labelBuilder: (tr) => tr.iconeMencioneUsuarios,
     category: 'Social',
     icon: PhosphorIcons.at,
   ),
@@ -130,25 +133,25 @@ final List<RuleIconChoice> kRuleIconChoices = [
   // Chat & Comunicação
   RuleIconChoice(
     name: 'chatCenteredText',
-    label: 'Chat / Mensagens',
+    labelBuilder: (tr) => tr.iconeChatMensagens,
     category: 'Mensagens',
     icon: PhosphorIcons.chatCenteredText,
   ),
   RuleIconChoice(
     name: 'chatsTeardrop',
-    label: 'Fóruns / Conversas',
+    labelBuilder: (tr) => tr.iconeForunsConversas,
     category: 'Mensagens',
     icon: PhosphorIcons.chatsTeardrop,
   ),
   RuleIconChoice(
     name: 'envelope',
-    label: 'E-mail / Notificações',
+    labelBuilder: (tr) => tr.iconeEmailNotificacoes,
     category: 'Mensagens',
     icon: PhosphorIcons.envelope,
   ),
   RuleIconChoice(
     name: 'phone',
-    label: 'Chamadas / Voz',
+    labelBuilder: (tr) => tr.iconeChamadasVoz,
     category: 'Mensagens',
     icon: PhosphorIcons.phone,
   ),
@@ -156,31 +159,31 @@ final List<RuleIconChoice> kRuleIconChoices = [
   // Estudo & Pesquisa
   RuleIconChoice(
     name: 'graduationCap',
-    label: 'Aulas / Faculdade',
+    labelBuilder: (tr) => tr.iconeAulasFaculdade,
     category: 'Estudo',
     icon: PhosphorIcons.graduationCap,
   ),
   RuleIconChoice(
     name: 'bookOpen',
-    label: 'Leitura / Livros',
+    labelBuilder: (tr) => tr.iconeLeituraLivros,
     category: 'Estudo',
     icon: PhosphorIcons.bookOpen,
   ),
   RuleIconChoice(
     name: 'books',
-    label: 'Biblioteca',
+    labelBuilder: (tr) => tr.iconeBiblioteca,
     category: 'Estudo',
     icon: PhosphorIcons.books,
   ),
   RuleIconChoice(
     name: 'brain',
-    label: 'Pesquisa / Mente',
+    labelBuilder: (tr) => tr.iconePesquisaMente,
     category: 'Estudo',
     icon: PhosphorIcons.brain,
   ),
   RuleIconChoice(
     name: 'calculator',
-    label: 'Cálculo / Exatas',
+    labelBuilder: (tr) => tr.iconeCalculoExatas,
     category: 'Estudo',
     icon: PhosphorIcons.calculator,
   ),
@@ -188,43 +191,43 @@ final List<RuleIconChoice> kRuleIconChoices = [
   // Trabalho & Produtividade
   RuleIconChoice(
     name: 'briefcase',
-    label: 'Trabalho / Negócios',
+    labelBuilder: (tr) => tr.iconeTrabalhoNegocios,
     category: 'Trabalho',
     icon: PhosphorIcons.briefcase,
   ),
   RuleIconChoice(
     name: 'desktop',
-    label: 'Computador / Monitor',
+    labelBuilder: (tr) => tr.iconeComputadorMonitor,
     category: 'Trabalho',
     icon: PhosphorIcons.desktop,
   ),
   RuleIconChoice(
     name: 'laptop',
-    label: 'Notebook',
+    labelBuilder: (tr) => tr.iconeNotebook,
     category: 'Trabalho',
     icon: PhosphorIcons.laptop,
   ),
   RuleIconChoice(
     name: 'terminalWindow',
-    label: 'Terminal / CLI',
+    labelBuilder: (tr) => tr.iconeTerminalCli,
     category: 'Trabalho',
     icon: PhosphorIcons.terminalWindow,
   ),
   RuleIconChoice(
     name: 'code',
-    label: 'Programação / Código',
+    labelBuilder: (tr) => tr.iconeProgramacaoCodigo,
     category: 'Trabalho',
     icon: PhosphorIcons.code,
   ),
   RuleIconChoice(
     name: 'wrench',
-    label: 'Ferramentas / Suporte',
+    labelBuilder: (tr) => tr.iconeFerramentasSuporte,
     category: 'Trabalho',
     icon: PhosphorIcons.wrench,
   ),
   RuleIconChoice(
     name: 'notepad',
-    label: 'Notas / Redação',
+    labelBuilder: (tr) => tr.iconeNotasRedacao,
     category: 'Trabalho',
     icon: PhosphorIcons.notepad,
   ),
@@ -232,31 +235,31 @@ final List<RuleIconChoice> kRuleIconChoices = [
   // Música & Áudio
   RuleIconChoice(
     name: 'musicNotes',
-    label: 'Música',
+    labelBuilder: (tr) => tr.iconeMusica,
     category: 'Áudio',
     icon: PhosphorIcons.musicNotes,
   ),
   RuleIconChoice(
     name: 'headphones',
-    label: 'Fones / Áudio',
+    labelBuilder: (tr) => tr.iconeFonesAudio,
     category: 'Áudio',
     icon: PhosphorIcons.headphones,
   ),
   RuleIconChoice(
     name: 'radio',
-    label: 'Rádio / Notícias',
+    labelBuilder: (tr) => tr.iconeRadioNoticias,
     category: 'Áudio',
     icon: PhosphorIcons.radio,
   ),
   RuleIconChoice(
     name: 'broadcast',
-    label: 'Podcasts',
+    labelBuilder: (tr) => tr.iconePodcasts,
     category: 'Áudio',
     icon: PhosphorIcons.broadcast,
   ),
   RuleIconChoice(
     name: 'waveform',
-    label: 'Voz / Som',
+    labelBuilder: (tr) => tr.iconeVozSom,
     category: 'Áudio',
     icon: PhosphorIcons.waveform,
   ),
@@ -264,25 +267,25 @@ final List<RuleIconChoice> kRuleIconChoices = [
   // Compras & Finanças
   RuleIconChoice(
     name: 'shoppingCart',
-    label: 'Carrinho / E-commerce',
+    labelBuilder: (tr) => tr.iconeCarrinhoEcommerce,
     category: 'Compras',
     icon: PhosphorIcons.shoppingCart,
   ),
   RuleIconChoice(
     name: 'shoppingBag',
-    label: 'Sacola / Varejo',
+    labelBuilder: (tr) => tr.iconeSacolaVarejo,
     category: 'Compras',
     icon: PhosphorIcons.shoppingBag,
   ),
   RuleIconChoice(
     name: 'storefront',
-    label: 'Lojas / Vitrine',
+    labelBuilder: (tr) => tr.iconeLojasVitrine,
     category: 'Compras',
     icon: PhosphorIcons.storefront,
   ),
   RuleIconChoice(
     name: 'creditCard',
-    label: 'Cartão / Finanças',
+    labelBuilder: (tr) => tr.iconeCartaoFinancas,
     category: 'Compras',
     icon: PhosphorIcons.creditCard,
   ),
@@ -290,73 +293,73 @@ final List<RuleIconChoice> kRuleIconChoices = [
   // Notícias, Foco & Bem-Estar
   RuleIconChoice(
     name: 'newspaper',
-    label: 'Notícias / Imprensa',
+    labelBuilder: (tr) => tr.iconeNoticiasImprensa,
     category: 'Vida',
     icon: PhosphorIcons.newspaper,
   ),
   RuleIconChoice(
     name: 'article',
-    label: 'Artigos / Textos',
+    labelBuilder: (tr) => tr.iconeArtigosTextos,
     category: 'Vida',
     icon: PhosphorIcons.article,
   ),
   RuleIconChoice(
     name: 'timer',
-    label: 'Cronômetro / Pomodoro',
+    labelBuilder: (tr) => tr.iconeCronometroPomodoro,
     category: 'Vida',
     icon: PhosphorIcons.timer,
   ),
   RuleIconChoice(
     name: 'alarm',
-    label: 'Alarme / Despertador',
+    labelBuilder: (tr) => tr.iconeAlarmeDespertador,
     category: 'Vida',
     icon: PhosphorIcons.alarm,
   ),
   RuleIconChoice(
     name: 'palette',
-    label: 'Arte / Design',
+    labelBuilder: (tr) => tr.iconeArteDesign,
     category: 'Vida',
     icon: PhosphorIcons.palette,
   ),
   RuleIconChoice(
     name: 'barbell',
-    label: 'Exercícios / Treino',
+    labelBuilder: (tr) => tr.iconeExerciciosTreino,
     category: 'Vida',
     icon: PhosphorIcons.barbell,
   ),
   RuleIconChoice(
     name: 'coffee',
-    label: 'Café / Pausa',
+    labelBuilder: (tr) => tr.iconeCafePausa,
     category: 'Vida',
     icon: PhosphorIcons.coffee,
   ),
   RuleIconChoice(
     name: 'forkKnife',
-    label: 'Comida / Restaurantes',
+    labelBuilder: (tr) => tr.iconeComidaRestaurantes,
     category: 'Vida',
     icon: PhosphorIcons.forkKnife,
   ),
   RuleIconChoice(
     name: 'airplane',
-    label: 'Viagens / Voos',
+    labelBuilder: (tr) => tr.iconeViagensVoos,
     category: 'Vida',
     icon: PhosphorIcons.airplane,
   ),
   RuleIconChoice(
     name: 'compass',
-    label: 'Exploração / Turismo',
+    labelBuilder: (tr) => tr.iconeExploracaoTurismo,
     category: 'Vida',
     icon: PhosphorIcons.compass,
   ),
   RuleIconChoice(
     name: 'heart',
-    label: 'Saúde / Bem-Estar',
+    labelBuilder: (tr) => tr.iconeSaudeBemEstar,
     category: 'Vida',
     icon: PhosphorIcons.heart,
   ),
   RuleIconChoice(
     name: 'sparkle',
-    label: 'Criatividade / Destaque',
+    labelBuilder: (tr) => tr.iconeCriatividadeDestaque,
     category: 'Vida',
     icon: PhosphorIcons.sparkle,
   ),
@@ -496,13 +499,29 @@ Object resolveRuleIcon(
   }
 }
 
+/// Localized display name for a rule icon category key.
+String getRuleIconCategoryLabel(String category, AppLocalizations tr) =>
+    switch (category) {
+      'Todas' => tr.todas,
+      'Jogos' => tr.jogos,
+      'Vídeo' => tr.categoriaIconeVideo,
+      'Social' => tr.categoriaIconeSocial,
+      'Mensagens' => tr.categoriaIconeMensagens,
+      'Estudo' => tr.categoriaIconeEstudo,
+      'Trabalho' => tr.categoriaIconeTrabalho,
+      'Áudio' => tr.categoriaIconeAudio,
+      'Compras' => tr.categoriaIconeCompras,
+      'Vida' => tr.categoriaIconeVida,
+      _ => category,
+    };
+
 /// Localized or descriptive label for a rule icon name.
-String getRuleIconLabel(String? iconName) {
-  if (iconName == null || iconName.trim().isEmpty) return 'Padrão';
+String getRuleIconLabel(String? iconName, AppLocalizations tr) {
+  if (iconName == null || iconName.trim().isEmpty) return tr.padrao;
   final clean = iconName.trim();
   final canonical = kLegacyRuleIconMap[clean] ?? clean;
   final choice = _choicesByName[canonical];
-  return choice?.label ?? canonical;
+  return choice?.localizedLabel(tr) ?? canonical;
 }
 
 /// Widget that renders a rule's icon adaptively in the active theme's weight.

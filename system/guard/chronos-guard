@@ -2,6 +2,7 @@
 # Chronos Guard - Protetor permanente das extensões, certificados e políticas dos navegadores.
 # Comandos:
 #   apply [--quiet]                Aplica/restaura políticas, update.xml, CA e PAC nos navegadores
+#   update-app <tarball> [manifest sig]  Atualiza bundle root-only via tarball assinado (Ed25519)
 #   update-crx <crx> <versão>      Publica nova versão CRX3 assinada e reaplica
 #   update-ca <ca_crt> <pac_file>  Atualiza Root CA público e arquivo PAC e reaplica
 #   watch                          Loop do serviço systemd: restaura políticas a cada 5s
@@ -18,6 +19,12 @@
 
 set -euo pipefail
 
+CHRONOS_GUARD_SELF="${BASH_SOURCE[0]:-$0}"
+case "$CHRONOS_GUARD_SELF" in
+  /*) ;;
+  *) CHRONOS_GUARD_SELF="$PWD/$CHRONOS_GUARD_SELF" ;;
+esac
+
 GUARD_ROOT="${CHRONOS_GUARD_ROOT:-}"
 STORE="${GUARD_ROOT}/usr/local/share/chronos"
 CRX="$STORE/chronos.crx"
@@ -31,7 +38,11 @@ PRIVATE_CONF="$STORE/private.conf"
 GUEST_CONF="$STORE/guest.conf"
 VAULT_BIN="${CHRONOS_VAULT_BIN:-/usr/local/lib/chronos/chronos_vault}"
 VAULT_DIR="${GUARD_ROOT}/var/lib/chronos/vault"
+BUNDLE_DST="${GUARD_ROOT}/usr/local/lib/chronos/bundle"
+# Must match rust/src/api/updater.rs UPDATE_PUBLIC_KEY_B64 and scripts/install.sh.
+PUBKEY_B64="eOeAJxxLfHQ2RSTUzC+hxwzJVXJAkIc+bsnHbSu6P4g="
 POLICY_NAME="chronos-focus.json"
+TAMPER_UNIT_OVERRIDE="unit_override"
 RESOLVED_DROPIN="${GUARD_ROOT}/etc/systemd/resolved.conf.d/90-chronos-family-dns.conf"
 NM_DROPIN="${GUARD_ROOT}/etc/NetworkManager/conf.d/90-chronos-family-dns.conf"
 
@@ -68,6 +79,7 @@ load_conf() {
   EXTENSION_ID="jmbcpjljbgjabggbblfajojeahficjgi"
   FIREFOX_ADDON_ID="chronos-focus@chronos.local"
   VERSION="1.1.0"
+  APP_VERSION=""
   BLOCK_INCOGNITO=1
   BLOCK_GUEST=1
   PROXY_PORT="4546"
@@ -197,7 +209,12 @@ EOF
 }
 
 render_pac_file() {
+  local anti_cheat_active="${1:-0}"
   local port="${PROXY_PORT:-4546}"
+  local proxy_line="PROXY 127.0.0.1:$port; DIRECT"
+  if [ "$anti_cheat_active" -eq 1 ]; then
+    proxy_line="PROXY 127.0.0.1:$port"
+  fi
   cat <<EOF
 function FindProxyForURL(url, host) {
   if (isPlainHostName(host) ||
@@ -208,12 +225,14 @@ function FindProxyForURL(url, host) {
       host === "::1") {
     return "DIRECT";
   }
-  return "PROXY 127.0.0.1:$port; DIRECT";
+  return "$proxy_line";
 }
 EOF
 }
 
 render_chromium_policy() {
+  local anti_cheat_active="${1:-0}"
+  local port="${PROXY_PORT:-4546}"
   # Chromium's extension updater fetches through the network stack and cannot read
   # file:// update manifests/CRX codebases, so updates are served by chronos_proxy
   # on loopback HTTP. (No minimum_version_required: it would disable the extension
@@ -225,6 +244,11 @@ render_chromium_policy() {
   )
   if [ "${BLOCK_INCOGNITO:-1}" -eq 1 ]; then
     lines+=("  \"IncognitoModeAvailability\": 1")
+  elif [ "$anti_cheat_active" -eq 1 ]; then
+    # Anti-Cheat ON + incognito allowed: never fetch PAC over HTTP or fall back to DIRECT.
+    # fixed_servers routes external traffic strictly through chronos_proxy (proxy down = no
+    # internet until it returns); localhost/LAN and /blocked (127.0.0.1:4545) stay DIRECT.
+    lines+=("  \"ProxySettings\": {\"ProxyMode\": \"fixed_servers\", \"ProxyServer\": \"127.0.0.1:$port\", \"ProxyBypassList\": \"localhost,127.0.0.1,127.0.0.0/8,[::1],10.0.0.0/8,192.168.0.0/16,<local>\"}")
   else
     # Policy-installed extensions never run in incognito: route it (and normal windows)
     # through the Chronos proxy so adult/site blocking and SafeSearch still apply.
@@ -432,15 +456,137 @@ stage_snap_firefox_files() {
   return 0
 }
 
+# Returns 0 if Anti-Cheat is active (vault, DB, or local API), 1 otherwise.
+# Fail-closed when vault state exists and cannot be read/parsed.
+guard_anti_cheat_active() {
+  local user="${TARGET_USER:-}"
+  local now
+  now="$(contract_trusted_now "$user")"
+
+  if { [ -n "${CHRONOS_VAULT_BIN:-}" ] || [ -z "$GUARD_ROOT" ]; } && [ -x "$VAULT_BIN" ] && [ -n "$user" ] && [ -f "$VAULT_DIR/$user/state.json" ]; then
+    local vault_out="" vault_rc=0
+    if command -v timeout >/dev/null 2>&1; then
+      vault_out="$(CHRONOS_VAULT_DIR="$VAULT_DIR" timeout 5 "$VAULT_BIN" status --user "$user" 2>/dev/null)" || vault_rc=$?
+    else
+      vault_out="$(CHRONOS_VAULT_DIR="$VAULT_DIR" "$VAULT_BIN" status --user "$user" 2>/dev/null)" || vault_rc=$?
+    fi
+    if [ "$vault_rc" -eq 0 ] && printf '%s\n' "$vault_out" | grep -qx 'anti_cheat_active=0'; then
+      return 1
+    fi
+    return 0
+  fi
+
+  local state_file=""
+  if [ -n "$user" ] && [ -f "$VAULT_DIR/$user/state.json" ]; then
+    state_file="$VAULT_DIR/$user/state.json"
+  elif [ -d "$VAULT_DIR" ]; then
+    local f
+    for f in "$VAULT_DIR"/*/state.json; do
+      [ -f "$f" ] || continue
+      state_file="$f"
+      break
+    done
+  fi
+  if [ -n "$state_file" ]; then
+    command -v python3 >/dev/null 2>&1 || return 0
+    local rc=0
+    python3 - "$state_file" "$now" <<'PY' || rc=$?
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        d = json.load(fh)
+    if not isinstance(d, dict):
+        sys.exit(2)
+    snap = d.get("snapshot")
+    if not isinstance(snap, dict):
+        sys.exit(2)
+    cfg = snap.get("config")
+    if not isinstance(cfg, dict):
+        sys.exit(2)
+    now = int(sys.argv[2])
+    mode = (cfg.get("anti_cheat_mode") or "OFF").upper()
+    until = int(cfg.get("anti_cheat_nuke_until_utc") or 0)
+    active = (mode == "CHALLENGE") or (mode == "NUKE" and until > now)
+    sys.exit(0 if active else 1)
+except Exception:
+    sys.exit(2)
+PY
+    if [ "$rc" -eq 1 ]; then
+      return 1
+    fi
+    return 0
+  fi
+
+  local db_candidates=()
+  if [ -n "${DB_PATH:-}" ]; then
+    [ -f "$DB_PATH" ] && db_candidates+=("$DB_PATH")
+    if [ -n "$GUARD_ROOT" ] && [ "${DB_PATH#"$GUARD_ROOT"}" = "$DB_PATH" ]; then
+      [ -f "${GUARD_ROOT}${DB_PATH}" ] && db_candidates+=("${GUARD_ROOT}${DB_PATH}")
+    fi
+  fi
+  if [ -n "${CHRONOS_TARGET_HOME:-}" ] && [ -f "${CHRONOS_TARGET_HOME}/Documents/chronos.db" ]; then
+    db_candidates+=("${CHRONOS_TARGET_HOME}/Documents/chronos.db")
+  fi
+  local p
+  for p in "${GUARD_ROOT}/home/"*/Documents/chronos.db "${GUARD_ROOT}/root/Documents/chronos.db"; do
+    [ -f "$p" ] && db_candidates+=("$p")
+  done
+  if [ "${#db_candidates[@]}" -gt 0 ] && command -v python3 >/dev/null 2>&1; then
+    local rc=0
+    python3 - "$now" "${db_candidates[@]}" <<'PY' || rc=$?
+import os, sqlite3, sys
+now = int(sys.argv[1])
+for db_path in sys.argv[2:]:
+    if not os.path.isfile(db_path):
+        continue
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        rows = dict(conn.execute(
+            "SELECT key, value FROM app_config WHERE key IN ('anti_cheat_mode','anti_cheat_nuke_until_utc')"
+        ).fetchall())
+        conn.close()
+        mode = (rows.get("anti_cheat_mode") or "OFF").upper()
+        until = int(rows.get("anti_cheat_nuke_until_utc") or 0)
+        if mode == "CHALLENGE" or (mode == "NUKE" and now < until):
+            sys.exit(0)
+    except Exception:
+        pass
+sys.exit(1)
+PY
+    return "$rc"
+  fi
+
+  if [ -z "$GUARD_ROOT" ] && command -v curl >/dev/null 2>&1; then
+    if curl -fsS --max-time 1.5 http://127.0.0.1:4545/api/status 2>/dev/null | grep -q '"antiCheatActive":true'; then
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
 cmd_apply() {
-  local quiet=0
-  [ "${1:-}" = "--quiet" ] && quiet=1
+  local quiet=0 sync_vault=1 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --quiet) quiet=1 ;;
+      --no-vault-sync) sync_vault=0 ;;
+    esac
+  done
   load_conf
   [ -f "$CRX" ] || die "pacote da extensão ausente: $CRX"
 
+  if [ -z "$GUARD_ROOT" ] && [ "$sync_vault" -eq 1 ] && [ "$(id -u)" -eq 0 ]; then
+    vault_sync
+  fi
+  local ab_active=0
+  if guard_anti_cheat_active; then
+    ab_active=1
+  fi
+
   local changed=0
   write_if_changed "$UPDATE_XML" "$(render_update_xml)" && changed=1 || true
-  write_if_changed "$PAC_FILE" "$(render_pac_file)" && changed=1 || true
+  write_if_changed "$PAC_FILE" "$(render_pac_file "$ab_active")" && changed=1 || true
   sync_system_ca_trust
   apply_dns
 
@@ -450,7 +596,7 @@ cmd_apply() {
   if xpi_has_mozilla_signature "$XPI"; then
     include_release_ext=1
   fi
-  chromium_json="$(render_chromium_policy)"
+  chromium_json="$(render_chromium_policy "$ab_active")"
   if stage_snap_firefox_files; then
     local snap_xpi=""
     [ -n "${XPI_VERSIONED:-}" ] && snap_xpi="$SNAP_FF_DIR/$(basename "$XPI_VERSIONED")"
@@ -531,13 +677,953 @@ vault_sync() {
   "$VAULT_BIN" sync --user "$TARGET_USER" --db "$DB_PATH" >/dev/null 2>&1 || true
 }
 
+ensure_vault_server() {
+  [ -z "$GUARD_ROOT" ] || return 0
+  [ -x "$VAULT_BIN" ] || return 0
+  [ -n "${TARGET_USER:-}" ] && [ -n "${DB_PATH:-}" ] || return 0
+  local run_dir="/run/chronos"
+  local pid_file="$run_dir/vault-serve.pid"
+  if [ -f "$pid_file" ]; then
+    local pid
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  install -d -m 0755 -o root -g root "$run_dir"
+  "$VAULT_BIN" serve --user "$TARGET_USER" --db "$DB_PATH" --socket "$run_dir/guard.sock" >/dev/null 2>&1 &
+  echo "$!" > "$pid_file"
+}
+
+stop_vault_server() {
+  local pid_file="${GUARD_ROOT}/run/chronos/vault-serve.pid"
+  if [ -f "$pid_file" ]; then
+    local pid
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+    fi
+    rm -f "$pid_file"
+  fi
+  rm -f "${GUARD_ROOT}/run/chronos/guard.sock"
+}
+
+guard_resolve_user_home() {
+  local user="$1" raw_home=""
+  if [ -n "$GUARD_ROOT" ] && [ -f "$GUARD_ROOT/etc/passwd" ]; then
+    raw_home="$(awk -F: -v u="$user" '$1 == u { print $6; exit }' "$GUARD_ROOT/etc/passwd")"
+  elif [ -z "$GUARD_ROOT" ]; then
+    raw_home="$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)"
+  fi
+  if [ -z "$raw_home" ] && [ -n "${CHRONOS_TARGET_HOME:-}" ]; then
+    if [ -n "$GUARD_ROOT" ] && [ "${CHRONOS_TARGET_HOME#"$GUARD_ROOT"}" != "$CHRONOS_TARGET_HOME" ]; then
+      raw_home="${CHRONOS_TARGET_HOME#"$GUARD_ROOT"}"
+    else
+      raw_home="$CHRONOS_TARGET_HOME"
+    fi
+  fi
+  if [ -z "$raw_home" ] && [ -n "${DB_PATH:-}" ]; then
+    local db_clean="$DB_PATH"
+    if [ -n "$GUARD_ROOT" ] && [ "${db_clean#"$GUARD_ROOT"}" != "$db_clean" ]; then
+      db_clean="${db_clean#"$GUARD_ROOT"}"
+    fi
+    raw_home="$(dirname "$(dirname "$db_clean")")"
+  fi
+  [ -n "$raw_home" ] || raw_home="/home/$user"
+  printf '%s\n' "$raw_home"
+}
+
+guard_user_systemctl() {
+  local user="$1"
+  shift
+  if [ -n "$GUARD_ROOT" ]; then
+    if [ "$(id -u)" -ne 0 ] && [ -n "${CHRONOS_TEST_SYSTEMCTL_LOG:-}" ]; then
+      printf 'systemctl --user --machine=%s@ %s\n' "$user" "$*" >> "$CHRONOS_TEST_SYSTEMCTL_LOG"
+    fi
+    return 0
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 5 systemctl --user --machine="${user}@" "$@" >/dev/null 2>&1 || true
+  else
+    systemctl --user --machine="${user}@" "$@" >/dev/null 2>&1 || true
+  fi
+}
+
+guard_log_tamper_event() {
+  local user="$1" kind="$2" detail="$3" now
+  now="$(contract_trusted_now "$user")"
+  if [ -z "$GUARD_ROOT" ] && command -v logger >/dev/null 2>&1; then
+    logger -t chronos-guard "$detail" 2>/dev/null || true
+  fi
+  local user_vault_dir="$VAULT_DIR/$user"
+  install -d -m 0755 "$user_vault_dir"
+  local tamper_file="$user_vault_dir/tamper.log"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$tamper_file" "$now" "$kind" "$detail" <<'PY' 2>/dev/null || true
+import json, sys
+path, at_s, kind, detail = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+line = json.dumps({"at": int(at_s), "kind": kind, "detail": detail}, ensure_ascii=False)
+with open(path, "a", encoding="utf-8") as fh:
+    fh.write(line + "\n")
+PY
+  else
+    local esc_detail="${detail//\\/\\\\}"
+    esc_detail="${esc_detail//\"/\\\"}"
+    printf '{"at":%s,"kind":"%s","detail":"%s"}\n' "$now" "$kind" "$esc_detail" >> "$tamper_file" 2>/dev/null || true
+  fi
+}
+
+guard_is_valid_proxy_unit() {
+  local unit_path="$1" bundle_proxy_exists="${2:-0}"
+  [ ! -L "$unit_path" ] && [ -f "$unit_path" ] && [ -s "$unit_path" ] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$unit_path" "$bundle_proxy_exists" <<'PY' 2>/dev/null
+import shlex, sys
+
+unit_path, require_bundle = sys.argv[1], sys.argv[2] == "1"
+try:
+    text = open(unit_path, "r", encoding="utf-8", errors="ignore").read()
+except OSError:
+    sys.exit(1)
+
+section = ""
+exec_starts = []
+for raw in text.splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or line.startswith(";"):
+        continue
+    if line.startswith("[") and line.endswith("]"):
+        section = line[1:-1].strip().lower()
+        continue
+    if "=" not in line:
+        continue
+    k, v = [p.strip() for p in line.split("=", 1)]
+    kl = k.lower()
+    if kl.startswith("condition") or kl.startswith("assert") or kl in ("execcondition", "execstartpre"):
+        sys.exit(1)
+    if section == "service" and kl == "restart" and v.lower() in ("no", "never"):
+        sys.exit(1)
+    if section == "service" and kl == "execstart":
+        if not v:
+            sys.exit(1)
+        exec_starts.append(v)
+
+if len(exec_starts) != 1:
+    sys.exit(1)
+
+try:
+    parts = shlex.split(exec_starts[0])
+except ValueError:
+    parts = exec_starts[0].split()
+if not parts:
+    sys.exit(1)
+exe = parts[0].lstrip("-@+!")
+if require_bundle:
+    sys.exit(0 if exe == "/usr/local/lib/chronos/bundle/chronos_proxy" else 1)
+sys.exit(0 if exe.endswith("/chronos_proxy") else 1)
+PY
+    return $?
+  fi
+  ! grep -Eq '^[[:space:]]*(Condition|Assert)[A-Za-z]+=' "$unit_path" || return 1
+  ! grep -Eq '^[[:space:]]*ExecStart=[[:space:]]*$' "$unit_path" || return 1
+  if [ "$bundle_proxy_exists" = "1" ]; then
+    grep -Eq '^[[:space:]]*ExecStart=/usr/local/lib/chronos/bundle/chronos_proxy([[:space:]]|$)' "$unit_path"
+  else
+    grep -Eq '^[[:space:]]*ExecStart=.*/chronos_proxy([[:space:]]|$)' "$unit_path"
+  fi
+}
+
+guard_is_valid_autostart() {
+  local desktop_path="$1" bundle_app_exists="${2:-0}"
+  [ ! -L "$desktop_path" ] && [ -f "$desktop_path" ] && [ -s "$desktop_path" ] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$desktop_path" "$bundle_app_exists" <<'PY' 2>/dev/null
+import sys
+
+path, require_bundle = sys.argv[1], sys.argv[2] == "1"
+try:
+    text = open(path, "r", encoding="utf-8", errors="ignore").read()
+except OSError:
+    sys.exit(1)
+
+exec_val = ""
+for raw in text.splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, v = [p.strip() for p in line.split("=", 1)]
+    kl = k.lower()
+    if kl == "hidden" and v.lower() == "true":
+        sys.exit(1)
+    if kl == "x-gnome-autostart-enabled" and v.lower() == "false":
+        sys.exit(1)
+    if kl == "exec":
+        exec_val = v
+
+if not exec_val:
+    sys.exit(1)
+if require_bundle:
+    sys.exit(0 if "/usr/local/lib/chronos/bundle/chronos_app" in exec_val else 1)
+sys.exit(0 if "chronos_app" in exec_val else 1)
+PY
+    return $?
+  fi
+  ! grep -Eqi '^[[:space:]]*Hidden[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$desktop_path" || return 1
+  ! grep -Eqi '^[[:space:]]*X-GNOME-Autostart-enabled[[:space:]]*=[[:space:]]*false[[:space:]]*$' "$desktop_path" || return 1
+  if [ "$bundle_app_exists" = "1" ]; then
+    grep -q '/usr/local/lib/chronos/bundle/chronos_app' "$desktop_path"
+  else
+    grep -q 'chronos_app' "$desktop_path"
+  fi
+}
+
+guard_read_vault_file_to() {
+  local user="$1" key="$2" out_path="$3"
+  local state_file="$VAULT_DIR/$user/state.json"
+  [ -f "$state_file" ] && command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$state_file" "$key" "$out_path" <<'PY' 2>/dev/null
+import json, sys
+d = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+val = (d.get("files") or {}).get(sys.argv[2])
+if not isinstance(val, str) or not val:
+    sys.exit(1)
+with open(sys.argv[3], "w", encoding="utf-8") as fh:
+    fh.write(val)
+PY
+}
+
+guard_prepare_proxy_unit_content() {
+  local user="$1" raw_home="$2" out_path="$3"
+  local tmp_check
+  tmp_check="$(mktemp)"
+  if guard_read_vault_file_to "$user" "daemon_unit" "$tmp_check"; then
+    local bundle_exists=0
+    [ -f "$BUNDLE_DST/chronos_proxy" ] && bundle_exists=1
+    if guard_is_valid_proxy_unit "$tmp_check" "$bundle_exists"; then
+      mv -f "$tmp_check" "$out_path"
+      return 0
+    fi
+  fi
+  rm -f "$tmp_check"
+  if [ -f "$BUNDLE_DST/chronos_proxy" ]; then
+    local db_clean="${DB_PATH:-$raw_home/Documents/chronos.db}"
+    if [ -n "$GUARD_ROOT" ] && [ "${db_clean#"$GUARD_ROOT"}" != "$db_clean" ]; then
+      db_clean="${db_clean#"$GUARD_ROOT"}"
+    fi
+    cat > "$out_path" <<EOF
+[Unit]
+Description=Chronos Focus Filtering Proxy & Local API Daemon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/chronos/bundle/chronos_proxy --db $db_clean --ca-dir $raw_home/.local/share/chronos/ca
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target
+EOF
+    return 0
+  fi
+  : > "$out_path"
+  return 1
+}
+
+guard_prepare_autostart_content() {
+  local user="$1" out_path="$2"
+  local tmp_check
+  tmp_check="$(mktemp)"
+  if guard_read_vault_file_to "$user" "autostart" "$tmp_check"; then
+    local bundle_exists=0
+    [ -f "$BUNDLE_DST/chronos_app" ] && bundle_exists=1
+    if guard_is_valid_autostart "$tmp_check" "$bundle_exists"; then
+      mv -f "$tmp_check" "$out_path"
+      return 0
+    fi
+  fi
+  rm -f "$tmp_check"
+  if [ -f "$BUNDLE_DST/chronos_app" ]; then
+    cat > "$out_path" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Chronos
+Comment=Chronos em segundo plano
+Exec="/usr/local/lib/chronos/bundle/chronos_app" --background
+Icon=preferences-system-time
+Terminal=false
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+StartupNotify=true
+StartupWMClass=com.example.chronos_app
+EOF
+    return 0
+  fi
+  : > "$out_path"
+  return 1
+}
+
+guard_run_as_user_units_fix() {
+  local user="$1" uid="$2" gid="$3" user_home="$4"
+  [[ "$uid" =~ ^[0-9]+$ ]] && [[ "$gid" =~ ^[0-9]+$ ]] || return 1
+  local runner_cmd=()
+  if [ -x "$CHRONOS_GUARD_SELF" ]; then
+    runner_cmd=("$CHRONOS_GUARD_SELF" "_user-units-fix")
+  else
+    runner_cmd=("bash" "$CHRONOS_GUARD_SELF" "_user-units-fix")
+  fi
+  if [ "$(id -u)" -eq 0 ]; then
+    if [ -n "$GUARD_ROOT" ] && [ -n "${CHRONOS_TEST_PRIVDROP_LOG:-}" ]; then
+      printf 'setpriv --reuid=%s --regid=%s --init-groups -- %s _user-units-fix\n' \
+        "$uid" "$gid" "$CHRONOS_GUARD_SELF" >> "$CHRONOS_TEST_PRIVDROP_LOG"
+    fi
+    if command -v setpriv >/dev/null 2>&1; then
+      env -i \
+        PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        HOME="$user_home" \
+        USER="$user" \
+        LOGNAME="$user" \
+        CHRONOS_GUARD_ROOT="$GUARD_ROOT" \
+        setpriv --reuid="$uid" --regid="$gid" --init-groups -- "${runner_cmd[@]}"
+      return $?
+    elif command -v runuser >/dev/null 2>&1; then
+      env -i \
+        PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        HOME="$user_home" \
+        USER="$user" \
+        LOGNAME="$user" \
+        CHRONOS_GUARD_ROOT="$GUARD_ROOT" \
+        runuser -u "$user" -- "${runner_cmd[@]}"
+      return $?
+    else
+      return 1
+    fi
+  fi
+  if [ -n "$GUARD_ROOT" ]; then
+    if [ -n "${CHRONOS_TEST_PRIVDROP_LOG:-}" ]; then
+      printf 'setpriv --reuid=%s --regid=%s --init-groups -- %s _user-units-fix\n' \
+        "$uid" "$gid" "$CHRONOS_GUARD_SELF" >> "$CHRONOS_TEST_PRIVDROP_LOG"
+    fi
+    "${runner_cmd[@]}"
+    return $?
+  fi
+  if [ "$(id -u)" = "$uid" ]; then
+    "${runner_cmd[@]}"
+    return $?
+  fi
+  return 1
+}
+
+# Unprivileged helper invoked via setpriv/runuser as the target user.
+# All inspection, removal, and atomic restoration inside $HOME and /run/user/<uid>
+# uses O_NOFOLLOW + dir_fd so symlinks and TOCTOU races cannot escape to system dirs.
+cmd__user_units_fix() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -c '
+import errno
+import fnmatch
+import json
+import os
+import secrets
+import shlex
+import stat
+import sys
+
+DROPIN_PATTERNS = (
+    "chronos-proxy.service.d",
+    "chronos-app.service.d",
+    "chronos-app-*.service.d",
+    "chronos.service.d",
+    "app-chronos@autostart.service.d",
+    "app-chronos-*.service.d",
+)
+BLOCKED_UNIT_PATTERNS = (
+    "chronos-app.service",
+    "chronos-app-*.service",
+    "chronos.service",
+    "app-chronos@autostart.service",
+    "app-chronos-*.service",
+)
+
+
+def matches_any(name, patterns):
+    return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
+
+
+def is_valid_proxy_unit_text(text, require_bundle):
+    if not text:
+        return False
+    section = ""
+    exec_starts = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        if "=" not in line:
+            continue
+        k, v = [p.strip() for p in line.split("=", 1)]
+        kl = k.lower()
+        if kl.startswith("condition") or kl.startswith("assert") or kl in ("execcondition", "execstartpre"):
+            return False
+        if section == "service" and kl == "restart" and v.lower() in ("no", "never"):
+            return False
+        if section == "service" and kl == "execstart":
+            if not v:
+                return False
+            exec_starts.append(v)
+    if len(exec_starts) != 1:
+        return False
+    try:
+        parts = shlex.split(exec_starts[0])
+    except ValueError:
+        parts = exec_starts[0].split()
+    if not parts:
+        return False
+    exe = parts[0].lstrip("-@+!")
+    if require_bundle:
+        return exe == "/usr/local/lib/chronos/bundle/chronos_proxy"
+    return exe.endswith("/chronos_proxy")
+
+
+def is_valid_autostart_text(text, require_bundle):
+    if not text:
+        return False
+    exec_val = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = [p.strip() for p in line.split("=", 1)]
+        kl = k.lower()
+        if kl == "hidden" and v.lower() == "true":
+            return False
+        if kl == "x-gnome-autostart-enabled" and v.lower() == "false":
+            return False
+        if kl == "exec":
+            exec_val = v
+    if not exec_val:
+        return False
+    if require_bundle:
+        return "/usr/local/lib/chronos/bundle/chronos_app" in exec_val
+    return "chronos_app" in exec_val
+
+
+def safe_remove_entry_at(parent_fd, name):
+    try:
+        st = os.lstat(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        try:
+            os.unlink(name, dir_fd=parent_fd)
+            return True
+        except FileNotFoundError:
+            return False
+    try:
+        sub_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            try:
+                os.unlink(name, dir_fd=parent_fd)
+                return True
+            except FileNotFoundError:
+                return False
+        if exc.errno == errno.ENOENT:
+            return False
+        raise
+    try:
+        for entry in list(os.listdir(sub_fd)):
+            safe_remove_entry_at(sub_fd, entry)
+    finally:
+        os.close(sub_fd)
+    try:
+        os.rmdir(name, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTDIR, errno.ENOENT):
+            if exc.errno == errno.ENOTDIR:
+                try:
+                    os.unlink(name, dir_fd=parent_fd)
+                    return True
+                except FileNotFoundError:
+                    return False
+            return False
+        raise
+    return True
+
+
+def open_or_fix_dir_rel(base_fd, base_path, components, create_missing, removed):
+    cur_fd = os.dup(base_fd)
+    cur_path = base_path
+    replaced_symlink = False
+    try:
+        for comp in components:
+            next_path = os.path.join(cur_path, comp)
+            next_fd = None
+            for _ in range(4):
+                try:
+                    next_fd = os.open(
+                        comp,
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                        dir_fd=cur_fd,
+                    )
+                    break
+                except OSError:
+                    try:
+                        st = os.lstat(comp, dir_fd=cur_fd)
+                    except FileNotFoundError:
+                        if not create_missing:
+                            return None, replaced_symlink
+                        try:
+                            os.mkdir(comp, 0o755, dir_fd=cur_fd)
+                        except FileExistsError:
+                            pass
+                        continue
+                    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                        try:
+                            os.unlink(comp, dir_fd=cur_fd)
+                            removed.append(next_path)
+                            replaced_symlink = True
+                        except FileNotFoundError:
+                            pass
+                        if not create_missing:
+                            return None, replaced_symlink
+                        try:
+                            os.mkdir(comp, 0o755, dir_fd=cur_fd)
+                        except FileExistsError:
+                            pass
+                        continue
+                    return None, replaced_symlink
+            if next_fd is None:
+                return None, replaced_symlink
+            os.close(cur_fd)
+            cur_fd = next_fd
+            cur_path = next_path
+        ret_fd = cur_fd
+        cur_fd = -1
+        return ret_fd, replaced_symlink
+    finally:
+        if cur_fd >= 0:
+            os.close(cur_fd)
+
+
+def write_file_atomic_at(dir_fd, filename, content):
+    tmp_name = None
+    fd = -1
+    for _ in range(16):
+        cand = f".chronos-guard.{os.getpid()}.{secrets.token_hex(4)}"
+        try:
+            fd = os.open(
+                cand,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o644,
+                dir_fd=dir_fd,
+            )
+            tmp_name = cand
+            break
+        except FileExistsError:
+            continue
+    if fd < 0 or tmp_name is None:
+        raise OSError("failed to allocate temp file")
+    try:
+        data = content.encode("utf-8")
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+        os.fchmod(fd, 0o644)
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        try:
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    try:
+        os.replace(tmp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except IsADirectoryError:
+        safe_remove_entry_at(dir_fd, filename)
+        os.replace(tmp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except Exception:
+        try:
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+
+
+def read_regular_nofollow_at(dir_fd, filename):
+    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        chunks = []
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            chunks.append(buf)
+        return b"".join(chunks).decode("utf-8", errors="ignore")
+    finally:
+        os.close(fd)
+
+
+def clean_systemd_dir_at(dir_fd, dir_path, is_runtime, removed):
+    daemon_reload = False
+    proxy_restart = False
+    for name in list(os.listdir(dir_fd)):
+        full = os.path.join(dir_path, name)
+        if matches_any(name, DROPIN_PATTERNS):
+            if safe_remove_entry_at(dir_fd, name):
+                removed.append(full)
+                daemon_reload = True
+                if name == "chronos-proxy.service.d":
+                    proxy_restart = True
+        elif matches_any(name, BLOCKED_UNIT_PATTERNS):
+            if safe_remove_entry_at(dir_fd, name):
+                removed.append(full)
+                daemon_reload = True
+        elif is_runtime and name == "chronos-proxy.service":
+            if safe_remove_entry_at(dir_fd, name):
+                removed.append(full)
+                daemon_reload = True
+                proxy_restart = True
+    return daemon_reload, proxy_restart
+
+
+def main():
+    payload = json.load(sys.stdin)
+    user_home = payload["user_home"]
+    runtime_bases = payload.get("runtime_bases") or []
+    bundle_proxy_exists = bool(payload.get("bundle_proxy_exists"))
+    bundle_app_exists = bool(payload.get("bundle_app_exists"))
+    proxy_unit_content = payload.get("proxy_unit_content") or ""
+    autostart_content = payload.get("autostart_content") or ""
+
+    removed = []
+    need_daemon_reload = False
+    need_proxy_restart = False
+
+    try:
+        st_home = os.lstat(user_home)
+    except FileNotFoundError:
+        print(json.dumps({"removed": [], "need_daemon_reload": False, "need_proxy_restart": False}))
+        return
+    if stat.S_ISLNK(st_home.st_mode) or not stat.S_ISDIR(st_home.st_mode):
+        print(json.dumps({"removed": [], "need_daemon_reload": False, "need_proxy_restart": False}))
+        return
+
+    try:
+        home_fd = os.open(user_home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        print(json.dumps({"removed": [], "need_daemon_reload": False, "need_proxy_restart": False}))
+        return
+
+    try:
+        systemd_user_dir = os.path.join(user_home, ".config", "systemd", "user")
+        systemd_fd, replaced_systemd_dir = open_or_fix_dir_rel(
+            home_fd, user_home, [".config", "systemd", "user"], bool(proxy_unit_content), removed
+        )
+        if replaced_systemd_dir:
+            need_daemon_reload = True
+            need_proxy_restart = True
+
+        if systemd_fd is not None:
+            try:
+                dr, pr = clean_systemd_dir_at(systemd_fd, systemd_user_dir, False, removed)
+                need_daemon_reload = need_daemon_reload or dr
+                need_proxy_restart = need_proxy_restart or pr
+
+                wants_dir = os.path.join(systemd_user_dir, "default.target.wants")
+                try:
+                    wants_fd = os.open(
+                        "default.target.wants",
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                        dir_fd=systemd_fd,
+                    )
+                except OSError as exc:
+                    wants_fd = None
+                    if exc.errno == errno.ELOOP:
+                        try:
+                            os.unlink("default.target.wants", dir_fd=systemd_fd)
+                            removed.append(wants_dir)
+                            need_daemon_reload = True
+                            need_proxy_restart = True
+                        except FileNotFoundError:
+                            pass
+                if wants_fd is not None:
+                    try:
+                        try:
+                            st_w = os.lstat("chronos-proxy.service", dir_fd=wants_fd)
+                            if stat.S_ISLNK(st_w.st_mode) and os.readlink("chronos-proxy.service", dir_fd=wants_fd) == "/dev/null":
+                                os.unlink("chronos-proxy.service", dir_fd=wants_fd)
+                                removed.append(os.path.join(wants_dir, "chronos-proxy.service"))
+                                need_daemon_reload = True
+                                need_proxy_restart = True
+                        except FileNotFoundError:
+                            pass
+                    finally:
+                        os.close(wants_fd)
+
+                proxy_path = os.path.join(systemd_user_dir, "chronos-proxy.service")
+                proxy_needs_restore = False
+                try:
+                    st_p = os.lstat("chronos-proxy.service", dir_fd=systemd_fd)
+                    if stat.S_ISLNK(st_p.st_mode) or not stat.S_ISREG(st_p.st_mode):
+                        if safe_remove_entry_at(systemd_fd, "chronos-proxy.service"):
+                            removed.append(proxy_path)
+                        proxy_needs_restore = True
+                        need_daemon_reload = True
+                        need_proxy_restart = True
+                    else:
+                        try:
+                            txt = read_regular_nofollow_at(systemd_fd, "chronos-proxy.service")
+                            valid = is_valid_proxy_unit_text(txt, bundle_proxy_exists)
+                        except OSError:
+                            valid = False
+                        if not valid:
+                            if safe_remove_entry_at(systemd_fd, "chronos-proxy.service"):
+                                removed.append(proxy_path)
+                            proxy_needs_restore = True
+                            need_daemon_reload = True
+                            need_proxy_restart = True
+                except FileNotFoundError:
+                    if proxy_unit_content:
+                        proxy_needs_restore = True
+                        need_daemon_reload = True
+                        need_proxy_restart = True
+                        if not replaced_systemd_dir:
+                            removed.append(proxy_path)
+
+                if proxy_needs_restore and proxy_unit_content:
+                    write_file_atomic_at(systemd_fd, "chronos-proxy.service", proxy_unit_content)
+            finally:
+                os.close(systemd_fd)
+
+        for rt_base in runtime_bases:
+            try:
+                rt_base_fd = os.open(rt_base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except OSError:
+                continue
+            try:
+                rt_user_dir = os.path.join(rt_base, "systemd", "user")
+                rt_fd, replaced_rt = open_or_fix_dir_rel(
+                    rt_base_fd, rt_base, ["systemd", "user"], False, removed
+                )
+                if replaced_rt:
+                    need_daemon_reload = True
+                    need_proxy_restart = True
+                if rt_fd is not None:
+                    try:
+                        dr, pr = clean_systemd_dir_at(rt_fd, rt_user_dir, True, removed)
+                        need_daemon_reload = need_daemon_reload or dr
+                        need_proxy_restart = need_proxy_restart or pr
+                    finally:
+                        os.close(rt_fd)
+            finally:
+                os.close(rt_base_fd)
+
+        autostart_dir = os.path.join(user_home, ".config", "autostart")
+        autostart_fd, replaced_autostart_dir = open_or_fix_dir_rel(
+            home_fd, user_home, [".config", "autostart"], bool(autostart_content), removed
+        )
+        if autostart_fd is not None:
+            try:
+                desktop_path = os.path.join(autostart_dir, "chronos.desktop")
+                autostart_needs_restore = False
+                try:
+                    st_a = os.lstat("chronos.desktop", dir_fd=autostart_fd)
+                    if stat.S_ISLNK(st_a.st_mode) or not stat.S_ISREG(st_a.st_mode):
+                        if safe_remove_entry_at(autostart_fd, "chronos.desktop"):
+                            removed.append(desktop_path)
+                        autostart_needs_restore = True
+                    else:
+                        try:
+                            txt = read_regular_nofollow_at(autostart_fd, "chronos.desktop")
+                            valid = is_valid_autostart_text(txt, bundle_app_exists)
+                        except OSError:
+                            valid = False
+                        if not valid:
+                            if safe_remove_entry_at(autostart_fd, "chronos.desktop"):
+                                removed.append(desktop_path)
+                            autostart_needs_restore = True
+                except FileNotFoundError:
+                    if autostart_content:
+                        autostart_needs_restore = True
+                        if not replaced_autostart_dir:
+                            removed.append(desktop_path)
+
+                if autostart_needs_restore and autostart_content:
+                    write_file_atomic_at(autostart_fd, "chronos.desktop", autostart_content)
+            finally:
+                os.close(autostart_fd)
+    finally:
+        os.close(home_fd)
+
+    print(
+        json.dumps(
+            {
+                "removed": removed,
+                "need_daemon_reload": need_daemon_reload,
+                "need_proxy_restart": need_proxy_restart,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()
+'
+}
+
+# L-SVC-05: while Anti-Burla is active, strip user/runtime systemd drop-ins (*.service.d/),
+# unit masks (/dev/null symlinks) and unit/autostart substitutions for Chronos units, then
+# daemon-reload + restart chronos-proxy and record TAMPER_UNIT_OVERRIDE in tamper.log.
+# All reading/writing/removal in the user's HOME runs as the target user via setpriv/runuser
+# with O_NOFOLLOW + dir_fd so root never follows user-controlled symlinks.
+guard_enforce_user_units() {
+  load_conf 2>/dev/null || true
+  guard_anti_cheat_active || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+
+  local user="${TARGET_USER:-${CHRONOS_TARGET_USER:-}}"
+  if [ -z "$user" ] && [ -d "$VAULT_DIR" ]; then
+    local sf
+    for sf in "$VAULT_DIR"/*/state.json; do
+      [ -f "$sf" ] || continue
+      user="$(basename "$(dirname "$sf")")"
+      break
+    done
+  fi
+  [ -n "$user" ] || return 0
+  [[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] || return 0
+
+  local raw_home user_home=""
+  raw_home="$(guard_resolve_user_home "$user")"
+  if [ -n "$GUARD_ROOT" ]; then
+    if [ "${raw_home#"$GUARD_ROOT"}" != "$raw_home" ]; then
+      user_home="$raw_home"
+      raw_home="${raw_home#"$GUARD_ROOT"}"
+    else
+      user_home="${GUARD_ROOT}${raw_home}"
+    fi
+  else
+    user_home="$raw_home"
+  fi
+
+  local user_uid="" user_gid=""
+  user_uid="$(guard_user_uid "$user")"
+  user_gid="$(guard_user_gid "$user")"
+  [[ "$user_uid" =~ ^[0-9]+$ ]] && [[ "$user_gid" =~ ^[0-9]+$ ]] || return 1
+
+  local runtime_bases=()
+  runtime_bases+=("${GUARD_ROOT}/run/user/${user_uid}")
+
+  local bundle_proxy_exists=0 bundle_app_exists=0
+  [ -f "$BUNDLE_DST/chronos_proxy" ] && bundle_proxy_exists=1
+  [ -f "$BUNDLE_DST/chronos_app" ] && bundle_app_exists=1
+
+  local tmp_proxy tmp_autostart tmp_payload
+  tmp_proxy="$(mktemp)"
+  tmp_autostart="$(mktemp)"
+  tmp_payload="$(mktemp)"
+  guard_prepare_proxy_unit_content "$user" "$raw_home" "$tmp_proxy" || true
+  guard_prepare_autostart_content "$user" "$tmp_autostart" || true
+
+  python3 - "$tmp_payload" "$user_home" "$bundle_proxy_exists" "$bundle_app_exists" "$tmp_proxy" "$tmp_autostart" "${runtime_bases[@]}" <<'PY'
+import json, sys
+
+out_path, user_home, b_proxy, b_app, proxy_f, auto_f = sys.argv[1:7]
+runtime_bases = sys.argv[7:]
+with open(proxy_f, "r", encoding="utf-8") as fh:
+    proxy_txt = fh.read()
+with open(auto_f, "r", encoding="utf-8") as fh:
+    auto_txt = fh.read()
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump(
+        {
+            "user_home": user_home,
+            "runtime_bases": runtime_bases,
+            "bundle_proxy_exists": b_proxy == "1",
+            "bundle_app_exists": b_app == "1",
+            "proxy_unit_content": proxy_txt,
+            "autostart_content": auto_txt,
+        },
+        fh,
+        ensure_ascii=False,
+    )
+PY
+  rm -f "$tmp_proxy" "$tmp_autostart"
+
+  local helper_out="" helper_rc=0
+  helper_out="$(guard_run_as_user_units_fix "$user" "$user_uid" "$user_gid" "$user_home" < "$tmp_payload")" || helper_rc=$?
+  rm -f "$tmp_payload"
+  [ "$helper_rc" -eq 0 ] && [ -n "$helper_out" ] || return 0
+
+  local parsed_info=""
+  parsed_info="$(python3 - <<'PY' "$helper_out" 2>/dev/null
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+removed = d.get("removed") or []
+dr = 1 if d.get("need_daemon_reload") else 0
+pr = 1 if d.get("need_proxy_restart") else 0
+print(f"{dr}\t{pr}\t{len(removed)}\t" + " ".join(str(x) for x in removed))
+PY
+)" || return 0
+
+  local need_daemon_reload=0 need_proxy_restart=0 removed_count=0 list_str=""
+  IFS=$'\t' read -r need_daemon_reload need_proxy_restart removed_count list_str <<<"$parsed_info"
+
+  if [ "${removed_count:-0}" -gt 0 ]; then
+    guard_log_tamper_event "$user" "$TAMPER_UNIT_OVERRIDE" "Sobrescrita/máscara de unidade ou autostart do Chronos removida: $list_str"
+  fi
+
+  if [ "${need_daemon_reload:-0}" -eq 1 ]; then
+    if [ "${need_proxy_restart:-0}" -eq 1 ]; then
+      guard_user_systemctl "$user" unmask chronos-proxy.service
+      guard_user_systemctl "$user" unmask --runtime chronos-proxy.service
+    fi
+    guard_user_systemctl "$user" daemon-reload
+    if [ "${need_proxy_restart:-0}" -eq 1 ]; then
+      guard_user_systemctl "$user" enable --now chronos-proxy.service
+      guard_user_systemctl "$user" restart chronos-proxy.service
+    fi
+  fi
+}
+
 cmd_watch() {
+  local once=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --once) once=1 ;;
+    esac
+  done
+  [ "${CHRONOS_GUARD_WATCH_ONCE:-0}" = "1" ] && once=1
+  if [ "$once" -eq 0 ]; then
+    trap 'stop_vault_server' EXIT
+    trap 'trap - EXIT; stop_vault_server; exit 0' TERM INT
+  fi
   while true; do
-    cmd_apply --quiet 2>/dev/null || true
     load_conf 2>/dev/null || true
-    vault_sync
-    cmd_contract_tick 2>/dev/null || true
-    sleep 5
+    ensure_vault_server
+    guard_enforce_user_units || true
+    if [ -z "$GUARD_ROOT" ] || [ -n "${CHRONOS_VAULT_BIN:-}" ]; then
+      vault_sync
+    fi
+    cmd_contract_tick || true
+    [ -f "$CRX" ] && (cmd_apply --quiet --no-vault-sync 2>/dev/null) || true
+    [ "$once" -eq 1 ] && break
+    sleep 5 &
+    wait $! || true
   done
 }
 
@@ -574,10 +1660,16 @@ assert_anti_cheat_inactive_for_uninstall() {
   # The root vault is the trusted source (the user's database can be edited).
   load_conf 2>/dev/null || true
   if [ -x "$VAULT_BIN" ] && [ -n "${TARGET_USER:-}" ] && [ -f "$VAULT_DIR/$TARGET_USER/state.json" ]; then
-    if "$VAULT_BIN" status --user "$TARGET_USER" 2>/dev/null | grep -q '^anti_cheat_active=1'; then
-      die "Anti-Cheat ativo (cofre do Chronos). Conclua o desafio ou aguarde expirar."
+    local vault_out="" vault_rc=0
+    if command -v timeout >/dev/null 2>&1; then
+      vault_out="$(CHRONOS_VAULT_DIR="$VAULT_DIR" timeout 5 "$VAULT_BIN" status --user "$TARGET_USER" 2>/dev/null)" || vault_rc=$?
+    else
+      vault_out="$(CHRONOS_VAULT_DIR="$VAULT_DIR" "$VAULT_BIN" status --user "$TARGET_USER" 2>/dev/null)" || vault_rc=$?
     fi
-    return 0
+    if [ "$vault_rc" -eq 0 ] && printf '%s\n' "$vault_out" | grep -qx 'anti_cheat_active=0'; then
+      return 0
+    fi
+    die "Anti-Cheat ativo ou estado do cofre ilegível (cofre do Chronos). Conclua o desafio ou aguarde expirar."
   fi
   if command -v python3 >/dev/null 2>&1; then
     local py_err=""
@@ -715,6 +1807,15 @@ guard_user_uid() {
     awk -F: -v user="$u" '$1 == user { print $3; exit }' "$GUARD_ROOT/etc/passwd"
   else
     id -u "$u" 2>/dev/null || true
+  fi
+}
+
+guard_user_gid() {
+  local u="$1"
+  if [ -n "$GUARD_ROOT" ] && [ -f "$GUARD_ROOT/etc/passwd" ]; then
+    awk -F: -v user="$u" '$1 == user { print $4; exit }' "$GUARD_ROOT/etc/passwd"
+  else
+    id -g "$u" 2>/dev/null || true
   fi
 }
 
@@ -899,6 +2000,28 @@ cmd_protect_account() {
 # removed. Everything is saved under /var/lib/chronos/contract BEFORE any change, and
 # contract-tick (every 5s, also after reboot) re-enforces or finishes the restore.
 
+contract_trusted_clock_available() {
+  local user="${1:-}"
+  if [ -n "$GUARD_ROOT" ] && [ -n "${CHRONOS_TEST_NOW:-}" ]; then
+    return 0
+  fi
+  if [ -n "$user" ] && [ -f "$VAULT_DIR/$user/state.json" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$VAULT_DIR/$user/state.json" <<'PY' >/dev/null 2>&1
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        d = json.load(fh)
+    if not isinstance(d, dict) or not isinstance(d.get("clock"), dict):
+        sys.exit(1)
+    int(d["clock"].get("offset", 0))
+except Exception:
+    sys.exit(1)
+PY
+    return $?
+  fi
+  return 1
+}
+
 contract_trusted_now() {
   local user="${1:-}"
   if [ -n "$GUARD_ROOT" ] && [ -n "${CHRONOS_TEST_NOW:-}" ]; then
@@ -919,48 +2042,87 @@ contract_trusted_now() {
   echo $((wall + offset))
 }
 
-# Returns 0 if Anti-Burla is active according to the trusted vault (or DB in test root),
-# 1 if confirmed inactive, 2 if unknown (no vault/DB available).
+# Returns 0 if Anti-Burla is confirmed active,
+# 1 ONLY if confirmed inactive by the trusted vault,
+# 2 if unknown (error, empty output, timeout, corrupt file, or vault absent).
 contract_anti_cheat_state() {
   local user="$1" now="$2"
-  if [ -z "${CHRONOS_TEST_NOW:-}" ] && [ -z "${CHRONOS_TEST_WALL:-}" ] && [ -x "$VAULT_BIN" ] && [ -f "$VAULT_DIR/$user/state.json" ]; then
-    if CHRONOS_VAULT_DIR="$VAULT_DIR" "$VAULT_BIN" status --user "$user" 2>/dev/null | grep -q '^anti_cheat_active=1'; then
-      return 0
+  if { [ -n "${CHRONOS_VAULT_BIN:-}" ] || { [ -z "$GUARD_ROOT" ] && [ -z "${CHRONOS_TEST_NOW:-}" ] && [ -z "${CHRONOS_TEST_WALL:-}" ]; }; } && [ -x "$VAULT_BIN" ] && [ -f "$VAULT_DIR/$user/state.json" ]; then
+    local vault_out="" vault_rc=0
+    if command -v timeout >/dev/null 2>&1; then
+      vault_out="$(CHRONOS_VAULT_DIR="$VAULT_DIR" timeout 5 "$VAULT_BIN" status --user "$user" 2>/dev/null)" || vault_rc=$?
+    else
+      vault_out="$(CHRONOS_VAULT_DIR="$VAULT_DIR" "$VAULT_BIN" status --user "$user" 2>/dev/null)" || vault_rc=$?
     fi
-    return 1
+    if [ "$vault_rc" -eq 0 ]; then
+      if printf '%s\n' "$vault_out" | grep -qx 'anti_cheat_active=1'; then
+        return 0
+      fi
+      if printf '%s\n' "$vault_out" | grep -qx 'anti_cheat_active=0'; then
+        return 1
+      fi
+    fi
+    return 2
   fi
-  if [ -f "$VAULT_DIR/$user/state.json" ] && command -v python3 >/dev/null 2>&1; then
+  if [ -f "$VAULT_DIR/$user/state.json" ]; then
+    command -v python3 >/dev/null 2>&1 || return 2
     local rc=0
     python3 - "$VAULT_DIR/$user/state.json" "$now" <<'PY' || rc=$?
 import json, sys
-d = json.load(open(sys.argv[1]))
-now = int(sys.argv[2])
-cfg = d.get("snapshot", {}).get("config", {})
-mode = (cfg.get("anti_cheat_mode") or "OFF").upper()
-until = int(cfg.get("anti_cheat_nuke_until_utc") or 0)
-active = (mode == "CHALLENGE") or (mode == "NUKE" and until > now)
-sys.exit(0 if active else 1)
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        d = json.load(fh)
+    if not isinstance(d, dict):
+        sys.exit(2)
+    snap = d.get("snapshot")
+    if not isinstance(snap, dict):
+        sys.exit(2)
+    cfg = snap.get("config")
+    if not isinstance(cfg, dict):
+        sys.exit(2)
+    now = int(sys.argv[2])
+    mode = (cfg.get("anti_cheat_mode") or "OFF").upper()
+    until = int(cfg.get("anti_cheat_nuke_until_utc") or 0)
+    active = (mode == "CHALLENGE") or (mode == "NUKE" and until > now)
+    sys.exit(0 if active else 1)
+except Exception:
+    sys.exit(2)
 PY
-    return "$rc"
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+      return "$rc"
+    fi
+    return 2
   fi
+  # Without a readable vault, DB/API can still prove active (0) but NEVER confirm OFF (1).
   local db_candidate="${GUARD_ROOT}/home/$user/Documents/chronos.db"
   if [ -f "$db_candidate" ] && command -v python3 >/dev/null 2>&1; then
     local rc=0
     python3 - "$db_candidate" "$now" <<'PY' || rc=$?
 import sqlite3, sys
-conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-rows = dict(conn.execute("SELECT key, value FROM app_config WHERE key IN ('anti_cheat_mode','anti_cheat_nuke_until_utc')").fetchall())
-conn.close()
-now = int(sys.argv[2])
-mode = (rows.get("anti_cheat_mode") or "OFF").upper()
-until = int(rows.get("anti_cheat_nuke_until_utc") or 0)
-active = (mode == "CHALLENGE") or (mode == "NUKE" and until > now)
-sys.exit(0 if active else 1)
+try:
+    conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+    rows = dict(conn.execute("SELECT key, value FROM app_config WHERE key IN ('anti_cheat_mode','anti_cheat_nuke_until_utc')").fetchall())
+    conn.close()
+    now = int(sys.argv[2])
+    mode = (rows.get("anti_cheat_mode") or "OFF").upper()
+    until = int(rows.get("anti_cheat_nuke_until_utc") or 0)
+    active = (mode == "CHALLENGE") or (mode == "NUKE" and until > now)
+    sys.exit(0 if active else 2)
+except Exception:
+    sys.exit(2)
 PY
-    return "$rc"
+    if [ "$rc" -eq 0 ]; then
+      return 0
+    fi
   fi
-  if [ -z "$GUARD_ROOT" ] && command -v curl >/dev/null 2>&1; then
-    if curl -fsS --max-time 1.5 http://127.0.0.1:4545/api/status 2>/dev/null | grep -q '"antiCheatActive":true'; then
+  local status_url=""
+  if [ -z "$GUARD_ROOT" ]; then
+    status_url="http://127.0.0.1:4545/api/status"
+  elif [ -n "${CHRONOS_TEST_STATUS_URL:-}" ]; then
+    status_url="$CHRONOS_TEST_STATUS_URL"
+  fi
+  if [ -n "$status_url" ] && command -v curl >/dev/null 2>&1; then
+    if curl -fsS --max-time 1.5 "$status_url" 2>/dev/null | grep -q '"antiCheatActive":true'; then
       return 0
     fi
   fi
@@ -1244,7 +2406,8 @@ polkit.addRule(function(action, subject) {
     }
     if (id === "org.chronos.vault.run") {
       var vcmd = action.lookup("command_line") || "";
-      if (vcmd.indexOf("/usr/local/lib/chronos/chronos_vault unlock --user " + subject.user + " --db ") === 0) {
+      if (vcmd.indexOf("/usr/local/lib/chronos/chronos_vault unlock --user " + subject.user + " --db ") === 0 ||
+          vcmd.indexOf("/usr/local/lib/chronos/chronos_vault unlock-guardian --user " + subject.user + " --db ") === 0) {
         return polkit.Result.NOT_HANDLED;
       }
       return polkit.Result.NO;
@@ -1538,8 +2701,32 @@ EOF
   echo "chronos-guard: contrato aplicado para $user (modo=$mode, até=$until_utc, grupos=${orig_groups:-nenhum})."
 }
 
+contract_log_restore_decision() {
+  local user="$1" reason="$2" groups="$3" now="$4"
+  local detail="Contrato de administrador restaurado para $user (motivo=$reason, grupos=${groups:-nenhum})"
+  echo "chronos-guard: $detail" >&2
+  if [ -z "$GUARD_ROOT" ] && command -v logger >/dev/null 2>&1; then
+    logger -t chronos-guard "$detail" 2>/dev/null || true
+  fi
+  local tamper_file="$VAULT_DIR/$user/tamper.log"
+  if [ -d "$VAULT_DIR/$user" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "$tamper_file" "$now" "$detail" <<'PY' 2>/dev/null || true
+import json, sys
+path, at_s, detail = sys.argv[1], sys.argv[2], sys.argv[3]
+line = json.dumps({"at": int(at_s), "kind": "contract_restored", "detail": detail}, ensure_ascii=False)
+with open(path, "a", encoding="utf-8") as fh:
+    fh.write(line + "\n")
+PY
+    else
+      printf '{"at":%s,"kind":"contract_restored","detail":"%s"}\n' "$now" "$reason" >> "$tamper_file" 2>/dev/null || true
+    fi
+  fi
+}
+
 perform_contract_restore() {
-  local user="$1" state_file="$2" groups="$3" g
+  local user="$1" state_file="$2" groups="$3" reason="${4:-unspecified}" g now
+  now="$(contract_trusted_now "$user")"
   for g in $groups; do
     if guard_group_exists "$g"; then
       guard_group_add_user "$user" "$g" || true
@@ -1550,6 +2737,7 @@ perform_contract_restore() {
   contract_system_sync || true
   write_contract_sudoers
   write_contract_polkit_rules
+  contract_log_restore_decision "$user" "$reason" "$groups" "$now"
 }
 
 cmd_contract_release() {
@@ -1558,11 +2746,11 @@ cmd_contract_release() {
   local state_file="$CONTRACT_DIR/$user.state"
   [ -f "$state_file" ] || die "nenhum contrato ativo para $user"
 
-  local mode until_utc groups now
+  local mode until_utc groups now reason="unspecified"
   mode="$(sed -n 's/^MODE=//p' "$state_file" | tail -1)"
   until_utc="$(sed -n 's/^UNTIL_UTC=//p' "$state_file" | tail -1)"
   groups="$(sed -n 's/^GROUPS=//p' "$state_file" | tail -1 | tr -d '"')"
-  until_utc="${until_utc:-0}"
+  [[ "${until_utc:-}" =~ ^[0-9]+$ ]] || until_utc=0
   now="$(contract_trusted_now "$user")"
 
   case "$auth" in
@@ -1575,29 +2763,42 @@ cmd_contract_release() {
     case "$auth" in
       guardian|guardian:*)
         [ "$auth" != "guardian:" ] || die "liberação recusada: token do responsável vazio."
+        reason="guardian_authorized"
         ;;
       *)
         die "liberação recusada: no modo parental exige autorização do responsável."
         ;;
     esac
   else
-    local expired=0
-    if [ "$until_utc" -gt 0 ] && [ "$now" -ge "$until_utc" ]; then
-      expired=1
+    local trusted_ok=0 expired=0
+    if contract_trusted_clock_available "$user"; then
+      trusted_ok=1
+      if [ "$until_utc" -gt 0 ] && [ "$now" -ge "$until_utc" ]; then
+        expired=1
+      fi
     fi
     case "$auth" in
       expired)
+        [ "$trusted_ok" -eq 1 ] || die "liberação recusada: relógio confiável indisponível (fail-closed)."
         [ "$expired" -eq 1 ] || die "liberação recusada: prazo do contrato ainda não expirou (trusted_now=$now < until=$until_utc)."
+        reason="nuke_expired_trusted_clock"
         ;;
       anti-cheat|challenge)
-        if [ "$until_utc" -gt 0 ] && [ "$expired" -eq 0 ]; then
-          die "liberação recusada: Modo Nuke ativo até $until_utc (trusted_now=$now)."
+        if [ "$until_utc" -gt 0 ]; then
+          [ "$trusted_ok" -eq 1 ] || die "liberação recusada: relógio confiável indisponível para Modo Nuke (fail-closed)."
+          if [ "$expired" -eq 0 ]; then
+            die "liberação recusada: Modo Nuke ativo até $until_utc (trusted_now=$now)."
+          fi
         fi
         local ac_rc=0
         contract_anti_cheat_state "$user" "$now" || ac_rc=$?
         if [ "$ac_rc" -eq 0 ]; then
           die "liberação recusada: Anti-Burla ainda está ativo."
         fi
+        if [ "$ac_rc" -ne 1 ]; then
+          die "liberação recusada: estado do Anti-Burla ilegível ou desconhecido (fail-closed)."
+        fi
+        reason="anti_cheat_confirmed_off_vault"
         ;;
       *)
         die "liberação recusada: autorização '$auth' inválida para autocontrole."
@@ -1605,7 +2806,7 @@ cmd_contract_release() {
     esac
   fi
 
-  perform_contract_restore "$user" "$state_file" "$groups"
+  perform_contract_restore "$user" "$state_file" "$groups" "$reason"
   echo "chronos-guard: contrato encerrado para $user (grupos restaurados:${groups:- nenhum})."
 }
 
@@ -1666,21 +2867,28 @@ cmd_contract_tick() {
     until_utc="$(sed -n 's/^UNTIL_UTC=//p' "$f" | tail -1)"
     applied_at="$(sed -n 's/^APPLIED_AT_UTC=//p' "$f" | tail -1)"
     groups="$(sed -n 's/^GROUPS=//p' "$f" | tail -1 | tr -d '"')"
-    until_utc="${until_utc:-0}"
-    applied_at="${applied_at:-0}"
+    [[ "${until_utc:-}" =~ ^[0-9]+$ ]] || until_utc=0
+    [[ "${applied_at:-}" =~ ^[0-9]+$ ]] || applied_at=0
     now="$(contract_trusted_now "$user")"
 
     if [ "$mode" = "SELF_CONTROL" ]; then
-      if [ "$until_utc" -gt 0 ] && [ "$now" -ge "$until_utc" ]; then
-        perform_contract_restore "$user" "$f" "$groups"
-        continue
-      fi
-      if [ "$until_utc" -eq 0 ] && [ $((now - applied_at)) -ge 15 ]; then
+      if [ "$until_utc" -gt 0 ]; then
+        if contract_trusted_clock_available "$user"; then
+          if [ "$now" -ge "$until_utc" ]; then
+            perform_contract_restore "$user" "$f" "$groups" "nuke_expired_trusted_clock"
+            continue
+          fi
+        else
+          echo "chronos-guard: contrato Nuke mantido para $user (relógio confiável indisponível)" >&2
+        fi
+      elif [ "$until_utc" -eq 0 ] && [ $((now - applied_at)) -ge 15 ]; then
         local ac_rc=0
         contract_anti_cheat_state "$user" "$now" || ac_rc=$?
         if [ "$ac_rc" -eq 1 ]; then
-          perform_contract_restore "$user" "$f" "$groups"
+          perform_contract_restore "$user" "$f" "$groups" "anti_cheat_confirmed_off_vault"
           continue
+        elif [ "$ac_rc" -eq 2 ]; then
+          echo "chronos-guard: contrato mantido para $user (estado do Anti-Burla desconhecido/ilegível)" >&2
         fi
       fi
     fi
@@ -1713,7 +2921,7 @@ cmd_uninstall() {
       local cu cg
       cu="$(basename "$cf" .state)"
       cg="$(sed -n 's/^GROUPS=//p' "$cf" | tail -1 | tr -d '"')"
-      perform_contract_restore "$cu" "$cf" "$cg" || true
+      perform_contract_restore "$cu" "$cf" "$cg" "uninstall" || true
     fi
   done
   contract_system_restore || true
@@ -1728,6 +2936,7 @@ cmd_uninstall() {
   systemctl reload NetworkManager 2>/dev/null || true
   systemctl restart systemd-resolved 2>/dev/null || true
   systemctl disable --now chronos-guard.service 2>/dev/null || true
+  stop_vault_server
   rm -f /etc/systemd/system/chronos-guard.service
   for entry in "${BROWSERS[@]}"; do rm -f "${entry%%|*}/$POLICY_NAME"; done
   for entry in "${FIREFOX_BROWSERS[@]}"; do rm -f "${entry%%|*}/policies.json"; done
@@ -1745,20 +2954,330 @@ cmd_uninstall() {
   echo "chronos-guard: removido completamente."
 }
 
-case "${1:-}" in
-  apply)      cmd_apply "${2:-}" ;;
-  update-crx) cmd_update_crx "${2:-}" "${3:-}" ;;
-  update-ca)  cmd_update_ca "${2:-}" "${3:-}" ;;
-  set-dns)    cmd_set_dns "${2:-}" "${3:-1}" ;;
-  set-incognito) cmd_set_incognito "${2:-}" ;;
-  set-guest)     cmd_set_guest "${2:-}" ;;
-  watch)      cmd_watch ;;
-  status)     cmd_status ;;
-  protect-account) cmd_protect_account "${2:-}" "${3:-}" ;;
-  contract-apply)   cmd_contract_apply "${2:-}" "${3:-}" "${4:-0}" ;;
-  contract-release) cmd_contract_release "${2:-}" "${3:-}" ;;
-  contract-status)  cmd_contract_status "${2:-}" ;;
-  contract-tick)    cmd_contract_tick ;;
-  uninstall)  cmd_uninstall ;;
-  *) echo "uso: chronos-guard {apply|update-crx <crx> <versão>|update-ca <ca.crt> <proxy.pac>|watch|status|contract-apply|contract-release|contract-status|uninstall}" >&2; exit 2 ;;
-esac
+resolve_update_pubkey_b64() {
+  if [ -n "$GUARD_ROOT" ] && [ "$(id -u)" -ne 0 ] && [ -n "${CHRONOS_TEST_UPDATE_PUBKEY_B64:-}" ]; then
+    printf '%s' "$CHRONOS_TEST_UPDATE_PUBKEY_B64"
+  else
+    printf '%s' "$PUBKEY_B64"
+  fi
+}
+
+version_less_than() {
+  local a="$1" b="$2"
+  python3 - "$a" "$b" <<'PY'
+import sys
+def key(v):
+    core = v.strip().lstrip("v").split("-")[0].split("+")[0]
+    return [int(p.strip()) if p.strip().isdigit() else 0 for p in core.split(".") if p != ""]
+ka, kb = key(sys.argv[1]), key(sys.argv[2])
+n = max(len(ka), len(kb))
+ka += [0] * (n - len(ka))
+kb += [0] * (n - len(kb))
+sys.exit(0 if ka < kb else 1)
+PY
+}
+
+set_conf_app_version() {
+  local ver="$1"
+  [ -n "$ver" ] && [ -f "$CONF" ] || return 0
+  if grep -q '^APP_VERSION=' "$CONF"; then
+    sed -i "s/^APP_VERSION=.*/APP_VERSION=\"$ver\"/" "$CONF"
+  else
+    printf 'APP_VERSION="%s"\n' "$ver" >> "$CONF"
+  fi
+}
+
+MAX_TARBALL_BYTES=$((512 * 1024 * 1024))
+MAX_MANIFEST_BYTES=$((1024 * 1024))
+MAX_SIG_BYTES=4096
+UPDATE_WORK=""
+
+cleanup_update_work() {
+  if [ -n "${UPDATE_WORK:-}" ]; then
+    rm -rf "$UPDATE_WORK"
+    UPDATE_WORK=""
+  fi
+}
+
+# Abre o caminho do usuário UMA vez (O_NOFOLLOW, sem bloquear em FIFO), exige arquivo regular,
+# respeita o limite de bytes e grava a cópia (0600) em destino root-only.
+safe_copy_regular() {
+  local src="${1:-}" dst="${2:-}" max_bytes="${3:-0}" label="${4:-arquivo}"
+  python3 - "$src" "$dst" "$max_bytes" "$label" <<'PY' || die "cópia segura de $label recusada: $src"
+import errno, os, stat, sys
+src, dst, max_bytes, label = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+def fail(msg):
+    sys.stderr.write("chronos-guard: erro: %s (%s: %s)\n" % (msg, label, src))
+    sys.exit(1)
+try:
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except OSError as e:
+    if e.errno == errno.ELOOP:
+        fail("link simbólico recusado")
+    fail("não foi possível abrir: %s" % e.strerror)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        fail("não é arquivo regular")
+    if st.st_size > max_bytes:
+        fail("tamanho %d excede o limite de %d bytes" % (st.st_size, max_bytes))
+    out = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    total = 0
+    try:
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                fail("tamanho excede o limite de %d bytes" % max_bytes)
+            os.write(out, chunk)
+    finally:
+        os.close(out)
+finally:
+    os.close(fd)
+PY
+}
+
+verify_signed_tarball_and_version() {
+  local tarball="${1:-}" manifest_arg="${2:-}" sig_arg="${3:-}"
+  [ -n "$tarball" ] || die "tarball não informado"
+  [ -e "$tarball" ] || [ -L "$tarball" ] || die "tarball não encontrado: $tarball"
+
+  local manifest_src="$manifest_arg" sig_src="$sig_arg"
+  if [ -z "$manifest_src" ] || [ -z "$sig_src" ]; then
+    local tar_dir
+    tar_dir="$(dirname "$tarball")"
+    if [ -e "${tarball}.manifest.json" ] && [ -e "${tarball}.manifest.sig" ]; then
+      manifest_src="${tarball}.manifest.json"
+      sig_src="${tarball}.manifest.sig"
+    elif [ -e "$tar_dir/latest.json" ] && [ -e "$tar_dir/latest.json.sig" ]; then
+      manifest_src="$tar_dir/latest.json"
+      sig_src="$tar_dir/latest.json.sig"
+    fi
+  fi
+  [ -n "$manifest_src" ] && [ -n "$sig_src" ] && [ -e "$manifest_src" ] && [ -e "$sig_src" ] \
+    || die "assinatura Ed25519/manifesto ausente para $tarball"
+
+  # Diretório de trabalho root-only (0700): a PARTIR DAQUI só as cópias são usadas.
+  local lib_dir="${GUARD_ROOT}/usr/local/lib/chronos"
+  local own_args=()
+  [ "$(id -u)" -eq 0 ] && own_args=(-o root -g root)
+  install -d -m 0755 "${own_args[@]}" "$lib_dir"
+  cleanup_update_work
+  UPDATE_WORK="$(mktemp -d "$lib_dir/.update-work.XXXXXX")"
+  trap cleanup_update_work EXIT
+  chmod 0700 "$UPDATE_WORK"
+  [ "$(id -u)" -eq 0 ] && chown root:root "$UPDATE_WORK"
+
+  local max_tar="$MAX_TARBALL_BYTES"
+  if [ -n "$GUARD_ROOT" ] && [ "$(id -u)" -ne 0 ] && [ -n "${CHRONOS_TEST_MAX_TARBALL_BYTES:-}" ]; then
+    max_tar="$CHRONOS_TEST_MAX_TARBALL_BYTES"
+  fi
+  safe_copy_regular "$manifest_src" "$UPDATE_WORK/manifest.json" "$MAX_MANIFEST_BYTES" "manifesto"
+  safe_copy_regular "$sig_src" "$UPDATE_WORK/manifest.sig.b64" "$MAX_SIG_BYTES" "assinatura"
+  safe_copy_regular "$tarball" "$UPDATE_WORK/tarball.tar.gz" "$max_tar" "tarball"
+
+  # Gancho de teste (só com raiz falsa e sem root): simula o usuário trocando os originais após a cópia.
+  if [ -n "$GUARD_ROOT" ] && [ "$(id -u)" -ne 0 ] && [ -n "${CHRONOS_TEST_AFTER_COPY_CMD:-}" ]; then
+    bash -c "$CHRONOS_TEST_AFTER_COPY_CMD" || true
+  fi
+
+  local pubkey_b64 work="$UPDATE_WORK"
+  pubkey_b64="$(resolve_update_pubkey_b64)"
+
+  {
+    printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
+    printf '%s' "$pubkey_b64" | base64 -d
+  } > "$work/pub.der" 2>/dev/null || die "chave pública Ed25519 inválida"
+  openssl pkey -pubin -inform DER -in "$work/pub.der" -out "$work/pub.pem" 2>/dev/null \
+    || die "falha ao carregar chave pública Ed25519"
+
+  python3 - "$UPDATE_WORK/manifest.sig.b64" "$work/sig.bin" <<'PY' 2>/dev/null || die "assinatura Ed25519 em base64 inválida"
+import base64, sys
+raw = open(sys.argv[1], "rb").read()
+clean = b"".join(raw.split())
+clean += b"=" * (-len(clean) % 4)
+open(sys.argv[2], "wb").write(base64.b64decode(clean, altchars=b"-_", validate=True))
+PY
+
+  openssl pkeyutl -verify -pubin -inkey "$work/pub.pem" -rawin -in "$UPDATE_WORK/manifest.json" -sigfile "$work/sig.bin" >/dev/null 2>&1 \
+    || die "assinatura Ed25519 da atualização inválida — pacote recusado"
+
+  local parsed_ver="" py_err_file="$work/py.err"
+  if ! parsed_ver="$(python3 - "$UPDATE_WORK/manifest.json" "$UPDATE_WORK/tarball.tar.gz" 2>"$py_err_file" <<'PY'
+import hashlib, json, re, sys
+manifest_path, tarball_path = sys.argv[1], sys.argv[2]
+with open(manifest_path, "rb") as f:
+    m = json.load(f)
+ver = (m.get("version") or "").strip().lstrip("v")
+if not ver or not re.match(r"^[0-9]+(\.[0-9]+){0,3}([-+].*)?$", ver):
+    sys.stderr.write("manifesto sem versão válida\n")
+    sys.exit(1)
+assets = m.get("assets") or {}
+linux = assets.get("linux-x64")
+if not isinstance(linux, dict):
+    sys.stderr.write("manifesto sem asset linux-x64\n")
+    sys.exit(1)
+expected_sha = (linux.get("sha256") or "").strip().lower()
+if not re.match(r"^[0-9a-f]{64}$", expected_sha):
+    sys.stderr.write("manifesto com sha256 inválido para linux-x64\n")
+    sys.exit(1)
+expected_size = int(linux.get("size") or 0)
+h = hashlib.sha256()
+actual_size = 0
+with open(tarball_path, "rb") as tf:
+    while True:
+        chunk = tf.read(256 * 1024)
+        if not chunk:
+            break
+        h.update(chunk)
+        actual_size += len(chunk)
+if h.hexdigest().lower() != expected_sha:
+    sys.stderr.write("SHA-256 do tarball não confere com o manifesto assinado\n")
+    sys.exit(1)
+if expected_size > 0 and actual_size != expected_size:
+    sys.stderr.write("tamanho do tarball não confere com o manifesto assinado\n")
+    sys.exit(1)
+print(ver)
+PY
+  )"; then
+    local py_msg
+    py_msg="$(cat "$py_err_file" 2>/dev/null || true)"
+    die "${py_msg:-falha na validação do manifesto/tarball}"
+  fi
+
+  local cur_ver=""
+  if [ -f "$BUNDLE_DST/.version" ]; then
+    cur_ver="$(tr -d ' \r\n' < "$BUNDLE_DST/.version")"
+  fi
+  if [ -z "$cur_ver" ] && [ -n "${APP_VERSION:-}" ]; then
+    cur_ver="$APP_VERSION"
+  fi
+  if [ -z "$cur_ver" ] && [ -n "${VERSION:-}" ]; then
+    cur_ver="$VERSION"
+  fi
+
+  if [ -n "$cur_ver" ] && version_less_than "$parsed_ver" "$cur_ver"; then
+    if guard_anti_cheat_active; then
+      die "atualização recusada: downgrade ($parsed_ver < $cur_ver) proibido com Anti-Burla ativo"
+    fi
+  fi
+
+  VERIFIED_APP_VERSION="$parsed_ver"
+}
+
+install_bundle_atomically_from_dir() {
+  local src_dir="${1:-}" ver="${2:-}"
+  [ -n "$src_dir" ] && [ -f "$src_dir/chronos_app" ] && [ -f "$src_dir/chronos_proxy" ] && [ -d "$src_dir/lib" ] && [ -d "$src_dir/data" ] \
+    || die "bundle inválido ou ausente (esperado chronos_app, chronos_proxy, lib/, data/): ${src_dir:-<vazio>}"
+
+  local lib_dir="${GUARD_ROOT}/usr/local/lib/chronos"
+  local own_args=()
+  [ "$(id -u)" -eq 0 ] && own_args=(-o root -g root)
+  install -d -m 0755 "${own_args[@]}" "$lib_dir"
+
+  local bundle_new="${BUNDLE_DST}.new"
+  local bundle_old="${BUNDLE_DST}.old"
+  rm -rf "$bundle_new" "$bundle_old"
+  install -d -m 0755 "${own_args[@]}" "$bundle_new"
+  cp -a "$src_dir/chronos_app" "$bundle_new/chronos_app"
+  cp -a "$src_dir/chronos_proxy" "$bundle_new/chronos_proxy"
+  if [ -f "$src_dir/chronos_vault" ]; then
+    cp -a "$src_dir/chronos_vault" "$bundle_new/chronos_vault"
+  fi
+  cp -a "$src_dir/lib" "$bundle_new/lib"
+  cp -a "$src_dir/data" "$bundle_new/data"
+  if [ -n "$ver" ]; then
+    printf '%s\n' "$ver" > "$bundle_new/.version"
+  fi
+
+  find "$bundle_new" -type d -exec chmod 0755 {} +
+  find "$bundle_new" -type f -exec chmod 0644 {} +
+  chmod 0755 "$bundle_new/chronos_app" "$bundle_new/chronos_proxy"
+  if [ -f "$bundle_new/chronos_vault" ]; then
+    chmod 0755 "$bundle_new/chronos_vault"
+  fi
+  if [ "$(id -u)" -eq 0 ]; then
+    chown -R root:root "$bundle_new"
+  fi
+
+  if [ -e "$BUNDLE_DST" ]; then
+    mv "$BUNDLE_DST" "$bundle_old"
+  fi
+  if mv "$bundle_new" "$BUNDLE_DST"; then
+    rm -rf "$bundle_old"
+  else
+    if [ -e "$bundle_old" ]; then
+      mv "$bundle_old" "$BUNDLE_DST" || true
+    fi
+    rm -rf "$bundle_new"
+    die "falha ao mover bundle atômico para $BUNDLE_DST"
+  fi
+}
+
+install_bundle_from_tarball() {
+  local tarball="${1:-}" manifest_arg="${2:-}" sig_arg="${3:-}"
+  load_conf 2>/dev/null || true
+  verify_signed_tarball_and_version "$tarball" "$manifest_arg" "$sig_arg"
+
+  # Daqui em diante só a cópia verificada em $UPDATE_WORK (root-only) é usada.
+  local extract_dir="$UPDATE_WORK/extract"
+  mkdir -m 0700 "$extract_dir"
+  if ! tar -xzf "$UPDATE_WORK/tarball.tar.gz" -C "$extract_dir" 2>/dev/null; then
+    cleanup_update_work
+    die "tarball corrompido ou falha ao extrair: $tarball"
+  fi
+  if [ ! -f "$extract_dir/chronos_app" ] || [ ! -f "$extract_dir/chronos_proxy" ] || [ ! -d "$extract_dir/lib" ] || [ ! -d "$extract_dir/data" ]; then
+    cleanup_update_work
+    die "tarball incompleto (esperado chronos_app, chronos_proxy, lib/, data/)"
+  fi
+
+  install_bundle_atomically_from_dir "$extract_dir" "$VERIFIED_APP_VERSION"
+  cleanup_update_work
+}
+
+cmd_update_app() {
+  local tarball="${1:-}" manifest_arg="${2:-}" sig_arg="${3:-}"
+  [ -n "$tarball" ] || die "uso: chronos-guard update-app <tarball> [latest.json latest.json.sig]"
+  install_bundle_from_tarball "$tarball" "$manifest_arg" "$sig_arg"
+
+  local lib_dir="${GUARD_ROOT}/usr/local/lib/chronos"
+  local own_args=()
+  [ "$(id -u)" -eq 0 ] && own_args=(-o root -g root)
+  if [ -f "$BUNDLE_DST/chronos_vault" ]; then
+    install -m 0755 "${own_args[@]}" "$BUNDLE_DST/chronos_vault" "$lib_dir/chronos_vault.new" \
+      && mv -f "$lib_dir/chronos_vault.new" "$lib_dir/chronos_vault"
+  fi
+  if [ -f "$BUNDLE_DST/data/chronos_assets/system/guard/chronos-guard" ]; then
+    install -m 0755 "${own_args[@]}" "$BUNDLE_DST/data/chronos_assets/system/guard/chronos-guard" "$lib_dir/chronos-guard.new" \
+      && mv -f "$lib_dir/chronos-guard.new" "$lib_dir/chronos-guard"
+  fi
+  set_conf_app_version "$VERIFIED_APP_VERSION"
+  if [ -z "$GUARD_ROOT" ] && [ -f "$CRX" ]; then
+    "$lib_dir/chronos-guard" apply --quiet >/dev/null 2>&1 || true
+  fi
+  echo "chronos-guard: aplicativo atualizado para versão $VERIFIED_APP_VERSION."
+}
+
+if [ "${CHRONOS_GUARD_LIB_ONLY:-0}" != "1" ]; then
+  case "${1:-}" in
+    apply)      shift; cmd_apply "$@" ;;
+    update-app) cmd_update_app "${2:-}" "${3:-}" "${4:-}" ;;
+    update-crx) cmd_update_crx "${2:-}" "${3:-}" ;;
+    update-ca)  cmd_update_ca "${2:-}" "${3:-}" ;;
+    set-dns)    cmd_set_dns "${2:-}" "${3:-1}" ;;
+    set-incognito) cmd_set_incognito "${2:-}" ;;
+    set-guest)     cmd_set_guest "${2:-}" ;;
+    watch)      shift; cmd_watch "$@" ;;
+    status)     cmd_status ;;
+    protect-account) cmd_protect_account "${2:-}" "${3:-}" ;;
+    contract-apply)   cmd_contract_apply "${2:-}" "${3:-}" "${4:-0}" ;;
+    contract-release) cmd_contract_release "${2:-}" "${3:-}" ;;
+    contract-status)  cmd_contract_status "${2:-}" ;;
+    contract-tick)    cmd_contract_tick ;;
+    uninstall)  cmd_uninstall ;;
+    _user-units-fix) cmd__user_units_fix ;;
+    *) echo "uso: chronos-guard {apply|update-app <tarball>|update-crx <crx> <versão>|update-ca <ca.crt> <proxy.pac>|watch|status|contract-apply|contract-release|contract-status|uninstall}" >&2; exit 2 ;;
+  esac
+fi

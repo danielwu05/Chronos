@@ -1,4 +1,6 @@
 import 'package:chronos_app/services/app_locale.dart';
+import 'package:chronos_app/services/self_guard.dart';
+import 'package:chronos_app/widgets/a11y_safe_tooltip.dart';
 
 import 'dart:convert';
 import 'dart:io';
@@ -6,9 +8,12 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import '../platform/android_platform_services.dart';
 import 'chronos_dropdown.dart';
 import 'chronos_wheel_picker.dart';
+import 'quota_reminder_editor.dart';
 import 'rule_icons.dart';
 import 'rules_view.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
@@ -42,6 +47,12 @@ class BlockConfigResult {
   /// Optional icon name chosen by the user (e.g. 'sports_esports'); null = default icon.
   final String? icon;
 
+  /// Breath countdown in seconds before opening (0, 5, 10, 20, 30).
+  final int breathSeconds;
+
+  /// Optional per-rule quota reminder override; null = leave unchanged.
+  final RuleQuotaReminderConfigDto? quotaReminderConfig;
+
   BlockConfigResult({
     required this.entityId,
     required this.displayName,
@@ -55,6 +66,8 @@ class BlockConfigResult {
     this.scheduleJson,
     this.reason,
     this.icon,
+    this.breathSeconds = 0,
+    this.quotaReminderConfig,
   });
 }
 
@@ -67,6 +80,10 @@ class AddBlockDialog extends StatefulWidget {
   final WhitelistGroupDto? initialWhitelistGroup;
   final BlockDialogMode dialogMode;
   final Future<List<InstalledAppDto>> Function()? installedAppsLoader;
+  @visibleForTesting
+  final bool? isAndroidOverride;
+  @visibleForTesting
+  final AndroidPlatformServices? androidPlatformOverride;
 
   const AddBlockDialog({
     super.key,
@@ -76,6 +93,8 @@ class AddBlockDialog extends StatefulWidget {
     this.initialWhitelistGroup,
     this.dialogMode = BlockDialogMode.full,
     this.installedAppsLoader,
+    this.isAndroidOverride,
+    this.androidPlatformOverride,
   });
 
   static Future<BlockConfigResult?> show(
@@ -86,6 +105,8 @@ class AddBlockDialog extends StatefulWidget {
     WhitelistGroupDto? initialWhitelistGroup,
     BlockDialogMode dialogMode = BlockDialogMode.full,
     Future<List<InstalledAppDto>> Function()? installedAppsLoader,
+    @visibleForTesting bool? isAndroidOverride,
+    @visibleForTesting AndroidPlatformServices? androidPlatformOverride,
   }) {
     return showDialog<BlockConfigResult>(
       context: context,
@@ -97,6 +118,8 @@ class AddBlockDialog extends StatefulWidget {
         initialWhitelistGroup: initialWhitelistGroup,
         dialogMode: dialogMode,
         installedAppsLoader: installedAppsLoader,
+        isAndroidOverride: isAndroidOverride,
+        androidPlatformOverride: androidPlatformOverride,
       ),
     );
   }
@@ -408,6 +431,16 @@ class _SavedAppRef {
 
 class _AddBlockDialogState extends State<AddBlockDialog> {
   static List<InstalledAppDto>? _globalInstalledAppsCache;
+  static final Map<String, Uint8List> _globalAndroidAppIconsCache = {};
+  static final Map<String, String> _globalDesktopAppIconPathsCache = {};
+
+  bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
+  AndroidPlatformServices get _androidPlatform =>
+      widget.androidPlatformOverride ?? AndroidPlatformServices();
+  bool get _allowGlobalAppCache =>
+      widget.installedAppsLoader == null &&
+      widget.isAndroidOverride == null &&
+      widget.androidPlatformOverride == null;
 
   // 0: Composição do Grupo Unificado (Apps & Sites)
   // 1: Tempo de Tela & Salvar (com Relógio Digital, Janela de Horário e Notificações)
@@ -416,6 +449,8 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
 
   // Dados do Aplicativo Instalado
   List<InstalledAppDto> _installedApps = [];
+  final Map<String, Uint8List> _androidAppIcons = {};
+  final Map<String, String> _desktopAppIconPaths = {};
   /// Normalized app identities in a whitelist or in another rule that blocks all 7 days:
   /// hidden from the picker.
   Set<String> _hiddenAppKeys = {};
@@ -423,6 +458,7 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   Map<String, List<_AppRuleUsage>> _partialAppUsages = {};
   String? _appConflictNotice;
   String? _saveConflictNotice;
+  String? _appsLoadError;
   bool _loadingApps = false;
   final List<_SavedAppRef> _pendingAppEntries = [];
 
@@ -482,6 +518,12 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   // Janela de Horário (Time Window)
   bool _timeWindowEnabled = false;
   TimeOfDay _timeWindowStart = const TimeOfDay(hour: 8, minute: 0);
+
+  /// SCHED-EDGE: janela ligada com início = fim é recusada (o motor trata como desligada).
+  bool get _timeWindowInvalid =>
+      _timeWindowEnabled &&
+      _timeWindowStart.hour == _timeWindowEnd.hour &&
+      _timeWindowStart.minute == _timeWindowEnd.minute;
   TimeOfDay _timeWindowEnd = const TimeOfDay(hour: 18, minute: 0);
   String _timeWindowMode = 'BLOCK_INSIDE'; // 'BLOCK_INSIDE' ou 'ALLOW_INSIDE'
 
@@ -492,6 +534,18 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   String _notifyMode = 'both'; // 'remaining', 'periodic', 'both', 'none'
   int _notifyIntervalMins = 15; // Intervalo periódico padrão
   final Set<int> _notifyRemainingThresholds = {15, 5, 1};
+
+  // Respiro antes de abrir (0, 5, 10, 20, 30s) e lembretes de cota por regra
+  int _breathSeconds = 0;
+  int _initialBreathSeconds = 0;
+  bool _antiCheatActive = false;
+  bool _reminderUseGlobal = true;
+  QuotaReminderConfigDto _reminderConfig = QuotaReminderConfigDto(
+    enabled: true,
+    percentThresholds: Int64List.fromList([50, 80, 95]),
+    remainingMinutesEnabled: true,
+    remainingMinutes: Int64List.fromList([5]),
+  );
 
   static String _normalizeSiteToken(String raw) {
     var val = raw.trim().toLowerCase();
@@ -674,6 +728,9 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       _selectedIcon = r.icon;
       _quotaMinutes = (r.dailyQuotaSeconds ~/ 60).clamp(0, 1440);
       _isCompletelyBlocked = r.isBlockedCompletely;
+      _breathSeconds = r.breathSeconds.toInt();
+      _initialBreathSeconds = _breathSeconds;
+      _loadAntiCheatAndReminderConfig(r.entityId);
 
       _hydrateGroupItemsFromRaw(
         r.pattern,
@@ -761,9 +818,29 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       _initialScheduleSignature = _currentScheduleSignature();
     } else {
       _quotaMinutes = 60; // 1:00 padrão
+      _loadAntiCheatAndReminderConfig(null);
     }
     _loadTakenApps();
     _loadInstalledApps();
+  }
+
+  Future<void> _loadAntiCheatAndReminderConfig(String? entityId) async {
+    try {
+      final ac = await getAntiCheatState();
+      if (mounted) {
+        setState(() => _antiCheatActive = ac.isActive);
+      }
+    } catch (_) {}
+    if (entityId == null || entityId.isEmpty) return;
+    try {
+      final ruleRem = await getRuleQuotaReminders(entityId: entityId);
+      if (mounted) {
+        setState(() {
+          _reminderUseGlobal = ruleRem.useGlobal;
+          _reminderConfig = ruleRem.config;
+        });
+      }
+    } catch (_) {}
   }
 
   @override
@@ -784,6 +861,7 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   }
 
   void _loadCustomTags() {
+    if (_isAndroid) return;
     try {
       final f = _getCustomTagsFile();
       if (f.existsSync()) {
@@ -801,6 +879,7 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   }
 
   void _saveCustomTags() {
+    if (_isAndroid) return;
     try {
       final f = _getCustomTagsFile();
       f.writeAsStringSync(jsonEncode(_customAppTags));
@@ -1106,6 +1185,9 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   void _applyAppFilters() {
     final query = _groupSearchController.text.toLowerCase().trim();
     _filteredGroupApps = _installedApps.where((a) {
+      if (SelfGuard.isChronosApp(a.name, a.exec)) {
+        return false;
+      }
       final appKey = AddBlockDialog.normalizeAppConflictKey(a.name, a.exec);
       // Hidden when already in a whitelist or in a rule active every day of the week.
       if (_hiddenAppKeys.contains(appKey) && !_selectedAppKeys.contains(_appUniqueKey(a))) {
@@ -1132,7 +1214,9 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       if (!mounted) return;
       setState(() {
         if (loaded != null) {
-          _installedApps = List<InstalledAppDto>.from(loaded);
+          _installedApps = loaded
+              .where((a) => !SelfGuard.isChronosApp(a.name, a.exec))
+              .toList();
         }
         _matchPendingApps();
         _applyAppFilters();
@@ -1140,33 +1224,81 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       });
     }
 
-    if (widget.installedAppsLoader == null) {
+    if (_allowGlobalAppCache) {
       if (_installedApps.isNotEmpty) {
         finishLoad();
         return;
       }
       if (_globalInstalledAppsCache != null &&
           _globalInstalledAppsCache!.isNotEmpty) {
+        if (_globalAndroidAppIconsCache.isNotEmpty) {
+          _androidAppIcons.addAll(_globalAndroidAppIconsCache);
+        }
         finishLoad(_globalInstalledAppsCache);
         return;
       }
     }
 
     if (mounted) {
-      setState(() => _loadingApps = true);
+      setState(() {
+        _loadingApps = true;
+        _appsLoadError = null;
+      });
     }
     try {
-      final list = widget.installedAppsLoader != null
-          ? await widget.installedAppsLoader!()
-          : await getInstalledApplications().timeout(
-              const Duration(seconds: 4),
-              onTimeout: () => <InstalledAppDto>[],
+      final List<InstalledAppDto> list;
+      String? loadError;
+      if (widget.installedAppsLoader != null) {
+        list = await widget.installedAppsLoader!();
+      } else if (_isAndroid) {
+        final androidApps = await _androidPlatform.getInstalledApps().timeout(
+              const Duration(seconds: 8),
+              onTimeout: () {
+                loadError = 'Timeout loading installed applications';
+                return const <AndroidInstalledApp>[];
+              },
             );
-      if (widget.installedAppsLoader == null) {
+        _androidAppIcons.clear();
+        list = androidApps.map((app) {
+          final bytes = app.iconBytes;
+          if (bytes != null && bytes.isNotEmpty) {
+            _androidAppIcons[app.packageName] = bytes;
+          }
+          return InstalledAppDto(
+            id: app.packageName,
+            name: app.name,
+            exec: app.packageName,
+            iconName: '',
+            iconPath: '',
+          );
+        }).toList();
+      } else {
+        final report = await getInstalledApplicationsReport().timeout(
+          const Duration(seconds: 20),
+          onTimeout: () => const InstalledAppsReportDto(
+            apps: <InstalledAppDto>[],
+            error: 'Timeout loading installed applications',
+          ),
+        );
+        list = report.apps;
+        loadError = report.error;
+      }
+      if (mounted) {
+        _appsLoadError = loadError;
+      }
+      if (_allowGlobalAppCache && list.isNotEmpty) {
         _globalInstalledAppsCache = list;
+        if (_androidAppIcons.isNotEmpty) {
+          _globalAndroidAppIconsCache
+            ..clear()
+            ..addAll(_androidAppIcons);
+        }
       }
       finishLoad(list);
-    } catch (_) {
+    } catch (e) {
+      if (mounted) {
+        _appsLoadError = e.toString();
+      }
       finishLoad();
     }
   }
@@ -1284,18 +1416,80 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   }
 
   void _addSiteItem(String raw) {
-    final val = _normalizeSiteToken(raw);
-    if (val.isEmpty) return;
-    if (_siteGroupItems.contains(val)) {
+    final rawParts = raw
+        .split(RegExp(r'[\r\n,;]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (rawParts.isEmpty) return;
+
+    final allowed = <String>[];
+    var rejectedSelf = 0;
+    for (final part in rawParts) {
+      final norm = _normalizeSiteToken(part);
+      if (norm.isEmpty) continue;
+      if (SelfGuard.isChronosTargetSafe(part) || SelfGuard.isChronosTargetSafe(norm)) {
+        rejectedSelf++;
+        continue;
+      }
+      allowed.add(norm);
+    }
+
+    if (allowed.isEmpty && rejectedSelf > 0) {
       setState(() {
-        _duplicateSiteNotice = tr.p0JaFoiAdicionadoAoGrupo(val);
+        _duplicateSiteNotice = tr.chronosNaoPodeBloquearASiMesmo;
       });
       return;
     }
+
+    final tokens = allowed;
+    if (tokens.isEmpty) return;
+
+    if (tokens.length == 1 && rejectedSelf == 0) {
+      final val = tokens.first;
+      if (_siteGroupItems.contains(val)) {
+        setState(() {
+          _duplicateSiteNotice = tr.p0JaFoiAdicionadoAoGrupo(val);
+        });
+        return;
+      }
+      setState(() {
+        _duplicateSiteNotice = null;
+        _siteGroupItems.add(val);
+        _siteInputController.clear();
+      });
+      return;
+    }
+
+    final existing = _siteGroupItems.toSet();
+    final toAdd = <String>[];
+    var duplicates = 0;
+    for (final val in tokens) {
+      if (existing.add(val)) {
+        toAdd.add(val);
+      } else {
+        duplicates++;
+      }
+    }
+
     setState(() {
-      _duplicateSiteNotice = null;
-      _siteGroupItems.add(val);
-      _siteInputController.clear();
+      _siteGroupItems.addAll(toAdd);
+      if (toAdd.isNotEmpty) {
+        _siteInputController.clear();
+      }
+      if (rejectedSelf > 0 && toAdd.isNotEmpty) {
+        _duplicateSiteNotice =
+            '${tr.sitesAdicionados(toAdd.length)} (${tr.chronosNaoPodeBloquearASiMesmo})';
+      } else if (toAdd.isEmpty) {
+        _duplicateSiteNotice = tr.nenhumSiteNovoRepetidosIgnorados(duplicates);
+      } else if (duplicates > 0) {
+        _duplicateSiteNotice = tr.sitesAdicionadosComRepetidos(
+          toAdd.length,
+          duplicates,
+        );
+      } else {
+        _duplicateSiteNotice = tr.sitesAdicionados(toAdd.length);
+      }
     });
   }
 
@@ -1546,13 +1740,8 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
     return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
   }
 
-  String _formatReadableTime(int totalMinutes) {
-    final h = totalMinutes ~/ 60;
-    final m = totalMinutes % 60;
-    if (h == 0) return '$m minutos';
-    if (m == 0) return '$h horas';
-    return tr.p0HP1Min(h, m);
-  }
+  String _formatReadableTime(int totalMinutes) =>
+      formatReadableTime(totalMinutes);
 
   String _formatTimeOfDay(TimeOfDay t) {
     return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
@@ -1630,6 +1819,11 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       scheduleJson: scheduleUnchanged ? initial.scheduleJson : jsonEncode(scheduleMap),
       reason: _reasonController.text,
       icon: _selectedIcon,
+      breathSeconds: _breathSeconds,
+      quotaReminderConfig: RuleQuotaReminderConfigDto(
+        useGlobal: _reminderUseGlobal,
+        config: _reminderConfig,
+      ),
     );
 
     Navigator.pop(context, result);
@@ -1641,10 +1835,40 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
     double size = 32,
   }) {
     final tokens = context.tokens;
-    if (app.iconPath.isNotEmpty) {
-      final f = File(app.iconPath);
+    final fallback = _defaultAppIcon(context, size);
+    if (_isAndroid && widget.installedAppsLoader == null && app.exec.isNotEmpty) {
+      final cached = _androidAppIcons[app.exec] ??
+          (_allowGlobalAppCache ? _globalAndroidAppIconsCache[app.exec] : null);
+      if (cached != null && cached.isNotEmpty) {
+        return ClipRRect(
+          borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
+          child: Image.memory(
+            cached,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => fallback,
+          ),
+        );
+      }
+      return _AndroidAppIconWidget(
+        key: ValueKey('app_icon_${app.exec}_$size'),
+        packageName: app.exec,
+        size: size,
+        platform: _androidPlatform,
+        localCache: _androidAppIcons,
+        allowGlobalCache: _allowGlobalAppCache,
+        fallback: fallback,
+      );
+    }
+    final cachedDesktopPath = app.iconPath.isNotEmpty
+        ? app.iconPath
+        : (_desktopAppIconPaths[app.exec] ??
+            (_allowGlobalAppCache ? _globalDesktopAppIconPathsCache[app.exec] : null));
+    if (cachedDesktopPath != null && cachedDesktopPath.isNotEmpty) {
+      final f = File(cachedDesktopPath);
       if (f.existsSync()) {
-        final pathLower = app.iconPath.toLowerCase();
+        final pathLower = cachedDesktopPath.toLowerCase();
         if (pathLower.endsWith('.png') || pathLower.endsWith('.xpm')) {
           return ClipRRect(
             borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
@@ -1653,13 +1877,26 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
               width: size,
               height: size,
               fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => _defaultAppIcon(context, size),
+              errorBuilder: (_, _, _) => fallback,
             ),
           );
         }
       }
     }
-    return _defaultAppIcon(context, size);
+    if (!_isAndroid &&
+        Platform.isWindows &&
+        widget.installedAppsLoader == null &&
+        app.exec.isNotEmpty) {
+      return _DesktopAppIconWidget(
+        key: ValueKey('win_icon_${app.exec}_$size'),
+        exec: app.exec,
+        size: size,
+        localCache: _desktopAppIconPaths,
+        allowGlobalCache: _allowGlobalAppCache,
+        fallback: fallback,
+      );
+    }
+    return fallback;
   }
 
   Widget _defaultAppIcon(BuildContext context, double size) {
@@ -1677,12 +1914,13 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
 
   Widget _buildIconSelector(BuildContext context) {
     final tokens = context.tokens;
+    final l10n = AppLocalizations.of(context);
     final currentIconData = resolveRuleIcon(
       _selectedIcon,
       targetType: _targetType,
       style: tokens.iconWeight,
     );
-    final label = getRuleIconLabel(_selectedIcon);
+    final label = getRuleIconLabel(_selectedIcon, l10n);
 
     return Container(
       padding: EdgeInsets.all(context.space(2) + 2),
@@ -1722,11 +1960,13 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
             ),
           ),
           if (_selectedIcon != null)
-            IconButton(
-              key: const ValueKey('clear_rule_icon_button'),
-              tooltip: 'Remover símbolo customizado',
-              icon: ChronosIcon(ChronosGlyph.close, size: 18, color: tokens.mutedText),
-              onPressed: () => setState(() => _selectedIcon = null),
+            A11ySafeTooltip(
+              message: l10n.removerSimboloCustomizado,
+              child: IconButton(
+                key: const ValueKey('clear_rule_icon_button'),
+                icon: ChronosIcon(ChronosGlyph.close, size: 18, color: tokens.mutedText),
+                onPressed: () => setState(() => _selectedIcon = null),
+              ),
             ),
           OutlinedButton.icon(
             key: const ValueKey('choose_rule_icon_button'),
@@ -2287,25 +2527,70 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                     mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(
-                        tr.nenhumAplicativoEncontradoParaOFiltro,
-                        textAlign: TextAlign.center,
-                        style: context.text.bodyMedium?.copyWith(
-                          color: tokens.mutedText,
+                      if (_appsLoadError != null) ...[
+                        Icon(
+                          Icons.error_outline,
+                          size: 28,
+                          color: tokens.danger,
                         ),
-                      ),
-                      SizedBox(height: context.space(2)),
-                      FilledButton.tonalIcon(
-                        icon: const Icon(Icons.refresh, size: 16),
-                        label: Text(tr.limparFiltroDeTag),
-                        onPressed: () {
-                          setState(() {
-                            _selectedTagFilter = 'Todas';
-                            _groupSearchController.clear();
-                            _applyAppFilters();
-                          });
-                        },
-                      ),
+                        SizedBox(height: context.space(2)),
+                        Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: context.space(3),
+                          ),
+                          child: Text(
+                            tr.erroP0(_appsLoadError!),
+                            key: const ValueKey('add_block_apps_load_error'),
+                            textAlign: TextAlign.center,
+                            style: context.text.bodyMedium?.copyWith(
+                              color: tokens.danger,
+                            ),
+                          ),
+                        ),
+                        SizedBox(height: context.space(2)),
+                        FilledButton.tonalIcon(
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: Text(tr.tentarNovamente),
+                          onPressed: _loadInstalledApps,
+                        ),
+                      ] else if (widget.installedAppsLoader != null && _installedApps.isEmpty) ...[
+                        Padding(
+                          padding: EdgeInsets.symmetric(horizontal: context.space(3)),
+                          child: Text(
+                            tr.appsDoFilhoAindaNaoRecebidos,
+                            textAlign: TextAlign.center,
+                            style: context.text.bodyMedium?.copyWith(
+                              color: tokens.mutedText,
+                            ),
+                          ),
+                        ),
+                        SizedBox(height: context.space(2)),
+                        FilledButton.tonalIcon(
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: Text(tr.tentarNovamente),
+                          onPressed: _loadInstalledApps,
+                        ),
+                      ] else ...[
+                        Text(
+                          tr.nenhumAplicativoEncontradoParaOFiltro,
+                          textAlign: TextAlign.center,
+                          style: context.text.bodyMedium?.copyWith(
+                            color: tokens.mutedText,
+                          ),
+                        ),
+                        SizedBox(height: context.space(2)),
+                        FilledButton.tonalIcon(
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: Text(tr.limparFiltroDeTag),
+                          onPressed: () {
+                            setState(() {
+                              _selectedTagFilter = 'Todas';
+                              _groupSearchController.clear();
+                              _applyAppFilters();
+                            });
+                          },
+                        ),
+                      ],
                     ],
                   ),
                 )
@@ -2565,6 +2850,10 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
             Expanded(
               child: TextField(
                 controller: _siteInputController,
+                minLines: 1,
+                maxLines: 4,
+                keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.done,
                 onChanged: (_) {
                   if (_duplicateSiteNotice != null) {
                     setState(() => _duplicateSiteNotice = null);
@@ -2666,6 +2955,54 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                     style: context.text.bodySmall?.copyWith(
                       color: tokens.mutedText,
                     ),
+                  ),
+                )
+              else if (_siteGroupItems.length > 50)
+                SizedBox(
+                  height: 220,
+                  child: ListView.builder(
+                    itemCount: _siteGroupItems.length,
+                    itemExtent: 36,
+                    itemBuilder: (context, index) {
+                      final item = _siteGroupItems[index];
+                      final isLocked = _isSiteLocked(item);
+                      return Row(
+                        children: [
+                          if (isLocked) ...[
+                            Icon(
+                              Icons.lock_outline,
+                              size: 14,
+                              color: tokens.accent,
+                            ),
+                            SizedBox(width: context.space(1)),
+                          ],
+                          Expanded(
+                            child: Text(
+                              isLocked ? tr.p0JaNoGrupo(item) : item,
+                              style: context.text.bodySmall?.copyWith(
+                                color: tokens.text,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (!isLocked)
+                            IconButton(
+                              icon: Icon(
+                                Icons.close,
+                                size: 16,
+                                color: tokens.mutedText,
+                              ),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                              onPressed: () =>
+                                  setState(() => _siteGroupItems.remove(item)),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 )
               else
@@ -3283,6 +3620,74 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
 
                 SizedBox(height: context.space(4)),
 
+                // RESPIRO ANTES DE ABRIR (0, 5, 10, 20, 30s)
+                Container(
+                  padding: EdgeInsets.all(context.space(3)),
+                  decoration: BoxDecoration(
+                    color: tokens.mutedBg,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(tokens.radiusSm),
+                    ),
+                    border: Border.all(
+                      color: _breathSeconds > 0
+                          ? tokens.warning.withValues(alpha: 0.45)
+                          : tokens.border,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        tr.respiroAntesDeAbrir,
+                        style: context.text.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      SizedBox(height: context.space(1)),
+                      Text(
+                        tr.respiroAntesDeAbrirDesc,
+                        style: context.text.bodySmall?.copyWith(
+                          color: tokens.mutedText,
+                        ),
+                      ),
+                      SizedBox(height: context.space(2)),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [0, 5, 10, 20, 30].map((secs) {
+                          final lockedByAntiCheat = _antiCheatActive &&
+                              widget.initialRule != null &&
+                              secs < _initialBreathSeconds;
+                          final label = secs == 0
+                              ? tr.respiroDesligado
+                              : tr.respiroSegundos(secs);
+                          return ChoiceChip(
+                            key: ValueKey('rule_breath_chip_$secs'),
+                            label: Text(label),
+                            selected: _breathSeconds == secs,
+                            onSelected: lockedByAntiCheat
+                                ? null
+                                : (_) => setState(() => _breathSeconds = secs),
+                          );
+                        }).toList(),
+                      ),
+                      if (_antiCheatActive &&
+                          widget.initialRule != null &&
+                          _initialBreathSeconds > 0) ...[
+                        SizedBox(height: context.space(1)),
+                        Text(
+                          tr.respiroAntiBurlaBloqueado,
+                          style: context.text.labelSmall?.copyWith(
+                            color: tokens.warning,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
+                SizedBox(height: context.space(4)),
+
                 // SISTEMA DE NOTIFICAÇÕES (Toggles Independentes)
                 Container(
                   padding: EdgeInsets.all(context.space(3)),
@@ -3375,6 +3780,41 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                           }).toList(),
                         ),
                       ],
+                      Divider(color: tokens.border),
+                      SwitchListTile(
+                        key: const ValueKey('rule_quota_reminder_override_switch'),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          tr.lembretesSobrescreverRegra,
+                          style: context.text.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        subtitle: Text(
+                          tr.lembretesUsarPadraoGlobal,
+                          style: context.text.bodySmall?.copyWith(
+                            color: tokens.mutedText,
+                          ),
+                        ),
+                        value: !_reminderUseGlobal,
+                        onChanged: (custom) => setState(() {
+                          _reminderUseGlobal = !custom;
+                        }),
+                      ),
+                      if (!_reminderUseGlobal)
+                        QuotaReminderEditor(
+                          enabled: _reminderConfig.enabled,
+                          percentThresholds: _reminderConfig.percentThresholds
+                              .map((e) => e.toInt())
+                              .toList(),
+                          remainingMinutesEnabled:
+                              _reminderConfig.remainingMinutesEnabled,
+                          remainingMinutes: _reminderConfig.remainingMinutes
+                              .map((e) => e.toInt())
+                              .toList(),
+                          onChanged: (cfg) =>
+                              setState(() => _reminderConfig = cfg),
+                        ),
                     ],
                   ),
                 ),
@@ -3386,14 +3826,23 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
           SizedBox(height: context.space(2)),
           _buildConflictBanner(context, _saveConflictNotice!),
         ],
+        if (_timeWindowInvalid) ...[
+          SizedBox(height: context.space(2)),
+          Text(
+            tr.janelaInicioIgualFim,
+            key: const ValueKey('rule_time_window_equal_warning'),
+            style: context.text.bodySmall?.copyWith(color: tokens.danger),
+          ),
+        ],
         SizedBox(height: context.space(2)),
         FilledButton(
+          key: const ValueKey('rule_save_button'),
           style: FilledButton.styleFrom(
             padding: EdgeInsets.symmetric(vertical: context.space(3)),
             backgroundColor: tokens.primary,
             foregroundColor: tokens.onPrimary,
           ),
-          onPressed: _finish,
+          onPressed: _timeWindowInvalid ? null : _finish,
           child: Text(
             tr.salvarGrupoDeFoco,
             style: context.text.titleSmall?.copyWith(
@@ -3521,9 +3970,10 @@ class _RuleIconPickerDialogState extends State<_RuleIconPickerDialog> {
       }
       if (_query.isNotEmpty) {
         final q = _query.toLowerCase();
-        final matchesLabel = choice.label.toLowerCase().contains(q);
+        final matchesLabel = choice.localizedLabel(tr).toLowerCase().contains(q);
         final matchesName = choice.name.toLowerCase().contains(q);
-        final matchesCat = choice.category.toLowerCase().contains(q);
+        final matchesCat = choice.category.toLowerCase().contains(q) ||
+            getRuleIconCategoryLabel(choice.category, tr).toLowerCase().contains(q);
         return matchesLabel || matchesName || matchesCat;
       }
       return true;
@@ -3531,7 +3981,7 @@ class _RuleIconPickerDialogState extends State<_RuleIconPickerDialog> {
 
     return AlertDialog(
       title: Text(
-        'Escolher símbolo do grupo',
+        tr.escolherSimboloDoGrupo,
         style: context.text.titleMedium?.copyWith(fontWeight: FontWeight.bold),
       ),
       content: SizedBox(
@@ -3546,7 +3996,7 @@ class _RuleIconPickerDialogState extends State<_RuleIconPickerDialog> {
               controller: _searchCtrl,
               onChanged: (v) => setState(() => _query = v.trim()),
               decoration: InputDecoration(
-                hintText: 'Buscar símbolo...',
+                hintText: tr.buscarSimboloHint,
                 prefixIcon: const ChronosIcon(ChronosGlyph.search, size: 16),
                 isDense: true,
                 filled: true,
@@ -3574,7 +4024,10 @@ class _RuleIconPickerDialogState extends State<_RuleIconPickerDialog> {
                   final cat = _categories[idx];
                   final isSelected = _selectedCategory == cat;
                   return ChoiceChip(
-                    label: Text(cat, style: context.text.labelSmall),
+                    label: Text(
+                      getRuleIconCategoryLabel(cat, tr),
+                      style: context.text.labelSmall,
+                    ),
                     selected: isSelected,
                     visualDensity: VisualDensity.compact,
                     selectedColor: tokens.primary,
@@ -3602,7 +4055,7 @@ class _RuleIconPickerDialogState extends State<_RuleIconPickerDialog> {
                       ChronosIcon(ChronosGlyph.refresh, size: 16, color: tokens.mutedText),
                       SizedBox(width: context.space(2)),
                       Text(
-                        'Usar ícone padrão',
+                        tr.usarIconePadrao,
                         style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
                       ),
                     ],
@@ -3617,7 +4070,7 @@ class _RuleIconPickerDialogState extends State<_RuleIconPickerDialog> {
               child: filtered.isEmpty
                   ? Center(
                       child: Text(
-                        'Nenhum símbolo encontrado',
+                        tr.nenhumSimboloEncontrado,
                         style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
                       ),
                     )
@@ -3655,8 +4108,8 @@ class _RuleIconPickerDialogState extends State<_RuleIconPickerDialog> {
                                     width: isSelected ? 2 : 1,
                                   ),
                                 ),
-                                child: Tooltip(
-                                  message: item.label,
+                                child: A11ySafeTooltip(
+                                  message: item.localizedLabel(tr),
                                   child: Center(
                                     child: PhosphorIcon(
                                       item.iconForStyle(tokens.iconWeight),
@@ -3683,4 +4136,201 @@ class _RuleIconPickerDialogState extends State<_RuleIconPickerDialog> {
       ],
     );
   }
+}
+
+class _DesktopAppIconWidget extends StatefulWidget {
+  final String exec;
+  final double size;
+  final Map<String, String> localCache;
+  final bool allowGlobalCache;
+  final Widget fallback;
+
+  const _DesktopAppIconWidget({
+    super.key,
+    required this.exec,
+    required this.size,
+    required this.localCache,
+    required this.allowGlobalCache,
+    required this.fallback,
+  });
+
+  @override
+  State<_DesktopAppIconWidget> createState() => _DesktopAppIconWidgetState();
+}
+
+class _DesktopAppIconWidgetState extends State<_DesktopAppIconWidget> {
+  String? _path;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveOrLoad();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DesktopAppIconWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.exec != widget.exec) {
+      _resolveOrLoad();
+    }
+  }
+
+  void _resolveOrLoad() {
+    final cached = widget.localCache[widget.exec] ??
+        (widget.allowGlobalCache
+            ? _AddBlockDialogState._globalDesktopAppIconPathsCache[widget.exec]
+            : null);
+    if (cached != null) {
+      _path = cached;
+      return;
+    }
+    _path = null;
+    if (_loading) return;
+    _loading = true;
+    getInstalledAppIcon(exec: widget.exec).then((resolved) {
+      if (!mounted) return;
+      widget.localCache[widget.exec] = resolved;
+      if (widget.allowGlobalCache) {
+        _AddBlockDialogState._globalDesktopAppIconPathsCache[widget.exec] = resolved;
+      }
+      setState(() {
+        _path = resolved;
+        _loading = false;
+      });
+    }).catchError((_) {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = _path;
+    if (p != null && p.isNotEmpty) {
+      final f = File(p);
+      if (f.existsSync()) {
+        final tokens = context.tokens;
+        return ClipRRect(
+          borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
+          child: Image.file(
+            f,
+            width: widget.size,
+            height: widget.size,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => widget.fallback,
+          ),
+        );
+      }
+    }
+    return widget.fallback;
+  }
+}
+
+class _AndroidAppIconWidget extends StatefulWidget {
+  final String packageName;
+  final double size;
+  final AndroidPlatformServices platform;
+  final Map<String, Uint8List> localCache;
+  final bool allowGlobalCache;
+  final Widget fallback;
+
+  const _AndroidAppIconWidget({
+    super.key,
+    required this.packageName,
+    required this.size,
+    required this.platform,
+    required this.localCache,
+    required this.allowGlobalCache,
+    required this.fallback,
+  });
+
+  @override
+  State<_AndroidAppIconWidget> createState() => _AndroidAppIconWidgetState();
+}
+
+class _AndroidAppIconWidgetState extends State<_AndroidAppIconWidget> {
+  Uint8List? _bytes;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _bytes = widget.localCache[widget.packageName] ??
+        (widget.allowGlobalCache
+            ? _AddBlockDialogState._globalAndroidAppIconsCache[widget.packageName]
+            : null);
+    if (_bytes == null) {
+      _load();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _AndroidAppIconWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.packageName != widget.packageName) {
+      _bytes = widget.localCache[widget.packageName] ??
+          (widget.allowGlobalCache
+              ? _AddBlockDialogState._globalAndroidAppIconsCache[widget.packageName]
+              : null);
+      if (_bytes == null) {
+        _load();
+      }
+    }
+  }
+
+  void _load() {
+    if (_loading) return;
+    _loading = true;
+    widget.platform
+        .getAppIcon(widget.packageName, sizePx: (widget.size * 2).round())
+        .then((bytes) {
+      if (!mounted) return;
+      if (bytes != null && bytes.isNotEmpty) {
+        widget.localCache[widget.packageName] = bytes;
+        if (widget.allowGlobalCache) {
+          _AddBlockDialogState._globalAndroidAppIconsCache[widget.packageName] = bytes;
+        }
+        setState(() {
+          _bytes = bytes;
+          _loading = false;
+        });
+      } else {
+        setState(() => _loading = false);
+      }
+    }).catchError((_) {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _bytes;
+    if (bytes != null && bytes.isNotEmpty) {
+      final tokens = context.tokens;
+      return ClipRRect(
+        borderRadius: BorderRadius.all(Radius.circular(tokens.radiusSm)),
+        child: Image.memory(
+          bytes,
+          width: widget.size,
+          height: widget.size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => widget.fallback,
+        ),
+      );
+    }
+    return widget.fallback;
+  }
+}
+
+/// Formats a duration in minutes into a human-readable localized string.
+String formatReadableTime(int totalMinutes) {
+  final h = totalMinutes ~/ 60;
+  final m = totalMinutes % 60;
+  if (h == 0) return tr.duracaoMinutos(m);
+  if (m == 0) return tr.duracaoHoras(h);
+  return tr.p0HP1Min(h, m);
 }

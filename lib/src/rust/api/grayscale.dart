@@ -19,11 +19,15 @@ Future<ActionFeedback> setGrayscaleConfig({
   required GrayscaleConfigDto config,
 }) => RustLib.instance.api.crateApiGrayscaleSetGrayscaleConfig(config: config);
 
+/// Restores system screen shader to normal colors if Chronos activated grayscale.
+void restoreSystemGrayscale() =>
+    RustLib.instance.api.crateApiGrayscaleRestoreSystemGrayscale();
+
 class GrayscaleConfigDto {
   /// `"off"`, `"manual"`, or `"scheduled"`.
   final String mode;
 
-  /// `"browser"`, `"system"`, or `"both"`.
+  /// `"browser"` or `"system"`.
   final String scope;
 
   /// Target wind-down hour (`0..23`).

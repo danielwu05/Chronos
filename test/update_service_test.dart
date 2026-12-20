@@ -45,12 +45,20 @@ class _FakeGithub {
 
 int _cmp(String a, String b) {
   List<int> k(String v) => v.split(RegExp(r'[-+]')).first.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+  int? rc(String v) {
+    final m = RegExp(r'-rc\.(\d+)$').firstMatch(v.trim());
+    return m != null ? int.tryParse(m[1]!) : null;
+  }
   final x = k(a), y = k(b);
   for (var i = 0; i < 3; i++) {
     final d = (i < x.length ? x[i] : 0) - (i < y.length ? y[i] : 0);
     if (d != 0) return d.sign;
   }
-  return 0;
+  final ra = rc(a), rb = rc(b);
+  if (ra == null && rb == null) return 0;
+  if (ra == null) return 1;
+  if (rb == null) return -1;
+  return ra.compareTo(rb).sign;
 }
 
 void main() {
@@ -153,6 +161,17 @@ void main() {
     expect(await makeService(sha: 'abc', signatureValid: false).checkForUpdate(), isNull);
     serveRelease(archive, prerelease: true);
     expect(await makeService(sha: 'abc').checkForUpdate(), isNull);
+  });
+
+  test('rc device updates to final release and never downgrades', () async {
+    final archive = await buildArchive();
+    serveRelease(archive, version: '1.3.1');
+    final up = await makeService(sha: 'abc', current: '1.3.1-rc.1').checkForUpdate();
+    expect(up, isNotNull);
+    expect(up!.version, '1.3.1');
+
+    serveRelease(archive, version: '1.3.0');
+    expect(await makeService(sha: 'abc', current: '1.3.1-rc.1').checkForUpdate(), isNull);
   });
 
   test('sha mismatch or incomplete package never moves current', () async {

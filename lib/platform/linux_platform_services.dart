@@ -1,6 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 
+import '../services/app_profile.dart';
 import 'platform_services.dart';
+
+typedef LinuxProcessRunner = Future<ProcessResult> Function(
+  String executable,
+  List<String> arguments,
+);
 
 class _BrowserSpec {
   final String id;
@@ -27,6 +34,11 @@ class _BrowserSpec {
 /// Linux implementation of [PlatformServices] (`notify-send`, DND queries, `xdg-open`,
 /// native/Flatpak browser discovery, and XDG `.desktop` autostart).
 class LinuxPlatformServices extends PlatformServices {
+  final LinuxProcessRunner _runProcess;
+
+  LinuxPlatformServices({LinuxProcessRunner? processRunner})
+      : _runProcess = processRunner ?? Process.run;
+
   static const List<_BrowserSpec> _browserSpecs = [
     _BrowserSpec(
       id: 'chrome',
@@ -182,19 +194,44 @@ class LinuxPlatformServices extends PlatformServices {
     String urgency = 'normal',
     int expireTimeMs = 5000,
     String appName = 'Chronos Focus',
+    String? tag,
+    String? actionLabel,
+    FutureOr<void> Function()? onAction,
   }) async {
     try {
       final exe = File('/usr/bin/notify-send').existsSync() ? '/usr/bin/notify-send' : 'notify-send';
-      final r = await Process.run(exe, [
+      final baseArgs = <String>[
         '-u',
         urgency,
         '-t',
         expireTimeMs.toString(),
         '-a',
         appName,
-        title,
-        body,
-      ]);
+      ];
+      final hasAction = actionLabel != null && actionLabel.trim().isNotEmpty;
+      if (hasAction) {
+        final argsWithAction = [
+          ...baseArgs,
+          '--action=reinstall=${actionLabel.trim()}',
+          title,
+          body,
+        ];
+        if (onAction != null) {
+          unawaited(
+            _runProcess(exe, argsWithAction).then((r) async {
+              if (r.exitCode != 0) {
+                await _runProcess(exe, [...baseArgs, title, body]);
+              } else if (r.stdout.toString().trim() == 'reinstall') {
+                await onAction();
+              }
+            }).catchError((_) {}),
+          );
+          return true;
+        }
+        final r = await _runProcess(exe, argsWithAction);
+        if (r.exitCode == 0) return true;
+      }
+      final r = await _runProcess(exe, [...baseArgs, title, body]);
       return r.exitCode == 0;
     } catch (_) {
       return false;
@@ -441,13 +478,44 @@ class LinuxPlatformServices extends PlatformServices {
     return File(path).existsSync();
   }
 
-  @override
-  Future<bool> enableAutostart({required String executablePath, String? homeOverride}) async {
-    final path = autostartFilePath(homeOverride: homeOverride);
-    if (path == null) return false;
-    try {
-      final f = File(path);
-      final content = '''[Desktop Entry]
+  static const String guardBinaryPath = '/usr/local/lib/chronos/chronos-guard';
+  static const String guardBundleDir = '/usr/local/lib/chronos/bundle';
+  static const String guardBundleAppPath = '$guardBundleDir/chronos_app';
+
+  static bool isGuardBundleAppInstalled({
+    bool? isDevOverride,
+    bool? guardInstalledOverride,
+    String? guardBinaryPathOverride,
+    String? bundleDirOverride,
+  }) {
+    if (isDevOverride ?? ChronosProfile.isDev) return false;
+    if (guardInstalledOverride != null) return guardInstalledOverride;
+    final guardBin = guardBinaryPathOverride ?? guardBinaryPath;
+    final bundleDir = bundleDirOverride ?? guardBundleDir;
+    return File(guardBin).existsSync() && File('$bundleDir/chronos_app').existsSync();
+  }
+
+  static String resolveLaunchExecutablePath({
+    required String executablePath,
+    bool? isDevOverride,
+    bool? guardInstalledOverride,
+    String? guardBinaryPathOverride,
+    String? bundleDirOverride,
+  }) {
+    final isDev = isDevOverride ?? ChronosProfile.isDev;
+    if (!isDev &&
+        isGuardBundleAppInstalled(
+          isDevOverride: isDev,
+          guardInstalledOverride: guardInstalledOverride,
+          guardBinaryPathOverride: guardBinaryPathOverride,
+          bundleDirOverride: bundleDirOverride,
+        )) {
+      return guardBundleAppPath;
+    }
+    return executablePath;
+  }
+
+  static String buildAutostartContent(String executablePath) => '''[Desktop Entry]
 Type=Application
 Name=Chronos
 Comment=Chronos em segundo plano
@@ -456,7 +524,31 @@ Icon=preferences-system-time
 Terminal=false
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
+StartupNotify=true
+StartupWMClass=com.example.chronos_app
 ''';
+
+  @override
+  Future<bool> enableAutostart({
+    required String executablePath,
+    String? homeOverride,
+    bool? isDevOverride,
+    bool? guardInstalledOverride,
+    String? guardBinaryPathOverride,
+    String? bundleDirOverride,
+  }) async {
+    final path = autostartFilePath(homeOverride: homeOverride);
+    if (path == null) return false;
+    try {
+      final f = File(path);
+      final resolvedExe = resolveLaunchExecutablePath(
+        executablePath: executablePath,
+        isDevOverride: isDevOverride,
+        guardInstalledOverride: guardInstalledOverride,
+        guardBinaryPathOverride: guardBinaryPathOverride,
+        bundleDirOverride: bundleDirOverride,
+      );
+      final content = buildAutostartContent(resolvedExe);
       if (f.existsSync() && f.readAsStringSync() == content) return true;
       await f.parent.create(recursive: true);
       await f.writeAsString(content, flush: true);
@@ -480,4 +572,7 @@ NoDisplay=true
       return false;
     }
   }
+
+  @override
+  Future<bool> setDnsAdultListPath(String? path) async => false;
 }

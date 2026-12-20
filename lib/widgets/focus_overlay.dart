@@ -7,11 +7,13 @@ import 'package:chronos_app/src/rust/api/simple.dart';
 class FocusOverlay extends StatelessWidget {
   final LiveEngineTick tick;
   final VoidCallback onEmergencyTokenUsed;
+  final bool isGuardianManaged;
 
   const FocusOverlay({
     super.key,
     required this.tick,
     required this.onEmergencyTokenUsed,
+    this.isGuardianManaged = false,
   });
 
   @override
@@ -90,7 +92,20 @@ class FocusOverlay extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 24),
-              if (tick.emergencyTokensRemaining.toInt() > 0) ...[
+              if (isGuardianManaged) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: context.tokens.danger.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(context.tokens.radiusSm),
+                  ),
+                  child: Text(
+                    tr.regrasDoResponsavelNaoAceitamToken,
+                    style: context.text.bodySmall?.copyWith(color: context.tokens.text),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ] else if (tick.emergencyTokensRemaining.toInt() > 0) ...[
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
                     backgroundColor: context.tokens.warning,

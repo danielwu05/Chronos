@@ -1393,7 +1393,11 @@ pub fn detect_and_enforce_launcher_filters_with_options(force: bool) -> Option<L
     // 2. Inspect non-browser windows and launcher/game subwindows currently open on screen
     let windows = detector::ActivityDetector::get_all_windows_info();
     for w in &windows {
-        if w.is_browser() || w.class.contains("chronos") || w.title.trim().is_empty() {
+        if w.is_browser()
+            || crate::self_guard::is_chronos_window(&w.class, &w.initial_class)
+            || crate::self_guard::is_chronos_block_page_title(&w.title)
+            || w.title.trim().is_empty()
+        {
             continue;
         }
         let cleaned = clean_launcher_window_title(&w.title);
@@ -1449,15 +1453,26 @@ pub fn detect_and_enforce_launcher_filters_with_options(force: bool) -> Option<L
                 "chronos launcher block: window title={} class={} pid={} reason={kind}:{term}",
                 w.title, w.class, w.pid
             );
+            let close_reason = format!("launcher_filter:{kind}:{term}");
+            let close_caller = "launchers::detect_and_enforce_launcher_filters";
+            let _close_dbg = crate::engine::enter_close_debug(&close_reason, close_caller);
             if !w.address.is_empty() {
-                let _ = crate::platform::current()
-                    .active_window()
-                    .close_window_by_address(&w.address);
+                let _ = crate::engine::close_window_by_address_logged(
+                    crate::platform::current().active_window(),
+                    &w.address,
+                    &close_reason,
+                    close_caller,
+                );
             } else {
                 detector::ActivityDetector::close_window_by_title(&w.title);
             }
             if w.pid > 0 && !is_launcher_host_window(w) {
-                let _ = crate::platform::current().process_info().terminate_pid(w.pid);
+                let _ = crate::engine::terminate_pid_logged(
+                    crate::platform::current().process_info(),
+                    w.pid,
+                    &close_reason,
+                    close_caller,
+                );
             }
             blocked_event = Some(LauncherBlockEvent {
                 title: effective_title.to_string(),

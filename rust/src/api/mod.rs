@@ -1,4 +1,5 @@
 pub mod simple;
+pub mod android;
 pub mod updater;
 pub mod youtube;
 pub mod holidays;
@@ -8,3 +9,5 @@ pub mod backup;
 pub mod pomodoro;
 pub mod history;
 pub mod grayscale;
+pub mod sync;
+pub mod people;

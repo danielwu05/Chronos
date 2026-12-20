@@ -7,15 +7,47 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `compute_next_tick_target_ms`, `is_current`, `new`, `next_generation`, `resolve_steam_lang_pair`, `run_tracking_loop`, `system_now_ms`, `to_live_engine_tick`, `trigger_daemon_nudge`, `wait_until_ms`
+// These functions are ignored because they are not marked as `pub`: `after_db_ready`, `compute_next_tick_target_ms`, `is_current`, `new`, `next_generation`, `perform_identity_reset`, `reminder_cfg_to_dto`, `reminder_event_to_dto`, `resolve_steam_lang_pair`, `run_tracking_loop`, `save_rule_impl`, `system_now_ms`, `to_live_engine_tick`, `trigger_daemon_nudge`, `wait_until_ms`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `TrackingCoordinator`, `TrackingState`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<EngineStatus> getEngineStatus() =>
     RustLib.instance.api.crateApiSimpleGetEngineStatus();
 
 Future<bool> setupDatabase({required String appDataDir}) =>
     RustLib.instance.api.crateApiSimpleSetupDatabase(appDataDir: appDataDir);
+
+Future<String> databaseHealth() =>
+    RustLib.instance.api.crateApiSimpleDatabaseHealth();
+
+Future<String> protectionStateOutsideDb() =>
+    RustLib.instance.api.crateApiSimpleProtectionStateOutsideDb();
+
+Future<void> setAndroidProtectionStateOutsideDb({required String state}) =>
+    RustLib.instance.api.crateApiSimpleSetAndroidProtectionStateOutsideDb(
+      state: state,
+    );
+
+Future<bool> reportDbCorruptTamper({required String reason}) =>
+    RustLib.instance.api.crateApiSimpleReportDbCorruptTamper(reason: reason);
+
+Future<void> loadRulesSnapshotJson({required String json}) =>
+    RustLib.instance.api.crateApiSimpleLoadRulesSnapshotJson(json: json);
+
+Future<bool> hasLoadedRulesSnapshot() =>
+    RustLib.instance.api.crateApiSimpleHasLoadedRulesSnapshot();
+
+Future<String?> databaseBackupInfo() =>
+    RustLib.instance.api.crateApiSimpleDatabaseBackupInfo();
+
+Future<void> restoreDatabaseFromBackup() =>
+    RustLib.instance.api.crateApiSimpleRestoreDatabaseFromBackup();
+
+Future<String> startFreshDatabase() =>
+    RustLib.instance.api.crateApiSimpleStartFreshDatabase();
+
+Future<void> setUserExportDir({required String exportDir}) =>
+    RustLib.instance.api.crateApiSimpleSetUserExportDir(exportDir: exportDir);
 
 Future<OnboardingStateDto> getOnboardingState() =>
     RustLib.instance.api.crateApiSimpleGetOnboardingState();
@@ -74,6 +106,15 @@ Future<ActionFeedback> debugUnlockRatchet({required String entityId}) =>
 Future<ActionFeedback> refillEmergencyTokens() =>
     RustLib.instance.api.crateApiSimpleRefillEmergencyTokens();
 
+/// Dev-only: avança o relógio confiável interno até logo após a próxima meia-noite local (00:01)
+/// sem mexer no relógio do sistema (evitando disparo do Anti-Burla).
+Future<ActionFeedback> devAdvanceDay() =>
+    RustLib.instance.api.crateApiSimpleDevAdvanceDay();
+
+/// Dev-only: restaura o relógio simulado para o relógio real (zera o deslocamento).
+Future<ActionFeedback> devResetClock() =>
+    RustLib.instance.api.crateApiSimpleDevResetClock();
+
 Future<DatabaseStatsDto> getDatabaseStats() =>
     RustLib.instance.api.crateApiSimpleGetDatabaseStats();
 
@@ -88,6 +129,17 @@ Future<ActionFeedback> enableAntiCheat({
   nukeSeconds: nukeSeconds,
 );
 
+/// PGJ-2: o Anti-Burla deste aparelho é do responsável (filho no controle parental): só a senha dele desliga.
+Future<bool> antiCheatRequiresGuardian() =>
+    RustLib.instance.api.crateApiSimpleAntiCheatRequiresGuardian();
+
+/// PGJ-2: desliga o Anti-Burla de um filho no controle parental com a senha do responsável.
+Future<ActionFeedback> disableAntiCheatWithGuardian({
+  required String password,
+}) => RustLib.instance.api.crateApiSimpleDisableAntiCheatWithGuardian(
+  password: password,
+);
+
 Future<ActionFeedback> disableAntiCheat({required String verificationToken}) =>
     RustLib.instance.api.crateApiSimpleDisableAntiCheat(
       verificationToken: verificationToken,
@@ -96,11 +148,69 @@ Future<ActionFeedback> disableAntiCheat({required String verificationToken}) =>
 Future<List<InstalledAppDto>> getInstalledApplications() =>
     RustLib.instance.api.crateApiSimpleGetInstalledApplications();
 
+Future<InstalledAppsReportDto> getInstalledApplicationsReport() =>
+    RustLib.instance.api.crateApiSimpleGetInstalledApplicationsReport();
+
+Future<String> getInstalledAppIcon({required String exec}) =>
+    RustLib.instance.api.crateApiSimpleGetInstalledAppIcon(exec: exec);
+
+Future<WindowsPipeResponseDto> windowsGuardPipeRequest({
+  required String pipeName,
+  required String requestLine,
+}) => RustLib.instance.api.crateApiSimpleWindowsGuardPipeRequest(
+  pipeName: pipeName,
+  requestLine: requestLine,
+);
+
 Future<List<RuleItemDto>> getAllRules() =>
     RustLib.instance.api.crateApiSimpleGetAllRules();
 
 Future<List<SiteStatusDto>> getAllSiteRulesStatus() =>
     RustLib.instance.api.crateApiSimpleGetAllSiteRulesStatus();
+
+/// MATCH-1: avalia se os itens de um grupo de permitidos casam com `target`/`title` pela regra do núcleo.
+bool matchWhitelistItemsTarget({
+  required String items,
+  required String target,
+  required String title,
+}) => RustLib.instance.api.crateApiSimpleMatchWhitelistItemsTarget(
+  items: items,
+  target: target,
+  title: title,
+);
+
+/// MATCH-1: avalia se uma regra (`SITE`, `KEYWORD`, `SITE_GROUP`, `GROUP`) casa com `target`/`title` pela regra do núcleo.
+bool matchSiteRuleTarget({
+  required String entityId,
+  required String targetType,
+  required String pattern,
+  required String target,
+  required String title,
+}) => RustLib.instance.api.crateApiSimpleMatchSiteRuleTarget(
+  entityId: entityId,
+  targetType: targetType,
+  pattern: pattern,
+  target: target,
+  title: title,
+);
+
+Future<ForegroundDecisionDto> evaluateForeground({
+  required String identity,
+  PlatformInt64? nowUtc,
+}) => RustLib.instance.api.crateApiSimpleEvaluateForeground(
+  identity: identity,
+  nowUtc: nowUtc,
+);
+
+Future<bool> recordUsageInterval({
+  required String identity,
+  required PlatformInt64 startUtc,
+  required PlatformInt64 endUtc,
+}) => RustLib.instance.api.crateApiSimpleRecordUsageInterval(
+  identity: identity,
+  startUtc: startUtc,
+  endUtc: endUtc,
+);
 
 Future<ActionFeedback> saveRule({
   required String entityId,
@@ -200,6 +310,21 @@ Future<FocusFiltersDto> getFocusFilters() =>
 Future<ActionFeedback> setFocusFilters({required FocusFiltersDto filters}) =>
     RustLib.instance.api.crateApiSimpleSetFocusFilters(filters: filters);
 
+List<String> getActiveFilterGuardServices() =>
+    RustLib.instance.api.crateApiSimpleGetActiveFilterGuardServices();
+
+Future<FilterGuardDecisionDto> evaluateAndroidFilterGuard({
+  required String packageName,
+  String? browserFamily,
+  String? siteHost,
+  bool? browserExtensionConnected,
+}) => RustLib.instance.api.crateApiSimpleEvaluateAndroidFilterGuard(
+  packageName: packageName,
+  browserFamily: browserFamily,
+  siteHost: siteHost,
+  browserExtensionConnected: browserExtensionConnected,
+);
+
 Future<String> getPrimaryLanguage() =>
     RustLib.instance.api.crateApiSimpleGetPrimaryLanguage();
 
@@ -288,6 +413,27 @@ List<ConflictDto> getConflicts() =>
 List<ExtensionReportDto> getExtensionReports() =>
     RustLib.instance.api.crateApiSimpleGetExtensionReports();
 
+/// Records a live heartbeat/version report from a connected browser extension
+/// (`edge`, `chrome`, `chromium`, `brave`, `opera`, `vivaldi`, `firefox`).
+void recordExtensionHeartbeat({
+  required String browser,
+  required String version,
+}) => RustLib.instance.api.crateApiSimpleRecordExtensionHeartbeat(
+  browser: browser,
+  version: version,
+);
+
+/// Records whether the active tab in a connected browser extension is an internal/uninjectable page.
+void recordExtensionInternalTab({
+  required String browser,
+  required String reporter,
+  required bool isInternal,
+}) => RustLib.instance.api.crateApiSimpleRecordExtensionInternalTab(
+  browser: browser,
+  reporter: reporter,
+  isInternal: isInternal,
+);
+
 /// What is being counted now with the least time left (None = nothing counting).
 TimeLeftDto? getTimeLeftNow() =>
     RustLib.instance.api.crateApiSimpleGetTimeLeftNow();
@@ -312,9 +458,73 @@ bool getDesktopPillAutohide() =>
 Future<ActionFeedback> setDesktopPillAutohide({required bool enabled}) =>
     RustLib.instance.api.crateApiSimpleSetDesktopPillAutohide(enabled: enabled);
 
+bool getDesktopPillAutoHideFullscreen() =>
+    RustLib.instance.api.crateApiSimpleGetDesktopPillAutoHideFullscreen();
+
+/// Hide the desktop pill while a fullscreen window is focused and screen sharing is active.
+Future<ActionFeedback> setDesktopPillAutoHideFullscreen({
+  required bool enabled,
+}) => RustLib.instance.api.crateApiSimpleSetDesktopPillAutoHideFullscreen(
+  enabled: enabled,
+);
+
+bool getDesktopPillHideWhenAppOpen() =>
+    RustLib.instance.api.crateApiSimpleGetDesktopPillHideWhenAppOpen();
+
+/// Hide the desktop pill while the main Chronos window is open/visible.
+Future<ActionFeedback> setDesktopPillHideWhenAppOpen({required bool enabled}) =>
+    RustLib.instance.api.crateApiSimpleSetDesktopPillHideWhenAppOpen(
+      enabled: enabled,
+    );
+
+/// Updates the main app visibility heartbeat TTL for the in-process desktop pill.
+void setDesktopPillAppVisible({required bool visible}) => RustLib.instance.api
+    .crateApiSimpleSetDesktopPillAppVisible(visible: visible);
+
 /// Puts the desktop pill back in the bottom-right corner.
 Future<ActionFeedback> resetDesktopPillPosition() =>
     RustLib.instance.api.crateApiSimpleResetDesktopPillPosition();
+
+/// Returns true when browser extension enforcement is active (Anti-Burla on or
+/// parental mode with an active guardian-managed rule).
+bool isBrowserExtensionEnforcementActive() =>
+    RustLib.instance.api.crateApiSimpleIsBrowserExtensionEnforcementActive();
+
+/// Returns currently open supported desktop browser windows/processes.
+List<OpenBrowserWindowDto> getOpenBrowserWindows() =>
+    RustLib.instance.api.crateApiSimpleGetOpenBrowserWindows();
+
+/// Returns true if the given browser window title matches an active site rule with pending breath.
+bool browserTitleHasPendingBreath({required String title}) => RustLib
+    .instance
+    .api
+    .crateApiSimpleBrowserTitleHasPendingBreath(title: title);
+
+/// Closes a supported desktop browser family (or only its private windows).
+bool closeBrowserWithoutExtension({
+  required String family,
+  required bool privateOnly,
+  String? reason,
+}) => RustLib.instance.api.crateApiSimpleCloseBrowserWithoutExtension(
+  family: family,
+  privateOnly: privateOnly,
+  reason: reason,
+);
+
+/// Records incognito permission status reported by an extension to the local Dart server.
+void recordExtensionIncognitoHeartbeat({
+  required String reporter,
+  required String browser,
+  required bool allowed,
+}) => RustLib.instance.api.crateApiSimpleRecordExtensionIncognitoHeartbeat(
+  reporter: reporter,
+  browser: browser,
+  allowed: allowed,
+);
+
+/// `true` se `raw` (app, pacote, URL ou padrão) mira o próprio Chronos.
+bool isChronosSelfTarget({required String raw}) =>
+    RustLib.instance.api.crateApiSimpleIsChronosSelfTarget(raw: raw);
 
 /// Saves the optional "why" of a rule (allowed with Anti-Burla active: it never loosens anything).
 Future<ActionFeedback> setRuleReason({
@@ -331,6 +541,134 @@ Future<ActionFeedback> setRuleIcon({required String entityId, String? icon}) =>
       entityId: entityId,
       icon: icon,
     );
+
+/// Sets `breath_seconds` for a single rule (turning on / increasing is free; reducing / turning off refused under Anti-Burla).
+Future<ActionFeedback> setRuleBreathSeconds({
+  required String entityId,
+  required PlatformInt64 breathSeconds,
+}) => RustLib.instance.api.crateApiSimpleSetRuleBreathSeconds(
+  entityId: entityId,
+  breathSeconds: breathSeconds,
+);
+
+PlatformInt64 getGlobalBreathSeconds() =>
+    RustLib.instance.api.crateApiSimpleGetGlobalBreathSeconds();
+
+Future<ActionFeedback> applyGlobalBreathSeconds({
+  required PlatformInt64 breathSeconds,
+}) => RustLib.instance.api.crateApiSimpleApplyGlobalBreathSeconds(
+  breathSeconds: breathSeconds,
+);
+
+Future<ActionFeedback> startBreathPrompt({required String entityId}) =>
+    RustLib.instance.api.crateApiSimpleStartBreathPrompt(entityId: entityId);
+
+Future<ActionFeedback> completeBreathPrompt({
+  required String entityId,
+  String? entity,
+}) => RustLib.instance.api.crateApiSimpleCompleteBreathPrompt(
+  entityId: entityId,
+  entity: entity,
+);
+
+Future<ActionFeedback> giveUpBreathPrompt({
+  required String entityId,
+  String? entity,
+  required String address,
+}) => RustLib.instance.api.crateApiSimpleGiveUpBreathPrompt(
+  entityId: entityId,
+  entity: entity,
+  address: address,
+);
+
+Future<bool> recordOpenAttempt({
+  required String entity,
+  required String ruleId,
+  required String kind,
+}) => RustLib.instance.api.crateApiSimpleRecordOpenAttempt(
+  entity: entity,
+  ruleId: ruleId,
+  kind: kind,
+);
+
+Future<PlatformInt64> getTodayAttemptsCount({required String ruleIdOrEntity}) =>
+    RustLib.instance.api.crateApiSimpleGetTodayAttemptsCount(
+      ruleIdOrEntity: ruleIdOrEntity,
+    );
+
+Future<AttemptsSummaryDto> getAttemptsSummary({int? days}) =>
+    RustLib.instance.api.crateApiSimpleGetAttemptsSummary(days: days);
+
+Future<QuotaReminderConfigDto> getGlobalQuotaReminders() =>
+    RustLib.instance.api.crateApiSimpleGetGlobalQuotaReminders();
+
+Future<ActionFeedback> setGlobalQuotaReminders({
+  required QuotaReminderConfigDto config,
+}) =>
+    RustLib.instance.api.crateApiSimpleSetGlobalQuotaReminders(config: config);
+
+Future<RuleQuotaReminderConfigDto> getRuleQuotaReminders({
+  required String entityId,
+}) => RustLib.instance.api.crateApiSimpleGetRuleQuotaReminders(
+  entityId: entityId,
+);
+
+Future<ActionFeedback> setRuleQuotaReminders({
+  required String entityId,
+  required bool useGlobal,
+  required QuotaReminderConfigDto config,
+}) => RustLib.instance.api.crateApiSimpleSetRuleQuotaReminders(
+  entityId: entityId,
+  useGlobal: useGlobal,
+  config: config,
+);
+
+Future<List<QuotaReminderEventDto>> evaluateQuotaRemindersForEntity({
+  required String entityId,
+  required String displayName,
+  required PlatformInt64 dailyQuotaSeconds,
+  required PlatformInt64 consumedSeconds,
+  required PlatformInt64 remainingSeconds,
+}) => RustLib.instance.api.crateApiSimpleEvaluateQuotaRemindersForEntity(
+  entityId: entityId,
+  displayName: displayName,
+  dailyQuotaSeconds: dailyQuotaSeconds,
+  consumedSeconds: consumedSeconds,
+  remainingSeconds: remainingSeconds,
+);
+
+Future<List<QuotaReminderEventDto>> getQuotaReminderEventsSince({
+  required PlatformInt64 afterSeq,
+}) => RustLib.instance.api.crateApiSimpleGetQuotaReminderEventsSince(
+  afterSeq: afterSeq,
+);
+
+bool takeDiskFullNotice() =>
+    RustLib.instance.api.crateApiSimpleTakeDiskFullNotice();
+
+Future<FocusDndStatusDto> getFocusDndStatus() =>
+    RustLib.instance.api.crateApiSimpleGetFocusDndStatus();
+
+Future<ActionFeedback> setFocusDndEnabled({required bool enabled}) =>
+    RustLib.instance.api.crateApiSimpleSetFocusDndEnabled(enabled: enabled);
+
+Future<bool> shouldSilenceOwnNotifications() =>
+    RustLib.instance.api.crateApiSimpleShouldSilenceOwnNotifications();
+
+Future<ActionFeedback> setLockedTz({required String name}) =>
+    RustLib.instance.api.crateApiSimpleSetLockedTz(name: name);
+
+Future<TzStatusDto> getTzStatus() =>
+    RustLib.instance.api.crateApiSimpleGetTzStatus();
+
+String formatLockedTs({required PlatformInt64 utcSecs, required String fmt}) =>
+    RustLib.instance.api.crateApiSimpleFormatLockedTs(
+      utcSecs: utcSecs,
+      fmt: fmt,
+    );
+
+PlatformInt64 lockedDayStartUtc({required PlatformInt64 utcSecs}) =>
+    RustLib.instance.api.crateApiSimpleLockedDayStartUtc(utcSecs: utcSecs);
 
 class ActionFeedback {
   final bool success;
@@ -428,6 +766,53 @@ class AntiCheatStateDto {
           challengeText == other.challengeText;
 }
 
+class AttemptsSummaryDto {
+  final PlatformInt64 totalToday;
+  final PlatformInt64 blockedToday;
+  final PlatformInt64 gaveUpToday;
+  final PlatformInt64 openedToday;
+  final PlatformInt64 total7D;
+  final PlatformInt64 gaveUp7D;
+  final List<DailyAttemptsDto> dailyBreakdown7D;
+  final List<TopAttemptEntityDto> topEntities7D;
+
+  const AttemptsSummaryDto({
+    required this.totalToday,
+    required this.blockedToday,
+    required this.gaveUpToday,
+    required this.openedToday,
+    required this.total7D,
+    required this.gaveUp7D,
+    required this.dailyBreakdown7D,
+    required this.topEntities7D,
+  });
+
+  @override
+  int get hashCode =>
+      totalToday.hashCode ^
+      blockedToday.hashCode ^
+      gaveUpToday.hashCode ^
+      openedToday.hashCode ^
+      total7D.hashCode ^
+      gaveUp7D.hashCode ^
+      dailyBreakdown7D.hashCode ^
+      topEntities7D.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AttemptsSummaryDto &&
+          runtimeType == other.runtimeType &&
+          totalToday == other.totalToday &&
+          blockedToday == other.blockedToday &&
+          gaveUpToday == other.gaveUpToday &&
+          openedToday == other.openedToday &&
+          total7D == other.total7D &&
+          gaveUp7D == other.gaveUp7D &&
+          dailyBreakdown7D == other.dailyBreakdown7D &&
+          topEntities7D == other.topEntities7D;
+}
+
 class ConflictDto {
   final String kind;
   final String message;
@@ -444,6 +829,49 @@ class ConflictDto {
           runtimeType == other.runtimeType &&
           kind == other.kind &&
           message == other.message;
+}
+
+class DailyAttemptsDto {
+  final String dayLabel;
+  final String dateStr;
+  final PlatformInt64 totalCount;
+  final PlatformInt64 blockedCount;
+  final PlatformInt64 gaveUpCount;
+  final PlatformInt64 openedCount;
+  final bool isToday;
+
+  const DailyAttemptsDto({
+    required this.dayLabel,
+    required this.dateStr,
+    required this.totalCount,
+    required this.blockedCount,
+    required this.gaveUpCount,
+    required this.openedCount,
+    required this.isToday,
+  });
+
+  @override
+  int get hashCode =>
+      dayLabel.hashCode ^
+      dateStr.hashCode ^
+      totalCount.hashCode ^
+      blockedCount.hashCode ^
+      gaveUpCount.hashCode ^
+      openedCount.hashCode ^
+      isToday.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DailyAttemptsDto &&
+          runtimeType == other.runtimeType &&
+          dayLabel == other.dayLabel &&
+          dateStr == other.dateStr &&
+          totalCount == other.totalCount &&
+          blockedCount == other.blockedCount &&
+          gaveUpCount == other.gaveUpCount &&
+          openedCount == other.openedCount &&
+          isToday == other.isToday;
 }
 
 class DailyUsageDto {
@@ -560,6 +988,85 @@ class ExtensionReportDto {
           browser == other.browser &&
           version == other.version &&
           ageSeconds == other.ageSeconds;
+}
+
+class FilterGuardDecisionDto {
+  /// "allow" | "block_native" | "redirect_browser"
+  final String action;
+  final String serviceId;
+  final String serviceName;
+  final String host;
+  final String reason;
+  final String blockedUrl;
+
+  const FilterGuardDecisionDto({
+    required this.action,
+    required this.serviceId,
+    required this.serviceName,
+    required this.host,
+    required this.reason,
+    required this.blockedUrl,
+  });
+
+  @override
+  int get hashCode =>
+      action.hashCode ^
+      serviceId.hashCode ^
+      serviceName.hashCode ^
+      host.hashCode ^
+      reason.hashCode ^
+      blockedUrl.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FilterGuardDecisionDto &&
+          runtimeType == other.runtimeType &&
+          action == other.action &&
+          serviceId == other.serviceId &&
+          serviceName == other.serviceName &&
+          host == other.host &&
+          reason == other.reason &&
+          blockedUrl == other.blockedUrl;
+}
+
+class FocusDndStatusDto {
+  final bool available;
+  final String backend;
+  final bool enabledDuringFocus;
+  final bool systemDndActive;
+  final bool managedByChronos;
+  final String reason;
+
+  const FocusDndStatusDto({
+    required this.available,
+    required this.backend,
+    required this.enabledDuringFocus,
+    required this.systemDndActive,
+    required this.managedByChronos,
+    required this.reason,
+  });
+
+  @override
+  int get hashCode =>
+      available.hashCode ^
+      backend.hashCode ^
+      enabledDuringFocus.hashCode ^
+      systemDndActive.hashCode ^
+      managedByChronos.hashCode ^
+      reason.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FocusDndStatusDto &&
+          runtimeType == other.runtimeType &&
+          available == other.available &&
+          backend == other.backend &&
+          enabledDuringFocus == other.enabledDuringFocus &&
+          systemDndActive == other.systemDndActive &&
+          managedByChronos == other.managedByChronos &&
+          reason == other.reason;
 }
 
 class FocusFiltersDto {
@@ -705,6 +1212,77 @@ class FocusFiltersDto {
           launcherBlockedNames == other.launcherBlockedNames;
 }
 
+class ForegroundDecisionDto {
+  final String identity;
+  final bool isBlocked;
+  final bool isWhitelisted;
+  final String? matchedEntityId;
+  final String? displayName;
+  final String reason;
+  final String? customReason;
+  final PlatformInt64? secondsUntilUnlock;
+  final PlatformInt64 remainingSeconds;
+  final PlatformInt64 dailyQuotaSeconds;
+  final PlatformInt64 consumedSeconds;
+  final PlatformInt64 breathSeconds;
+  final bool requiresBreath;
+  final PlatformInt64? breathGraceUntilUtc;
+
+  const ForegroundDecisionDto({
+    required this.identity,
+    required this.isBlocked,
+    required this.isWhitelisted,
+    this.matchedEntityId,
+    this.displayName,
+    required this.reason,
+    this.customReason,
+    this.secondsUntilUnlock,
+    required this.remainingSeconds,
+    required this.dailyQuotaSeconds,
+    required this.consumedSeconds,
+    required this.breathSeconds,
+    required this.requiresBreath,
+    this.breathGraceUntilUtc,
+  });
+
+  @override
+  int get hashCode =>
+      identity.hashCode ^
+      isBlocked.hashCode ^
+      isWhitelisted.hashCode ^
+      matchedEntityId.hashCode ^
+      displayName.hashCode ^
+      reason.hashCode ^
+      customReason.hashCode ^
+      secondsUntilUnlock.hashCode ^
+      remainingSeconds.hashCode ^
+      dailyQuotaSeconds.hashCode ^
+      consumedSeconds.hashCode ^
+      breathSeconds.hashCode ^
+      requiresBreath.hashCode ^
+      breathGraceUntilUtc.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ForegroundDecisionDto &&
+          runtimeType == other.runtimeType &&
+          identity == other.identity &&
+          isBlocked == other.isBlocked &&
+          isWhitelisted == other.isWhitelisted &&
+          matchedEntityId == other.matchedEntityId &&
+          displayName == other.displayName &&
+          reason == other.reason &&
+          customReason == other.customReason &&
+          secondsUntilUnlock == other.secondsUntilUnlock &&
+          remainingSeconds == other.remainingSeconds &&
+          dailyQuotaSeconds == other.dailyQuotaSeconds &&
+          consumedSeconds == other.consumedSeconds &&
+          breathSeconds == other.breathSeconds &&
+          requiresBreath == other.requiresBreath &&
+          breathGraceUntilUtc == other.breathGraceUntilUtc;
+}
+
 class InstalledAppDto {
   final String id;
   final String name;
@@ -738,6 +1316,24 @@ class InstalledAppDto {
           exec == other.exec &&
           iconName == other.iconName &&
           iconPath == other.iconPath;
+}
+
+class InstalledAppsReportDto {
+  final List<InstalledAppDto> apps;
+  final String? error;
+
+  const InstalledAppsReportDto({required this.apps, this.error});
+
+  @override
+  int get hashCode => apps.hashCode ^ error.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is InstalledAppsReportDto &&
+          runtimeType == other.runtimeType &&
+          apps == other.apps &&
+          error == other.error;
 }
 
 class LauncherGameDto {
@@ -905,6 +1501,41 @@ class OnboardingStateDto {
           pairingPayloadQr == other.pairingPayloadQr;
 }
 
+class OpenBrowserWindowDto {
+  final String family;
+  final String title;
+  final int pid;
+  final bool isPrivate;
+  final bool isForeground;
+
+  const OpenBrowserWindowDto({
+    required this.family,
+    required this.title,
+    required this.pid,
+    required this.isPrivate,
+    required this.isForeground,
+  });
+
+  @override
+  int get hashCode =>
+      family.hashCode ^
+      title.hashCode ^
+      pid.hashCode ^
+      isPrivate.hashCode ^
+      isForeground.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OpenBrowserWindowDto &&
+          runtimeType == other.runtimeType &&
+          family == other.family &&
+          title == other.title &&
+          pid == other.pid &&
+          isPrivate == other.isPrivate &&
+          isForeground == other.isForeground;
+}
+
 class QuarantineItemDto {
   final String requestId;
   final String appIdentifier;
@@ -944,6 +1575,96 @@ class QuarantineItemDto {
           requestedAtUtc == other.requestedAtUtc;
 }
 
+class QuotaReminderConfigDto {
+  final bool enabled;
+  final Int64List percentThresholds;
+  final bool remainingMinutesEnabled;
+  final Int64List remainingMinutes;
+
+  const QuotaReminderConfigDto({
+    required this.enabled,
+    required this.percentThresholds,
+    required this.remainingMinutesEnabled,
+    required this.remainingMinutes,
+  });
+
+  @override
+  int get hashCode =>
+      enabled.hashCode ^
+      percentThresholds.hashCode ^
+      remainingMinutesEnabled.hashCode ^
+      remainingMinutes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is QuotaReminderConfigDto &&
+          runtimeType == other.runtimeType &&
+          enabled == other.enabled &&
+          percentThresholds == other.percentThresholds &&
+          remainingMinutesEnabled == other.remainingMinutesEnabled &&
+          remainingMinutes == other.remainingMinutes;
+}
+
+class QuotaReminderEventDto {
+  final PlatformInt64 seq;
+  final String entityId;
+  final String displayName;
+  final String thresholdKey;
+  final String kind;
+  final PlatformInt64 value;
+  final String level;
+  final PlatformInt64 remainingSeconds;
+  final PlatformInt64 consumedSeconds;
+  final PlatformInt64 dailyQuotaSeconds;
+  final PlatformInt64 atMs;
+
+  const QuotaReminderEventDto({
+    required this.seq,
+    required this.entityId,
+    required this.displayName,
+    required this.thresholdKey,
+    required this.kind,
+    required this.value,
+    required this.level,
+    required this.remainingSeconds,
+    required this.consumedSeconds,
+    required this.dailyQuotaSeconds,
+    required this.atMs,
+  });
+
+  @override
+  int get hashCode =>
+      seq.hashCode ^
+      entityId.hashCode ^
+      displayName.hashCode ^
+      thresholdKey.hashCode ^
+      kind.hashCode ^
+      value.hashCode ^
+      level.hashCode ^
+      remainingSeconds.hashCode ^
+      consumedSeconds.hashCode ^
+      dailyQuotaSeconds.hashCode ^
+      atMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is QuotaReminderEventDto &&
+          runtimeType == other.runtimeType &&
+          seq == other.seq &&
+          entityId == other.entityId &&
+          displayName == other.displayName &&
+          thresholdKey == other.thresholdKey &&
+          kind == other.kind &&
+          value == other.value &&
+          level == other.level &&
+          remainingSeconds == other.remainingSeconds &&
+          consumedSeconds == other.consumedSeconds &&
+          dailyQuotaSeconds == other.dailyQuotaSeconds &&
+          atMs == other.atMs;
+}
+
 class RuleItemDto {
   final String entityId;
   final String displayName;
@@ -958,6 +1679,7 @@ class RuleItemDto {
   final String? scheduleJson;
   final String? reason;
   final String? icon;
+  final PlatformInt64 breathSeconds;
 
   const RuleItemDto({
     required this.entityId,
@@ -973,6 +1695,7 @@ class RuleItemDto {
     this.scheduleJson,
     this.reason,
     this.icon,
+    required this.breathSeconds,
   });
 
   @override
@@ -989,7 +1712,8 @@ class RuleItemDto {
       weekendQuotaSeconds.hashCode ^
       scheduleJson.hashCode ^
       reason.hashCode ^
-      icon.hashCode;
+      icon.hashCode ^
+      breathSeconds.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1008,7 +1732,29 @@ class RuleItemDto {
           weekendQuotaSeconds == other.weekendQuotaSeconds &&
           scheduleJson == other.scheduleJson &&
           reason == other.reason &&
-          icon == other.icon;
+          icon == other.icon &&
+          breathSeconds == other.breathSeconds;
+}
+
+class RuleQuotaReminderConfigDto {
+  final bool useGlobal;
+  final QuotaReminderConfigDto config;
+
+  const RuleQuotaReminderConfigDto({
+    required this.useGlobal,
+    required this.config,
+  });
+
+  @override
+  int get hashCode => useGlobal.hashCode ^ config.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RuleQuotaReminderConfigDto &&
+          runtimeType == other.runtimeType &&
+          useGlobal == other.useGlobal &&
+          config == other.config;
 }
 
 class SiteStatusDto {
@@ -1023,6 +1769,7 @@ class SiteStatusDto {
   final PlatformInt64 emergencyTokensRemaining;
   final bool isWeekend;
   final PlatformInt64? weekendQuotaSeconds;
+  final PlatformInt64 breathSeconds;
 
   const SiteStatusDto({
     required this.entityId,
@@ -1036,6 +1783,7 @@ class SiteStatusDto {
     required this.emergencyTokensRemaining,
     required this.isWeekend,
     this.weekendQuotaSeconds,
+    required this.breathSeconds,
   });
 
   @override
@@ -1050,7 +1798,8 @@ class SiteStatusDto {
       isBlocked.hashCode ^
       emergencyTokensRemaining.hashCode ^
       isWeekend.hashCode ^
-      weekendQuotaSeconds.hashCode;
+      weekendQuotaSeconds.hashCode ^
+      breathSeconds.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1067,7 +1816,8 @@ class SiteStatusDto {
           isBlocked == other.isBlocked &&
           emergencyTokensRemaining == other.emergencyTokensRemaining &&
           isWeekend == other.isWeekend &&
-          weekendQuotaSeconds == other.weekendQuotaSeconds;
+          weekendQuotaSeconds == other.weekendQuotaSeconds &&
+          breathSeconds == other.breathSeconds;
 }
 
 class SteamGameSuggestionDto {
@@ -1179,6 +1929,49 @@ class TimeLeftDto {
           urgency == other.urgency;
 }
 
+class TopAttemptEntityDto {
+  final String ruleId;
+  final String displayName;
+  final String targetType;
+  final PlatformInt64 totalCount;
+  final PlatformInt64 blockedCount;
+  final PlatformInt64 gaveUpCount;
+  final PlatformInt64 openedCount;
+
+  const TopAttemptEntityDto({
+    required this.ruleId,
+    required this.displayName,
+    required this.targetType,
+    required this.totalCount,
+    required this.blockedCount,
+    required this.gaveUpCount,
+    required this.openedCount,
+  });
+
+  @override
+  int get hashCode =>
+      ruleId.hashCode ^
+      displayName.hashCode ^
+      targetType.hashCode ^
+      totalCount.hashCode ^
+      blockedCount.hashCode ^
+      gaveUpCount.hashCode ^
+      openedCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TopAttemptEntityDto &&
+          runtimeType == other.runtimeType &&
+          ruleId == other.ruleId &&
+          displayName == other.displayName &&
+          targetType == other.targetType &&
+          totalCount == other.totalCount &&
+          blockedCount == other.blockedCount &&
+          gaveUpCount == other.gaveUpCount &&
+          openedCount == other.openedCount;
+}
+
 class TopEntityDto {
   final String entityId;
   final String displayName;
@@ -1214,6 +2007,26 @@ class TopEntityDto {
           percentage == other.percentage;
 }
 
+class TzStatusDto {
+  final String locked;
+  final String? system;
+  final bool differs;
+
+  const TzStatusDto({required this.locked, this.system, required this.differs});
+
+  @override
+  int get hashCode => locked.hashCode ^ system.hashCode ^ differs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TzStatusDto &&
+          runtimeType == other.runtimeType &&
+          locked == other.locked &&
+          system == other.system &&
+          differs == other.differs;
+}
+
 class WhitelistGroupDto {
   final String groupId;
   final String displayName;
@@ -1243,4 +2056,28 @@ class WhitelistGroupDto {
           displayName == other.displayName &&
           items == other.items &&
           createdAtUtc == other.createdAtUtc;
+}
+
+class WindowsPipeResponseDto {
+  final bool ok;
+  final String response;
+  final String error;
+
+  const WindowsPipeResponseDto({
+    required this.ok,
+    required this.response,
+    required this.error,
+  });
+
+  @override
+  int get hashCode => ok.hashCode ^ response.hashCode ^ error.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WindowsPipeResponseDto &&
+          runtimeType == other.runtimeType &&
+          ok == other.ok &&
+          response == other.response &&
+          error == other.error;
 }

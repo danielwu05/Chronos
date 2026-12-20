@@ -1,5 +1,1 @@
-package com.example.chronos_app
-
-import io.flutter.embedding.android.FlutterActivity
-
-class MainActivity : FlutterActivity()
+// Moved to io.github.danielwu05.chronos.MainActivity — delete this file.

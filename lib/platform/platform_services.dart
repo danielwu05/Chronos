@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'android_platform_services.dart';
 import 'linux_platform_services.dart';
 import 'unsupported_platform_services.dart';
+import 'windows_platform_services.dart';
 
 class DetectedBrowser {
   final String id;
@@ -41,8 +44,8 @@ abstract class PlatformServices {
 
   static PlatformServices _createDefault() {
     if (Platform.isLinux) return LinuxPlatformServices();
-    if (Platform.isWindows) return UnsupportedPlatformServices('windows');
-    if (Platform.isAndroid) return UnsupportedPlatformServices('android');
+    if (Platform.isWindows) return WindowsPlatformServices();
+    if (Platform.isAndroid) return AndroidPlatformServices();
     return UnsupportedPlatformServices(Platform.operatingSystem);
   }
 
@@ -55,6 +58,9 @@ abstract class PlatformServices {
     String urgency = 'normal',
     int expireTimeMs = 5000,
     String appName = 'Chronos Focus',
+    String? tag,
+    String? actionLabel,
+    FutureOr<void> Function()? onAction,
   });
 
   Future<bool> isDoNotDisturbOn();
@@ -81,4 +87,7 @@ abstract class PlatformServices {
   Future<bool> isAutostartEnabled({String? homeOverride});
   Future<bool> enableAutostart({required String executablePath, String? homeOverride});
   Future<bool> disableAutostart({String? homeOverride});
+
+  // Adult DNS blocklist path (Android DNS VPN; no-op elsewhere)
+  Future<bool> setDnsAdultListPath(String? path);
 }

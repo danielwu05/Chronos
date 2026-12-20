@@ -9,8 +9,21 @@ use std::path::PathBuf;
 pub mod linux;
 #[cfg(any(target_os = "windows", test))]
 pub mod windows;
+#[cfg(any(target_os = "windows", test))]
+pub mod windows_sync;
 #[cfg(any(target_os = "android", test))]
 pub mod android;
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_log_tz(msg: &str) {
+    android::log_tz(msg);
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn android_log_tz(_msg: &str) {}
+
+pub mod visibility;
+pub use visibility::{visible_window_flags, WindowVisibility};
 
 pub const UNSUPPORTED_MSG: &str = "não suportado";
 
@@ -31,6 +44,8 @@ pub struct WindowRecord {
     pub pid: u32,
     pub geometry: Option<WindowGeometry>,
     pub fullscreen: bool,
+    /// VISIBLE-COUNT: `None` = o backend não sabe se a janela está na tela (só o foco conta).
+    pub visibility: Option<WindowVisibility>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +79,17 @@ pub trait ActiveWindow: Send + Sync {
     fn focused_window(&self) -> Result<Option<WindowRecord>, String>;
     fn all_windows(&self) -> Result<Vec<WindowRecord>, String>;
     fn close_window_by_address(&self, address: &str) -> Result<(), String>;
+    fn close_active_tab_by_address(&self, _address: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// BLOCK-PAGE: leva a aba ativa do navegador da janela `address` para `url` (barra de
+    /// endereços). `Ok(false)` = não suportado / barra não encontrada.
+    fn navigate_active_tab_by_address(&self, _address: &str, _url: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn minimize_window_by_address(&self, _address: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn close_window_by_pid(&self, pid: u32) -> Result<(), String>;
     fn close_window_by_class_pattern(&self, class_pattern: &str) -> Result<(), String>;
     fn close_window_by_title(&self, title: &str) -> Result<(), String>;
@@ -106,6 +132,9 @@ pub trait ProcessInfo: Send + Sync {
     fn terminate_pid(&self, pid: u32) -> Result<(), String>;
     fn terminate_by_pattern(&self, pattern: &str) -> Result<(), String>;
     fn lower_current_thread_priority(&self) -> Result<(), String>;
+    fn is_exe_running(&self, _exe: &std::path::Path) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +296,12 @@ pub trait ScreenShader: Send + Sync {
     fn is_supported(&self) -> bool;
     fn set_grayscale(&self, intensity: f64) -> Result<(), String>;
     fn clear(&self) -> Result<(), String>;
+    fn last_support_error(&self) -> Option<String> {
+        None
+    }
+    fn last_worker_diagnostic(&self) -> Option<String> {
+        None
+    }
 }
 
 pub trait Platform: Send + Sync {
@@ -474,6 +509,62 @@ pub fn current() -> &'static dyn Platform {
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
     {
         &UNSUPPORTED_PLATFORM
+    }
+}
+
+fn query_dir_for_path(path: &std::path::Path) -> &std::path::Path {
+    if path.is_dir() {
+        path
+    } else {
+        match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => std::path::Path::new("."),
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn statvfs_free_bytes(path: &std::path::Path) -> Result<u64, String> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = query_dir_for_path(path);
+    let c_path = CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| "caminho inválido para statvfs".to_string())?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return Err(format!(
+            "statvfs({:?}): {}",
+            dir,
+            std::io::Error::last_os_error()
+        ));
+    }
+    let block_size = if stat.f_frsize > 0 {
+        stat.f_frsize as u64
+    } else {
+        stat.f_bsize as u64
+    };
+    Ok((stat.f_bavail as u64).saturating_mul(block_size))
+}
+
+pub(crate) fn volume_free_bytes(path: &std::path::Path) -> Result<u64, String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::volume_free_bytes(path)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::volume_free_bytes(path)
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::volume_free_bytes(path)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
+    {
+        let _ = path;
+        Err(UNSUPPORTED_MSG.to_string())
     }
 }
 
@@ -743,6 +834,7 @@ mod tests {
                     pid: 42,
                     geometry: Some(WindowGeometry { x: 10, y: 20, w: 1600, h: 900 }),
                     fullscreen: false,
+                    visibility: None,
                 }),
                 closed_addresses: Mutex::new(Vec::new()),
             },
@@ -817,10 +909,11 @@ mod tests {
 
     #[test]
     fn windows_and_android_stubs_return_unsupported() {
-        for p in [
-            &windows::WINDOWS_PLATFORM as &dyn Platform,
-            &android::ANDROID_PLATFORM as &dyn Platform,
-        ] {
+        let mut platforms: Vec<&dyn Platform> = vec![&android::ANDROID_PLATFORM];
+        #[cfg(not(target_os = "windows"))]
+        platforms.push(&windows::WINDOWS_PLATFORM);
+
+        for p in platforms {
             assert!(!p.active_window().is_supported());
             assert_eq!(p.active_window().focused_window().unwrap_err(), UNSUPPORTED_MSG);
             assert_eq!(p.active_window().all_windows().unwrap_err(), UNSUPPORTED_MSG);
@@ -901,6 +994,19 @@ mod tests {
             assert_eq!(p.screen_shader().set_grayscale(0.5).unwrap_err(), UNSUPPORTED_MSG);
             assert_eq!(p.screen_shader().clear().unwrap_err(), UNSUPPORTED_MSG);
         }
+
+        #[cfg(target_os = "windows")]
+        {
+            let p: &dyn Platform = &windows::WINDOWS_PLATFORM;
+            assert!(p.active_window().is_supported());
+            assert!(p.tray_icon().is_supported());
+            assert!(p.tray_icon().render_icon_png("10", 0).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(!p.screen_capture().is_supported());
+            assert!(p.overlay().is_supported());
+            assert!(p.pill_host().is_supported());
+            assert!(p.admin_contract().is_supported());
+            assert!(!p.screen_shader().is_supported());
+        }
     }
 
     #[test]
@@ -910,5 +1016,56 @@ mod tests {
         let me = std::process::id();
         let exe = cur.process_info().exe_path(me).unwrap();
         assert!(exe.is_some());
+    }
+
+    #[test]
+    fn volume_free_bytes_succeeds_for_temp_dir_and_errors_for_missing_dir() {
+        let tmp = std::env::temp_dir().join("chronos_nonexistent_volume_probe.db");
+        let free = volume_free_bytes(&tmp).expect("temp_dir must report free space");
+        assert!(free > 0);
+        let missing = std::path::Path::new("/chronos_definitely_missing_dir_xyz/chronos.db");
+        assert!(volume_free_bytes(missing).is_err());
+    }
+}
+
+/// CA-17 / W-BROWSER-CLASS: no Windows a "classe" é o nome do .exe; um navegador com o .exe renomeado (`notchrome.exe`)
+/// deixava de ser navegador. O nome ORIGINAL gravado no executável (VERSIONINFO `OriginalFilename`) não muda ao renomear.
+/// Só troca para o nome original quando ele é de um navegador conhecido (apps Electron como o Discord têm o próprio nome).
+pub fn resolve_browser_exe_identity(exe_class: &str, original_filename: Option<&str>) -> String {
+    const BROWSERS: &[&str] = &[
+        "chrome", "chromium", "msedge", "firefox", "brave", "opera", "vivaldi", "waterfox", "librewolf", "zen",
+    ];
+    let orig = original_filename.unwrap_or("").trim().to_ascii_lowercase();
+    let orig = orig.strip_suffix(".exe").unwrap_or(&orig);
+    if !orig.is_empty() && orig != exe_class && BROWSERS.contains(&orig) {
+        return orig.to_string();
+    }
+    exe_class.to_string()
+}
+
+#[cfg(test)]
+mod browser_identity_tests {
+    use super::resolve_browser_exe_identity as r;
+
+    #[test]
+    fn w_browser_class_1_renamed_chrome_is_chrome() {
+        assert_eq!(r("notchrome", Some("chrome.exe")), "chrome");
+    }
+    #[test]
+    fn w_browser_class_2_electron_keeps_own_name() {
+        assert_eq!(r("discord", Some("Discord.exe")), "discord");
+        assert_eq!(r("code", Some("Code.exe")), "code");
+    }
+    #[test]
+    fn w_browser_class_3_renamed_firefox_and_edge() {
+        assert_eq!(r("notfirefox", Some("firefox.exe")), "firefox");
+        assert_eq!(r("x", Some(" MSEDGE.EXE ")), "msedge");
+    }
+    #[test]
+    fn w_browser_class_4_no_version_info_or_same_name_unchanged() {
+        assert_eq!(r("notchrome", None), "notchrome");
+        assert_eq!(r("notchrome", Some("")), "notchrome");
+        assert_eq!(r("chrome", Some("chrome.exe")), "chrome");
+        assert_eq!(r("brave", Some("brave.exe")), "brave");
     }
 }

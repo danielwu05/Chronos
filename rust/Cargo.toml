@@ -14,27 +14,84 @@ path = "src/bin/chronos_proxy.rs"
 name = "chronos_vault"
 path = "src/bin/chronos_vault.rs"
 
+[[bin]]
+name = "chronos_guard_win"
+path = "src/bin/chronos_guard_win.rs"
+
 [dependencies]
 flutter_rust_bridge = "=2.13.0"
-rusqlite = { version = "0.33", features = ["bundled"] }
+rusqlite = { version = "0.33", features = ["bundled", "functions"] }
 parking_lot = "0.12"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
 sysinfo = "0.33"
 tokio = { version = "1.36", features = ["net", "io-util", "rt-multi-thread", "sync", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = "1.12"
-openssl = "0.10"
+webpki-roots = "0.26"
 flate2 = "1.1"
 # Ed25519 verification + SHA-256 for signed self-updates (already pulled in by rustls).
 ring = "0.17"
 httparse = "1.8"
+fontdue = "0.9"
+# Device sync cryptography (Ed25519 signatures, X25519 key exchange, XChaCha20-Poly1305 AEAD, BLAKE3).
+ed25519-dalek = "2.1"
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+chacha20poly1305 = "0.10"
+blake3 = "1.5"
+getrandom = "0.2"
+jiff = "1.1"
+zeroize = { version = "1.8", features = ["derive"] }
+# Local network sync transport (Noise protocol, mDNS discovery, LAN interface addresses).
+snow = "0.10"
+mdns-sd = "0.22"
+if-addrs = "0.15"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl = "0.10"
 # Desktop pill (Wayland layer-shell overlay drawn by the daemon).
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["xkbcommon"] }
-fontdue = "0.9"
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.57", features = [
+  "Data_Xml_Dom",
+  "Foundation",
+  "Foundation_Collections",
+  "Media_Control",
+  "UI_Notifications",
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_NetManagement",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Environment",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Pipes",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Services",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Magnification",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

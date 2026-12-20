@@ -1,4 +1,5 @@
 import 'package:chronos_app/services/app_locale.dart';
+import 'package:chronos_app/widgets/a11y_safe_tooltip.dart';
 import 'package:flutter/material.dart';
 import '../theme/theme_context.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
@@ -216,15 +217,19 @@ class _QuarantineViewState extends State<QuarantineView> {
                             ),
                           ),
                           if (item.status == 'QUARANTINED') ...[
-                            IconButton(
-                              tooltip: tr.aprovarBinario,
-                              icon: Icon(Icons.check, color: context.tokens.success),
-                              onPressed: () => _reviewItem(item.requestId, true),
+                            A11ySafeTooltip(
+                              message: tr.aprovarBinario,
+                              child: IconButton(
+                                icon: Icon(Icons.check, color: context.tokens.success),
+                                onPressed: () => _reviewItem(item.requestId, true),
+                              ),
                             ),
-                            IconButton(
-                              tooltip: tr.rejeitarBloquear,
-                              icon: Icon(Icons.close, color: context.tokens.danger),
-                              onPressed: () => _reviewItem(item.requestId, false),
+                            A11ySafeTooltip(
+                              message: tr.rejeitarBloquear,
+                              child: IconButton(
+                                icon: Icon(Icons.close, color: context.tokens.danger),
+                                onPressed: () => _reviewItem(item.requestId, false),
+                              ),
                             ),
                           ],
                         ],

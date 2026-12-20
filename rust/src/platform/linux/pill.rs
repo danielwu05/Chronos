@@ -44,14 +44,14 @@ const BIND_DESCRIPTION: &str = "Chronos: mostrar/esconder pílula";
 
 impl PillHost for LinuxPillHost {
     fn is_supported(&self) -> bool {
-        std::env::var_os("WAYLAND_DISPLAY").is_some()
+        super::wayland_available()
     }
 
     fn spawn(&self, make_frontend: fn() -> Result<Box<dyn PillFrontend>, String>) -> Result<(), String> {
         std::thread::Builder::new()
             .name("chronos-desktop-pill".into())
             .spawn(move || loop {
-                if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                if super::wayland_available() {
                     match std::panic::catch_unwind(|| run_session_with(make_frontend, None, false)) {
                         Ok(Err(e)) if e.contains("layer-shell") => {
                             eprintln!("chronos desktop pill: {e}; disabled");
@@ -61,8 +61,10 @@ impl PillHost for LinuxPillHost {
                         Ok(Ok(())) => {}
                         Err(_) => eprintln!("chronos desktop pill: crashed; retrying"),
                     }
+                    std::thread::sleep(Duration::from_secs(10));
+                } else {
+                    std::thread::sleep(Duration::from_secs(2));
                 }
-                std::thread::sleep(Duration::from_secs(10));
             })
             .map(|_| ())
             .map_err(|e| format!("failed spawning pill thread: {e}"))
@@ -73,10 +75,10 @@ impl PillHost for LinuxPillHost {
 /// `chronos_proxy --toggle-pill`. Never replaces a binding the user already has on that
 /// combination; runtime binds vanish on config reload, so this is re-checked every minute.
 fn ensure_shortcut() {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() || crate::profile::is_dev() {
+    if crate::profile::is_dev() || super::resolve_hyprland_instance().is_none() {
         return;
     }
-    let Ok(out) = std::process::Command::new("hyprctl").args(["binds", "-j"]).output() else {
+    let Ok(out) = super::hyprctl_command().args(["binds", "-j"]).output() else {
         return;
     };
     let binds: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
@@ -103,7 +105,7 @@ fn ensure_shortcut() {
         serde_json::to_string(&cmd).unwrap_or_default(),
         serde_json::to_string(BIND_DESCRIPTION).unwrap_or_default()
     );
-    let ok = std::process::Command::new("hyprctl")
+    let ok = super::hyprctl_command()
         .args(["eval", &lua])
         .output()
         .is_ok_and(|o| {
@@ -111,7 +113,7 @@ fn ensure_shortcut() {
         });
     if !ok {
         // Older Hyprland (hyprland.conf syntax).
-        let _ = std::process::Command::new("hyprctl")
+        let _ = super::hyprctl_command()
             .args(["keyword", "bind", &format!("ALT SHIFT, C, exec, {cmd}")])
             .output();
     }
@@ -121,11 +123,11 @@ fn ensure_shortcut() {
 /// the mouse (~200 ms). Turn the animation off for the pill only; re-applied every
 /// minute because reloading the Hyprland config drops runtime rules.
 fn apply_compositor_rules() {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+    if super::resolve_hyprland_instance().is_none() {
         return;
     }
     let run = |args: &[&str]| {
-        std::process::Command::new("hyprctl")
+        super::hyprctl_command()
             .args(args)
             .output()
             .map(|o| {
@@ -211,6 +213,7 @@ impl WaylandPillRunner {
         self.configured = false;
         self.last_pos = None;
         self.keyboard_mode = None;
+        self.frame_pending = None;
         self.frontend.on_closed();
     }
 
@@ -600,7 +603,7 @@ pub(crate) fn run_session_with(
     is_preview: bool,
 ) -> Result<(), String> {
     let started = Instant::now();
-    let conn = Connection::connect_to_env().map_err(|e| format!("wayland: {e}"))?;
+    let conn = super::connect_wayland()?;
     let (globals, mut queue) = registry_queue_init(&conn).map_err(|e| format!("registry: {e}"))?;
     let qh = queue.handle();
     let compositor = CompositorState::bind(&globals, &qh).map_err(|e| format!("compositor: {e}"))?;
@@ -676,4 +679,74 @@ pub(crate) fn run_session_with(
             return Ok(());
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::Platform;
+
+    struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn remove(key: &'static str) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::remove_var(key);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "live Wayland+Hyprland test without WAYLAND_DISPLAY / HYPRLAND_INSTANCE_SIGNATURE"]
+    fn live_pill_connects_and_reads_active_window_without_session_env_vars() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g_wd = EnvVarGuard::remove("WAYLAND_DISPLAY");
+        let _g_hs = EnvVarGuard::remove("HYPRLAND_INSTANCE_SIGNATURE");
+
+        assert!(LINUX_PILL_HOST.is_supported());
+        let win = super::super::LINUX_PLATFORM
+            .active_window()
+            .focused_window()
+            .expect("focused_window");
+        assert!(win.is_some(), "expected Hyprland active window without env vars");
+        let conn = super::super::connect_wayland().expect("connect_wayland");
+        let (globals, mut queue) = registry_queue_init(&conn).expect("registry");
+        let qh = queue.handle();
+        let _layer_shell = LayerShell::bind(&globals, &qh).expect("layer-shell");
+        let _ = queue.roundtrip(&mut DummyRegistry(RegistryState::new(&globals)));
+    }
+
+    struct DummyRegistry(RegistryState);
+    impl ProvidesRegistryState for DummyRegistry {
+        fn registry(&mut self) -> &mut RegistryState {
+            &mut self.0
+        }
+        registry_handlers![];
+    }
+    impl LayerShellHandler for DummyRegistry {
+        fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {}
+        fn configure(
+            &mut self,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+            _: &LayerSurface,
+            _: LayerSurfaceConfigure,
+            _: u32,
+        ) {
+        }
+    }
+    delegate_layer!(DummyRegistry);
+    delegate_registry!(DummyRegistry);
 }

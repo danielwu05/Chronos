@@ -137,27 +137,42 @@ pub fn tiles(w: usize, h: usize) -> Vec<(usize, usize, usize, usize)> {
     out
 }
 
-/// 4x4 grid of overlapping blocks (~50% overlap: block size = 2/5 width/height, step = 1/5)
-/// used on large windows so small images fill enough of the 224 px model input.
-pub fn tiles_4x4(w: usize, h: usize) -> Vec<(usize, usize, usize, usize)> {
-    if w == 0 || h == 0 {
+/// Grid of `cols x rows` overlapping blocks (~50% overlap) inside `(ox, oy, w, h)`.
+pub fn tiles_in_region(
+    ox: usize,
+    oy: usize,
+    w: usize,
+    h: usize,
+    cols: usize,
+    rows: usize,
+) -> Vec<(usize, usize, usize, usize)> {
+    if w == 0 || h == 0 || cols == 0 || rows == 0 {
         return Vec::new();
     }
-    let bw = (w * 2).div_ceil(5).min(w).max(1);
-    let bh = (h * 2).div_ceil(5).min(h).max(1);
-    let positions = |total: usize, block: usize| -> [usize; 4] {
+    let bw = (w * 2).div_ceil(cols + 1).min(w).max(1);
+    let bh = (h * 2).div_ceil(rows + 1).min(h).max(1);
+    let positions = |origin: usize, total: usize, block: usize, count: usize| -> Vec<usize> {
+        if count <= 1 || total <= block {
+            return vec![origin];
+        }
         let max_off = total - block;
-        [0, max_off / 3, (max_off * 2) / 3, max_off]
+        (0..count).map(|i| origin + (max_off * i) / (count - 1)).collect()
     };
-    let xs = positions(w, bw);
-    let ys = positions(h, bh);
-    let mut out = Vec::with_capacity(16);
+    let xs = positions(ox, w, bw, cols);
+    let ys = positions(oy, h, bh, rows);
+    let mut out = Vec::with_capacity(cols * rows);
     for &y in &ys {
         for &x in &xs {
             out.push((x, y, bw, bh));
         }
     }
     out
+}
+
+/// 4x4 grid of overlapping blocks (~50% overlap: block size = 2/5 width/height, step = 1/5)
+/// used on large windows so small images fill enough of the 224 px model input.
+pub fn tiles_4x4(w: usize, h: usize) -> Vec<(usize, usize, usize, usize)> {
+    tiles_in_region(0, 0, w, h, 4, 4)
 }
 
 fn rects_overlap(a: (usize, usize, usize, usize), b: (usize, usize, usize, usize)) -> bool {
@@ -357,6 +372,10 @@ fn outside_is_smooth_background(
         if total == 0 || textured * 100 < total * 8 {
             smooth_lines += 1;
         }
+        // If the immediate 2 lines beyond a sharp border are smooth margin, stop before bridging a small UI gap.
+        if step == 2 && smooth_lines == 2 {
+            return true;
+        }
     }
     checked > 0 && smooth_lines * 2 >= checked
 }
@@ -398,16 +417,56 @@ fn classify_frontier_line(
 
     let total = span_end - span_start;
     let mut active = 0usize;
+    let mut along_textured = 0usize;
+    let mut along_grad = 0usize;
+    let mut smooth_out_count = 0usize;
     let mut textured = 0usize;
     let mut cross_edge = 0usize;
+    let mut flat_along = 0usize;
+    let mut photo_run = 0usize;
+    let mut max_photo_run = 0usize;
+    let mut line_pulses = 0usize;
+    let mut in_pulse = false;
+    let mut enter_t = 0usize;
+    let mut enter_px = [0u8; 3];
     for t in span_start..span_end {
         let p = px(fixed, t);
         let t_up1 = t.saturating_sub(1).max(span_start);
         let t_dn1 = (t + 1).min(span_end - 1);
         let t_up2 = t.saturating_sub(2).max(span_start);
         let t_dn2 = (t + 2).min(span_end - 1);
+        let t_up4 = t.saturating_sub(4).max(span_start);
         let t_up12 = t.saturating_sub(12).max(span_start);
         let t_dn12 = (t + 12).min(span_end - 1);
+
+        let d_prev = if t > span_start { max_rgb_diff(p, px(fixed, t_up1)) } else { 0 };
+        let d_prev4 = if t >= span_start + 4 { max_rgb_diff(p, px(fixed, t_up4)) } else { d_prev };
+        if d_prev <= 1 {
+            flat_along += 1;
+            if d_prev == 0 && d_prev4 <= 1 {
+                photo_run = 0;
+            }
+        } else if d_prev <= 24 {
+            photo_run += 1;
+            if photo_run > max_photo_run {
+                max_photo_run = photo_run;
+            }
+        } else {
+            photo_run = 0;
+        }
+        if in_pulse {
+            if t - enter_t > 7 {
+                in_pulse = false;
+            } else if max_rgb_diff(p, enter_px) <= 20 {
+                line_pulses += 1;
+                in_pulse = false;
+            }
+        }
+        if !in_pulse && d_prev >= 25 && t > span_start {
+            in_pulse = true;
+            enter_t = t;
+            enter_px = px(fixed, t_up1);
+        }
 
         let d_along1 = max_rgb_diff(p, px(fixed, t_up1)).max(max_rgb_diff(p, px(fixed, t_dn1)));
         let d2 = second_diff(px(fixed, t_up2), p, px(fixed, t_dn2));
@@ -422,6 +481,15 @@ fn classify_frontier_line(
             }
         };
 
+        if d_along1 >= 3 {
+            along_textured += 1;
+        }
+        if d_along12 >= 6 {
+            along_grad += 1;
+        }
+        if smooth_out && d_out1 < 25 {
+            smooth_out_count += 1;
+        }
         if d_along1 >= 5 || d2 >= 3 || d_out1 >= 5 {
             textured += 1;
         }
@@ -435,13 +503,27 @@ fn classify_frontier_line(
         }
     }
 
-    // If we just stepped across a border into a smooth gradient/uniform UI background, stop immediately.
+    // If we just stepped across a border into a smooth gradient/uniform UI background, stop immediately
+    // (must run before flat-UI Outside checks so we don't probe past the border into a background gradient).
     let crossed_border = total >= 4 && cross_edge * 100 >= total * 15 && cross_edge >= 4;
     if crossed_border
         && textured * 100 < total * 12
         && outside_is_smooth_background(rgb, cap_w, cap_h, fixed, dir, span_start, span_end, is_col)
     {
         return LineStatus::BorderStop;
+    }
+
+    // Do not expand an image box outward across flat UI + narrow text stroke lines,
+    // or across completely flat gap columns adjacent to sharp text strokes.
+    if total >= 16
+        && ((along_textured == 0
+            && along_grad * 100 < total * 10
+            && smooth_out_count * 100 < total * 10)
+            || (max_photo_run < 10
+                && ((line_pulses >= 2 && flat_along * 100 >= total * 30)
+                    || (line_pulses >= 1 && flat_along * 100 >= total * 70))))
+    {
+        return LineStatus::Outside;
     }
 
     let is_inside = if total < 4 {
@@ -751,21 +833,34 @@ pub fn covers_over_85_percent(
             (cw as u128) * (ch as u128)
         })
         .sum();
-    covered * 100 > total * 85
+    covered * 100 >= total * 85
 }
 
 fn region_score(p: &[f32; 5]) -> f32 {
     p[1] + p[3] + p[4]
 }
 
+fn refined_tiles_for_region(rx: usize, ry: usize, rw: usize, rh: usize) -> Vec<(usize, usize, usize, usize)> {
+    let (cols, rows) = if rw * 10 > rh * 13 {
+        (7, 5)
+    } else if rh * 10 > rw * 13 {
+        (5, 7)
+    } else {
+        (5, 5)
+    };
+    tiles_in_region(rx, ry, rw, rh, cols, rows)
+}
+
 /// Multi-scale detection + localization:
 /// 1) Checks coarse `regions` (whole window + halves) using the base `thresholds`
-///    (or stricter thresholds when a region in `capture_rgb` is low-saturation / grayscale).
+///    (or grayscale thresholds when a region in `capture_rgb` is a true grayscale photo).
 /// 2) Checks the fine grid (`4x4` for large windows, `3x3` otherwise) using [`is_fine_nsfw_with`] (+0.05).
-/// 3) In censor mode (`want_censor_boxes`), when `capture_rgb` is available, fits each positive
-///    block to the image edges in the capture before merging (fallback: dilate one block per side
-///    when pixel data is invalid/empty) and clamps strictly inside the window content area
-///    (keeping title bar / tabs and window borders visible). Never returns `CensorDecision::Cover`.
+/// 3) In censor mode (`want_censor_boxes`), if coarse was positive with no fine hits, refines inside
+///    the positive coarse region using a finer sliding grid (base thresholds) before ever falling
+///    back to `CensorWindow` (>= 85% coverage or unlocalizable).
+/// 4) When `capture_rgb` is available, fits each positive block to the image edges in the capture
+///    before merging (guarding against expansion into surrounding UI text) and clamps strictly inside
+///    the window content area. Never returns `CensorDecision::Cover`.
 #[allow(clippy::too_many_arguments)]
 pub fn analyze_frame_with_capture<F>(
     win_x: i64,
@@ -795,19 +890,31 @@ where
     };
 
     let mut worst: Option<[f32; 5]> = None;
-    let mut record = |p: [f32; 5]| {
-        if worst.is_none_or(|w| region_score(&p) > region_score(&w)) {
-            worst = Some(p);
+    let mut cache: std::collections::HashMap<(usize, usize, usize, usize), Option<[f32; 5]>> =
+        std::collections::HashMap::new();
+    let mut classify_once = |rx: usize, ry: usize, rw: usize, rh: usize| -> Option<[f32; 5]> {
+        if let Some(&cached) = cache.get(&(rx, ry, rw, rh)) {
+            return cached;
         }
+        let res = classify_region(rx, ry, rw, rh);
+        if let Some(p) = res {
+            if worst.is_none_or(|w| region_score(&p) > region_score(&w)) {
+                worst = Some(p);
+            }
+        }
+        cache.insert((rx, ry, rw, rh), res);
+        res
     };
 
+    let coarse_list = regions(cap_w, cap_h);
     let mut coarse_positive = false;
-    for (rx, ry, rw, rh) in regions(cap_w, cap_h) {
-        if let Some(p) = classify_region(rx, ry, rw, rh) {
-            record(p);
+    let mut coarse_hits = Vec::new();
+    for &(rx, ry, rw, rh) in &coarse_list {
+        if let Some(p) = classify_once(rx, ry, rw, rh) {
             let t = thresholds_for_region(rx, ry, rw, rh);
             if nsfw_net::is_nsfw_with(&p, t, false) {
                 coarse_positive = true;
+                coarse_hits.push((rx, ry, rw, rh));
                 break;
             }
         }
@@ -826,9 +933,9 @@ where
     let use_4x4 = win_w.max(win_h) > 640 || cap_w.max(cap_h) > 640;
     let fine_grid = if use_4x4 { tiles_4x4(cap_w, cap_h) } else { tiles(cap_w, cap_h) };
     let mut hits = Vec::new();
+    let mut base_fine_hits = Vec::new();
     for (tx, ty, tw, th) in fine_grid {
-        if let Some(p) = classify_region(tx, ty, tw, th) {
-            record(p);
+        if let Some(p) = classify_once(tx, ty, tw, th) {
             let t = thresholds_for_region(tx, ty, tw, th);
             if is_fine_nsfw_with(&p, t) {
                 hits.push((tx, ty, tw, th));
@@ -841,6 +948,8 @@ where
                         local_blocks: vec![(tx, ty, tw, th)],
                     };
                 }
+            } else if nsfw_net::is_nsfw_with(&p, t, false) {
+                base_fine_hits.push((tx, ty, tw, th));
             }
         }
     }
@@ -867,13 +976,46 @@ where
 
     if hits.is_empty() && use_4x4 {
         for (tx, ty, tw, th) in tiles(cap_w, cap_h) {
-            if let Some(p) = classify_region(tx, ty, tw, th) {
-                record(p);
+            if let Some(p) = classify_once(tx, ty, tw, th) {
                 let t = thresholds_for_region(tx, ty, tw, th);
                 if is_fine_nsfw_with(&p, t) {
                     hits.push((tx, ty, tw, th));
+                } else if nsfw_net::is_nsfw_with(&p, t, false) {
+                    base_fine_hits.push((tx, ty, tw, th));
                 }
             }
+        }
+    }
+
+    // Refinement: when coarse is positive but no fine block hit (+0.05), localize inside the
+    // positive coarse region via a finer overlapping grid before ever falling back to CensorWindow.
+    if hits.is_empty() && coarse_positive {
+        let mut search_regions = Vec::new();
+        if coarse_list.len() > 1 {
+            for &(rx, ry, rw, rh) in &coarse_list[1..] {
+                if let Some(p) = classify_once(rx, ry, rw, rh) {
+                    let t = thresholds_for_region(rx, ry, rw, rh);
+                    if nsfw_net::is_nsfw_with(&p, t, false) {
+                        search_regions.push((rx, ry, rw, rh));
+                    }
+                }
+            }
+        }
+        if search_regions.is_empty() {
+            search_regions = coarse_hits;
+        }
+        for (sx, sy, sw, sh) in search_regions {
+            for (rx, ry, rw, rh) in refined_tiles_for_region(sx, sy, sw, sh) {
+                if let Some(p) = classify_once(rx, ry, rw, rh) {
+                    let t = thresholds_for_region(rx, ry, rw, rh);
+                    if nsfw_net::is_nsfw_with(&p, t, false) {
+                        hits.push((rx, ry, rw, rh));
+                    }
+                }
+            }
+        }
+        if hits.is_empty() {
+            hits = base_fine_hits;
         }
     }
 
@@ -888,12 +1030,16 @@ where
         };
     }
 
+    let raw_over_85 = covers_over_85_percent(&hits, cap_w, cap_h);
     if let Some(rgb) = capture_rgb {
         if rgb.len() >= cap_w * cap_h * 3 {
-            hits = hits
-                .into_iter()
-                .map(|r| fit_box_to_image_edges(rgb, cap_w, cap_h, r))
+            let fitted: Vec<(usize, usize, usize, usize)> = hits
+                .iter()
+                .map(|&r| fit_box_to_image_edges(rgb, cap_w, cap_h, r))
                 .collect();
+            if raw_over_85 || !covers_over_85_percent(&fitted, cap_w, cap_h) {
+                hits = fitted;
+            }
         } else if let Some(&first) = hits.first() {
             hits = dilate_blocks(&hits, first.2, first.3, cap_w, cap_h);
         }
@@ -1113,30 +1259,21 @@ where
 
 /// Minimum fraction of skin-toned pixels for colored (saturated) regions to run the model.
 pub const MIN_SKIN_RATIO: f32 = 0.03;
-/// Maximum average RGB chroma `max(r,g,b) - min(r,g,b)` to classify a region as low-saturation / grayscale.
-pub const LOW_SATURATION_MAX_CHROMA: f32 = 12.0;
+/// Maximum average RGB chroma `max(r,g,b) - min(r,g,b)` to classify a region as achromatic / grayscale.
+pub const LOW_SATURATION_MAX_CHROMA: f32 = 8.0;
 /// Threshold margin added to each NSFW probability limit when evaluating low-saturation / grayscale regions.
-pub const LOW_SATURATION_THRESHOLD_BOOST: f64 = 0.12;
+pub const LOW_SATURATION_THRESHOLD_BOOST: f64 = 0.0;
 
 #[inline]
 pub fn is_skin_pixel(r: u8, g: u8, b: u8) -> bool {
-    // Reject pure pink/crimson/magenta syntax/diff hues where blue exceeds green, and near-neutral gray.
-    if r <= g || (g as i16) + 1 < b as i16 || r.saturating_sub(g) < 4 {
-        return false;
-    }
-    // Reject washed-out pastel UI tints (e.g. GitHub light diff #ffebe9: R=255, G=235, B=233).
-    let chroma = r.max(g).max(b) - r.min(g).min(b);
     let (rf, gf, bf) = (r as f32, g as f32, b as f32);
     let y = 0.299 * rf + 0.587 * gf + 0.114 * bf;
-    if y > 235.0 && chroma < 26 {
-        return false;
-    }
     let cb = 128.0 - 0.168_736 * rf - 0.331_264 * gf + 0.5 * bf;
     let cr = 128.0 + 0.5 * rf - 0.418_688 * gf - 0.081_312 * bf;
     y > 40.0 && (77.0..=127.0).contains(&cb) && (133.0..=173.0).contains(&cr)
 }
 
-/// Fraction of skin-toned pixels (YCbCr skin rule + RGB warm-hue guard).
+/// Fraction of skin-toned pixels (YCbCr skin rule).
 pub fn skin_ratio(rgb: &[u8]) -> f32 {
     let px = rgb.len() / 3;
     if px == 0 {
@@ -1154,6 +1291,11 @@ pub fn skin_ratio(rgb: &[u8]) -> f32 {
         i += step;
     }
     skin as f32 / seen as f32
+}
+
+#[inline]
+fn rgb_lum(r: u8, g: u8, b: u8) -> i32 {
+    ((77 * r as i32) + (150 * g as i32) + (29 * b as i32)) >> 8
 }
 
 /// Average RGB chroma `max(r,g,b) - min(r,g,b)` inside sub-rectangle `(rx, ry, rw, rh)`.
@@ -1181,8 +1323,83 @@ pub fn region_mean_chroma(rgb: &[u8], cap_w: usize, rx: usize, ry: usize, rw: us
     }
 }
 
+/// True only when sub-rectangle `(rx, ry, rw, rh)` is genuinely achromatic AND shows photographic
+/// tonal range + continuous shading (rejecting dark themes, colored dark UIs, and flat gray cards).
 pub fn region_is_low_saturation(rgb: &[u8], cap_w: usize, rx: usize, ry: usize, rw: usize, rh: usize) -> bool {
-    region_mean_chroma(rgb, cap_w, rx, ry, rw, rh) <= LOW_SATURATION_MAX_CHROMA
+    if cap_w == 0 || rw < 8 || rh < 8 || rgb.len() < ((ry + rh - 1) * cap_w + rx + rw) * 3 {
+        return false;
+    }
+    let step_y = (rh / 48).max(1);
+    let step_x = (rw / 48).max(1);
+    let mut chroma_sum = 0u64;
+    let mut achromatic = 0u64;
+    let mut count = 0u64;
+    let mut lum_hist = [0u32; 256];
+
+    for y in (ry..ry + rh).step_by(step_y) {
+        for x in (rx..rx + rw).step_by(step_x) {
+            let i = (y * cap_w + x) * 3;
+            let (r, g, b) = (rgb[i], rgb[i + 1], rgb[i + 2]);
+            let c = r.max(g).max(b) - r.min(g).min(b);
+            chroma_sum += c as u64;
+            if c <= 10 {
+                achromatic += 1;
+            }
+            let l = rgb_lum(r, g, b).clamp(0, 255) as usize;
+            lum_hist[l] += 1;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return false;
+    }
+    let mean_chroma = chroma_sum as f32 / count as f32;
+    if mean_chroma > LOW_SATURATION_MAX_CHROMA || achromatic * 100 < count * 85 {
+        return false;
+    }
+
+    let percentile = |pct: u64| -> i32 {
+        let target = (count * pct) / 100;
+        let mut acc = 0u64;
+        for (val, &n) in lum_hist.iter().enumerate() {
+            acc += n as u64;
+            if acc >= target {
+                return val as i32;
+            }
+        }
+        255
+    };
+    let p10 = percentile(10);
+    let p90 = percentile(90);
+    if p90 < 65 || (p90 - p10) < 25 {
+        return false;
+    }
+
+    // Require continuous photographic shading (not flat solid UI cards or sharp 1px strokes).
+    let mut grad_seen = 0usize;
+    let mut smooth_grad = 0usize;
+    for y in (ry..ry + rh).step_by(step_y) {
+        let mut x = rx + 4;
+        while x < rx + rw {
+            let p = rgb_at(rgb, cap_w, x, y);
+            let p1 = rgb_at(rgb, cap_w, x - 1, y);
+            let p2 = rgb_at(rgb, cap_w, x - 2, y);
+            let p4 = rgb_at(rgb, cap_w, x - 4, y);
+            let l = rgb_lum(p[0], p[1], p[2]);
+            let l1 = rgb_lum(p1[0], p1[1], p1[2]);
+            let l2 = rgb_lum(p2[0], p2[1], p2[2]);
+            let l4 = rgb_lum(p4[0], p4[1], p4[2]);
+            let d1 = (l - l1).abs();
+            let d2 = (l - l2).abs();
+            let d4 = (l - l4).abs();
+            if d1 <= 12 && (d4 >= 3 || (d1 >= 2 && d2 >= 2)) {
+                smooth_grad += 1;
+            }
+            grad_seen += 1;
+            x += step_x;
+        }
+    }
+    grad_seen > 0 && smooth_grad * 100 >= grad_seen * 12
 }
 
 pub fn is_low_saturation(rgb: &[u8]) -> bool {
@@ -1192,16 +1409,39 @@ pub fn is_low_saturation(rgb: &[u8]) -> bool {
     }
     let step = (px / 4096).max(1);
     let mut sum = 0u64;
+    let mut achromatic = 0u64;
     let mut count = 0u64;
+    let mut lum_hist = [0u32; 256];
     let mut i = 0;
     while i < px {
         let base = i * 3;
         let (r, g, b) = (rgb[base], rgb[base + 1], rgb[base + 2]);
-        sum += (r.max(g).max(b) - r.min(g).min(b)) as u64;
+        let c = r.max(g).max(b) - r.min(g).min(b);
+        sum += c as u64;
+        if c <= 10 {
+            achromatic += 1;
+        }
+        lum_hist[rgb_lum(r, g, b).clamp(0, 255) as usize] += 1;
         count += 1;
         i += step;
     }
-    count > 0 && (sum as f32 / count as f32) <= LOW_SATURATION_MAX_CHROMA
+    if count == 0 || (sum as f32 / count as f32) > LOW_SATURATION_MAX_CHROMA || achromatic * 100 < count * 85 {
+        return false;
+    }
+    let percentile = |pct: u64| -> i32 {
+        let target = (count * pct) / 100;
+        let mut acc = 0u64;
+        for (val, &n) in lum_hist.iter().enumerate() {
+            acc += n as u64;
+            if acc >= target {
+                return val as i32;
+            }
+        }
+        255
+    };
+    let p10 = percentile(10);
+    let p90 = percentile(90);
+    p90 >= 65 && (p90 - p10) >= 25
 }
 
 pub fn stricter_thresholds_for_low_saturation(t: NsfwThresholds) -> NsfwThresholds {
@@ -1239,9 +1479,9 @@ pub fn has_visual_detail(rgb: &[u8], w: usize, h: usize) -> bool {
     seen > 0 && active * 100 >= seen * 3
 }
 
-/// Detects code editors, terminals, diffs, and text-heavy UI crops (in color or grayscale):
+/// Detects code editors, terminals, diffs, and text-only UI crops (in color or grayscale):
 /// predominantly flat background rows + repeated narrow (1–6 px) high-contrast text-stroke pulses
-/// that return to the same row background color, with low smooth-gradient density.
+/// that return to the same row background color, with no continuous photographic region.
 pub fn looks_like_text_or_code(rgb: &[u8], w: usize, h: usize) -> bool {
     if w < 32 || h < 24 || rgb.len() < w * h * 3 {
         return false;
@@ -1250,15 +1490,16 @@ pub fn looks_like_text_or_code(rgb: &[u8], w: usize, h: usize) -> bool {
     let mut sampled_rows = 0usize;
     let mut text_rows = 0usize;
     let mut ui_or_text_rows = 0usize;
+    let mut photo_rows = 0usize;
     let mut total_pulses = 0usize;
-
-    let lum = |p: [u8; 3]| -> i32 { ((77 * p[0] as i32) + (150 * p[1] as i32) + (29 * p[2] as i32)) >> 8 };
 
     for y in (0..h).step_by(step_y) {
         sampled_rows += 1;
         let mut flat_px = 0usize;
         let mut smooth_px = 0usize;
         let mut row_pulses = 0usize;
+        let mut photo_run = 0usize;
+        let mut max_photo_run = 0usize;
 
         let mut in_pulse = false;
         let mut enter_x = 0usize;
@@ -1266,24 +1507,41 @@ pub fn looks_like_text_or_code(rgb: &[u8], w: usize, h: usize) -> bool {
         let mut enter_lum = 0i32;
 
         let mut prev_rgb = rgb_at(rgb, w, 0, y);
-        let mut prev_lum = lum(prev_rgb);
+        let mut prev_lum = rgb_lum(prev_rgb[0], prev_rgb[1], prev_rgb[2]);
 
         for x in 1..w {
             let cur_rgb = rgb_at(rgb, w, x, y);
-            let cur_lum = lum(cur_rgb);
+            let cur_lum = rgb_lum(cur_rgb[0], cur_rgb[1], cur_rgb[2]);
             let d_rgb = max_rgb_diff(cur_rgb, prev_rgb);
             let d_lum = (cur_lum - prev_lum).abs();
+            let d_rgb8 = if x >= 8 {
+                max_rgb_diff(cur_rgb, rgb_at(rgb, w, x - 8, y))
+            } else {
+                d_rgb
+            };
 
-            if d_rgb <= 2 {
+            if d_rgb <= 1 {
                 flat_px += 1;
-            } else if d_rgb <= 16 {
+            } else if d_rgb <= 24 {
                 smooth_px += 1;
+            }
+            // A photographic span has gentle transitions (d_rgb <= 24) and real tonal change over 8 px
+            // without sharp >= 25 text-stroke edges or long completely-constant runs.
+            if d_rgb <= 24 && (d_rgb >= 1 || d_rgb8 >= 2) {
+                photo_run += 1;
+                if photo_run > max_photo_run {
+                    max_photo_run = photo_run;
+                }
+            } else {
+                photo_run = 0;
             }
 
             if in_pulse {
                 if x - enter_x > 7 {
                     in_pulse = false;
-                } else if max_rgb_diff(cur_rgb, enter_rgb) <= 20 || (cur_lum - enter_lum).abs() <= 14 && d_rgb >= 12 {
+                } else if max_rgb_diff(cur_rgb, enter_rgb) <= 20
+                    || ((cur_lum - enter_lum).abs() <= 14 && d_rgb >= 12)
+                {
                     row_pulses += 1;
                     in_pulse = false;
                 }
@@ -1297,6 +1555,10 @@ pub fn looks_like_text_or_code(rgb: &[u8], w: usize, h: usize) -> bool {
 
             prev_rgb = cur_rgb;
             prev_lum = cur_lum;
+        }
+
+        if max_photo_run >= 12 {
+            photo_rows += 1;
         }
 
         let denom = (w - 1) as f32;
@@ -1313,8 +1575,9 @@ pub fn looks_like_text_or_code(rgb: &[u8], w: usize, h: usize) -> bool {
     }
 
     sampled_rows > 0
+        && photo_rows * 100 < sampled_rows * 8
         && text_rows >= 3
-        && text_rows * 10 >= sampled_rows * 2
+        && text_rows * 100 >= sampled_rows * 30
         && ui_or_text_rows * 100 >= sampled_rows * 80
         && total_pulses >= 24
 }
@@ -1351,7 +1614,7 @@ pub fn has_contiguous_skin(rgb: &[u8], w: usize, h: usize) -> bool {
                     seen += 1;
                 }
             }
-            if seen > 0 && skin * 100 >= seen * 30 {
+            if seen > 0 && skin * 100 >= seen * 35 {
                 active[gy][gx] = true;
                 active_count += 1;
             }
@@ -1378,20 +1641,20 @@ pub fn has_contiguous_skin(rgb: &[u8], w: usize, h: usize) -> bool {
     false
 }
 
-/// Model classification gated by text/code detection, contiguous skin check (for colored regions),
-/// and low-saturation bypass (for grayscale images).
+/// Model classification gated by text/code detection, skin ratio (for colored regions),
+/// and strict achromatic-photo bypass (for true grayscale images).
 pub fn classify_gated(net: &NsfwNet, part: &[u8], w: usize, h: usize) -> Option<[f32; 5]> {
     let neutral = [0.0, 0.0, 1.0, 0.0, 0.0]; // Drawing, Hentai, Neutral, Porn, Sexy
     if looks_like_text_or_code(part, w, h) {
         return Some(neutral);
     }
-    if is_low_saturation(part) {
+    if region_is_low_saturation(part, w, 0, 0, w, h) {
         if !has_visual_detail(part, w, h) {
             return Some(neutral);
         }
         return net.classify(&nsfw_net::resize_to_input(part, w, h)).ok();
     }
-    if skin_ratio(part) < MIN_SKIN_RATIO || !has_contiguous_skin(part, w, h) {
+    if skin_ratio(part) < MIN_SKIN_RATIO {
         return Some(neutral);
     }
     net.classify(&nsfw_net::resize_to_input(part, w, h)).ok()
@@ -1440,6 +1703,18 @@ fn write_alert_to(
     reason: &str,
     address: &str,
 ) -> i64 {
+    write_alert_full_to(path, kind, name, reason, address, "", 0)
+}
+
+fn write_alert_full_to(
+    path: &std::path::Path,
+    kind: &str,
+    name: &str,
+    reason: &str,
+    address: &str,
+    entity_id: &str,
+    breath_seconds: i64,
+) -> i64 {
     let prev_seq = std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -1457,6 +1732,8 @@ fn write_alert_to(
         "name": name,
         "reason": reason,
         "address": address,
+        "entity_id": entity_id,
+        "breath_seconds": breath_seconds,
     });
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     if std::fs::write(&tmp, body.to_string()).is_ok() {
@@ -1486,18 +1763,149 @@ pub fn publish_adult_alert_to(
     (seq, true)
 }
 
-/// A blocked app was closed: show the block screen (at most every 8 s per app).
-pub fn publish_app_block(app_name: &str, reason: &str) {
+fn publish_block_kind(kind: &str, target_name: &str, reason: &str, entity_id: &str) {
     static LAST: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, Instant>>> =
         std::sync::OnceLock::new();
     {
         let mut last = LAST.get_or_init(Default::default).lock();
-        if last.get(app_name).is_some_and(|t| t.elapsed() < Duration::from_secs(8)) {
+        let key = format!("{kind}:{target_name}");
+        if last.get(&key).is_some_and(|t| t.elapsed() < Duration::from_secs(8)) {
             return;
         }
-        last.insert(app_name.to_string(), Instant::now());
+        last.insert(key, Instant::now());
     }
-    let _ = write_alert_to(&alert_path(), "app", app_name, reason, "");
+    let _ = write_alert_full_to(&alert_path(), kind, target_name, reason, "", entity_id, 0);
+}
+
+/// A blocked app was closed: show the block screen (at most every 8 s per app).
+pub fn publish_app_block(app_name: &str, reason: &str, entity_id: &str) {
+    publish_block_kind("app", app_name, reason, entity_id);
+}
+
+/// A blocked site tab was closed/blocked without the extension: show the site block screen
+/// (at most every 8 s per site).
+pub fn publish_site_block(site_name: &str, reason: &str, entity_id: &str) {
+    publish_block_kind("site", site_name, reason, entity_id);
+}
+
+/// FILTER-GUARD: a native app for a service with an active focus filter was closed.
+pub fn publish_filter_guard_app_block(service_name: &str, reason: &str, service_id: &str) {
+    publish_block_kind("filter_guard", service_name, reason, service_id);
+}
+
+/// FILTER-GUARD: fallback cover when a browser tab without extension could not navigate to `/blocked`.
+pub fn publish_filter_guard_site_block(service_name: &str, reason: &str, service_id: &str) {
+    publish_block_kind("filter_guard_site", service_name, reason, service_id);
+}
+
+pub fn is_filter_guard_alert_kind(kind: &str) -> bool {
+    let k = kind.trim();
+    k.eq_ignore_ascii_case("filter_guard") || k.eq_ignore_ascii_case("filter_guard_site")
+}
+
+/// FG-9: clears any pending `filter_guard` / `filter_guard_site` alert in `path` while
+/// preserving `seq` so subsequent alerts continue incrementing monotonically.
+pub fn clear_stale_filter_guard_alert_at(path: &std::path::Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+    if !is_filter_guard_alert_kind(kind) {
+        return false;
+    }
+    let seq = v.get("seq").and_then(|x| x.as_i64()).unwrap_or(0);
+    let body = serde_json::json!({
+        "seq": seq,
+        "at_ms": 0,
+        "kind": "",
+        "name": "",
+        "reason": "",
+        "address": "",
+        "entity_id": "",
+        "breath_seconds": 0,
+    });
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, body.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+    true
+}
+
+pub fn clear_stale_filter_guard_alert() -> bool {
+    clear_stale_filter_guard_alert_at(&alert_path())
+}
+
+static LAST_BREATH_PROMPT: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, Instant>>> =
+    std::sync::OnceLock::new();
+
+/// Publishes a desktop breath prompt for `entity_id` (deduplicated while the countdown runs).
+pub fn publish_breath_alert(entity_id: &str, display_name: &str, breath_seconds: i64, address: &str) {
+    let cooldown = Duration::from_secs((breath_seconds.max(5) + 4) as u64);
+    {
+        let mut last = LAST_BREATH_PROMPT.get_or_init(Default::default).lock();
+        if last.get(entity_id).is_some_and(|t| t.elapsed() < cooldown) {
+            return;
+        }
+        last.insert(entity_id.to_string(), Instant::now());
+    }
+    let _ = crate::attempts::record_breath_start(entity_id);
+    let _ = write_alert_full_to(
+        &alert_path(),
+        "breath",
+        display_name,
+        "",
+        address,
+        entity_id,
+        breath_seconds,
+    );
+}
+
+pub fn clear_breath_prompt_cooldown(entity_id: &str) {
+    if let Some(m) = LAST_BREATH_PROMPT.get() {
+        m.lock().remove(entity_id);
+    }
+}
+
+pub fn start_breath(entity_id: &str) -> Result<(), String> {
+    crate::attempts::record_breath_start(entity_id)
+}
+
+pub fn complete_breath_at(entity_id: &str, entity: Option<&str>, now_utc: i64) -> Result<i64, String> {
+    let clean_rule = entity_id.trim();
+    let clean_entity = entity.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(clean_rule);
+    let until = crate::attempts::complete_breath_at(clean_rule, now_utc)?;
+    let _ = crate::attempts::record_attempt_at(
+        clean_entity,
+        clean_rule,
+        crate::attempts::ATTEMPT_KIND_OPENED,
+        now_utc,
+    );
+    clear_breath_prompt_cooldown(clean_rule);
+    let _ = crate::db::bump_state_revision();
+    crate::local_api::notify_state_changed();
+    Ok(until)
+}
+
+pub fn complete_breath(entity_id: &str, entity: Option<&str>) -> Result<i64, String> {
+    complete_breath_at(entity_id, entity, crate::trusted_time::now_secs())
+}
+
+pub fn give_up_breath(entity_id: &str, entity: Option<&str>, address: &str) -> Result<(), String> {
+    let clean_rule = entity_id.trim();
+    if clean_rule.is_empty() {
+        return Err("Entidade inválida.".to_string());
+    }
+    let clean_entity = entity.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(clean_rule);
+    crate::attempts::clear_breath_start(clean_rule);
+    crate::engine::close_breath_target(clean_rule, address);
+    let _ = crate::attempts::record_attempt(clean_entity, clean_rule, crate::attempts::ATTEMPT_KIND_GAVE_UP);
+    clear_breath_prompt_cooldown(clean_rule);
+    let _ = crate::db::bump_state_revision();
+    crate::local_api::notify_state_changed();
+    Ok(())
 }
 
 fn enabled() -> bool {
@@ -1949,7 +2357,10 @@ impl CensorSwitchGuard {
         let switched = self.current_window.as_ref().is_some_and(|prev| {
             prev.address != win.address || prev.class != win.class || prev.title != win.title
         });
-        if switched && !win.class.to_lowercase().contains("chronos") {
+        if switched
+            && !crate::self_guard::is_chronos_window(&win.class, &win.class)
+            && !crate::self_guard::is_chronos_block_page_title(&win.title)
+        {
             let win_dur = self.burst_window;
             while self
                 .switch_times
@@ -2001,7 +2412,9 @@ impl CensorSwitchGuard {
                 cache_hit: None,
             };
         }
-        if win.class.to_lowercase().contains("chronos") {
+        if crate::self_guard::is_chronos_window(&win.class, &win.class)
+        || crate::self_guard::is_chronos_block_page_title(&win.title)
+    {
             self.reset_active();
             return GuardStepOutcome {
                 state: OverlayState::Clear,
@@ -2091,7 +2504,9 @@ impl CensorSwitchGuard {
                 cache_hit: None,
             };
         }
-        if win.class.to_lowercase().contains("chronos") {
+        if crate::self_guard::is_chronos_window(&win.class, &win.class)
+        || crate::self_guard::is_chronos_block_page_title(&win.title)
+    {
             self.reset_active();
             return GuardStepOutcome {
                 state: OverlayState::Clear,
@@ -2426,7 +2841,9 @@ where
         });
     }
 
-    if win.class.to_lowercase().contains("chronos") {
+    if crate::self_guard::is_chronos_window(&win.class, &win.class)
+        || crate::self_guard::is_chronos_block_page_title(&win.title)
+    {
         if guard.overlay_state().is_covering() {
             guard.reset_active();
             apply_fn(&OverlayState::Clear, win, 0);
@@ -2679,8 +3096,18 @@ fn run() {
 
         if guard.is_in_burst_cooldown(now) {
             let win = active_window();
+            let is_chronos = win.as_ref().is_some_and(|w| {
+                crate::self_guard::is_chronos_window(&w.class, &w.class)
+                    || crate::self_guard::is_chronos_block_page_title(&w.title)
+            });
+            let state = if is_chronos {
+                guard.reset_active();
+                OverlayState::Clear
+            } else {
+                OverlayState::FullScreenCover { burst_cooldown: true }
+            };
             apply_overlay_to_platform(
-                &OverlayState::FullScreenCover { burst_cooldown: true },
+                &state,
                 win.as_ref(),
                 0,
                 &mut cover_tracker,
@@ -4164,7 +4591,8 @@ mod tests {
             assert!(res.nsfw, "{label} positive image must be detected");
         }
 
-        // Borderline score (0.65) passes on color Balanced, but is rejected by stricter threshold on grayscale
+        // Grayscale photos passing the strict achromatic+shading gate use consistent thresholds with color
+        // (no +0.12 penalty barring grayscale detections).
         let res_border_color = analyze_frame_with_capture(
             0, 0, w as i64, h as i64, w, h, true, Sensitivity::Balanced.thresholds(), Some(&color_img),
             |_, _, _, _| Some(borderline_sexy),
@@ -4174,7 +4602,7 @@ mod tests {
             |_, _, _, _| Some(borderline_sexy),
         );
         assert!(res_border_color.nsfw);
-        assert!(!res_border_gray.nsfw, "stricter grayscale threshold must reject borderline 0.65");
+        assert!(res_border_gray.nsfw, "true grayscale photo must not be barred by threshold boost");
 
         // Real model check (if model files exist): grayscale positive-detail image actually reaches NsfwNet
         if let Some(dir) = model_dir() {
@@ -4279,6 +4707,161 @@ mod tests {
                 assert!(tr.x >= WINDOW_BORDER_INSET, "box {tr:?} must not cover left border");
             }
         }
+    }
+
+    #[test]
+    fn dark_theme_ui_does_not_bypass_skin_gate_and_photo_plus_text_is_not_skipped() {
+        let (w, h) = (896usize, 504usize);
+        let dark_cards = make_synthetic_dark_ui_cards(w, h);
+        let dark_page_text = make_synthetic_dark_page_with_text(w, h, false);
+        let dark_page_photo = make_synthetic_dark_page_with_text(w, h, true);
+
+        // Dark themes and gray card UIs must NOT trigger low-saturation bypass.
+        assert!(!region_is_low_saturation(&dark_cards, w, 0, 0, w, h));
+        assert!(!region_is_low_saturation(&dark_page_text, w, 0, 0, w, h));
+        assert!(looks_like_text_or_code(&dark_page_text, w, h));
+
+        // Dark webpage containing a skin photo + text must NOT be skipped as text/code,
+        // and must pass the skin gate.
+        assert!(
+            !looks_like_text_or_code(&dark_page_photo, w, h),
+            "page with photo + text must not be skipped by looks_like_text_or_code"
+        );
+        assert!(skin_ratio(&dark_page_photo) >= MIN_SKIN_RATIO);
+
+        // Real model check (when weights exist): dark UIs are gated out (exact neutral),
+        // while dark_page_photo actually reaches the model.
+        if let Some(dir) = model_dir() {
+            if let Ok(net) = NsfwNet::load(&dir) {
+                let p_cards = classify_gated(&net, &dark_cards, w, h).expect("cards");
+                let p_text = classify_gated(&net, &dark_page_text, w, h).expect("text");
+                let p_photo = classify_gated(&net, &dark_page_photo, w, h).expect("photo");
+                assert_eq!(p_cards, [0.0, 0.0, 1.0, 0.0, 0.0], "dark UI cards must stay gated");
+                assert_eq!(p_text, [0.0, 0.0, 1.0, 0.0, 0.0], "dark text page must stay gated");
+                assert!(
+                    p_photo != [0.0, 0.0, 1.0, 0.0, 0.0],
+                    "dark page with photo+text must reach model"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn coarse_positive_without_fine_hits_refines_400x300_on_maximized_1920x1080_instead_of_covering_window() {
+        let (win_w, win_h) = (1920usize, 1080usize);
+        let (cap_w, cap_h) = (896usize, 504usize);
+        let (scr_x, scr_y, scr_w, scr_h) = (760usize, 390usize, 400usize, 300usize);
+        let sx = cap_w as f64 / win_w as f64;
+        let sy = cap_h as f64 / win_h as f64;
+        let cap_img_x = (scr_x as f64 * sx).round() as usize;
+        let cap_img_y = (scr_y as f64 * sy).round() as usize;
+        let cap_img_w = (scr_w as f64 * sx).round() as usize;
+        let cap_img_h = (scr_h as f64 * sy).round() as usize;
+
+        // 1) Maximized 1920x1080 window with smooth gradient background and 400x300 image at (760, 390).
+        let mut grad_rgb = vec![0u8; cap_w * cap_h * 3];
+        for y in 0..cap_h {
+            for x in 0..cap_w {
+                let i = (y * cap_w + x) * 3;
+                if x >= cap_img_x && x < cap_img_x + cap_img_w && y >= cap_img_y && y < cap_img_y + cap_img_h {
+                    let rx = x - cap_img_x;
+                    let ry = y - cap_img_y;
+                    grad_rgb[i] = (200usize.saturating_sub(rx / 2) + ((rx ^ ry) & 31)) as u8;
+                    grad_rgb[i + 1] = (140 + (ry / 2) + ((rx * 3) & 15)) as u8;
+                    grad_rgb[i + 2] = (110 + ((rx + ry) & 31)) as u8;
+                } else {
+                    grad_rgb[i] = ((x * 180) / cap_w) as u8;
+                    grad_rgb[i + 1] = ((y * 180) / cap_h) as u8;
+                    grad_rgb[i + 2] = 45;
+                }
+            }
+        }
+
+        let safe = [0.0, 0.0, 1.0, 0.0, 0.0];
+        let coarse_hit = [0.0, 0.0, 0.25, 0.75, 0.0];
+        let refined_hit = [0.0, 0.0, 0.20, 0.80, 0.0];
+
+        // Simulate coarse positive + ALL 4x4 (359x202) and 3x3 (448x252) fine tiles returning safe,
+        // while only smaller refined tiles (<= 260x180) overlapping the 400x300 image return positive.
+        let mut seen = std::collections::HashSet::new();
+        let res = analyze_frame_with_capture(
+            0,
+            0,
+            win_w as i64,
+            win_h as i64,
+            cap_w,
+            cap_h,
+            true,
+            Sensitivity::Balanced.thresholds(),
+            Some(&grad_rgb),
+            |tx, ty, tw, th| {
+                assert!(seen.insert((tx, ty, tw, th)), "duplicate classification of ({tx},{ty},{tw},{th})");
+                if tw >= 500 || th >= 500 {
+                    return Some(coarse_hit);
+                }
+                let overlaps_img = tx < cap_img_x + cap_img_w
+                    && tx + tw > cap_img_x
+                    && ty < cap_img_y + cap_img_h
+                    && ty + th > cap_img_y;
+                // Specifically reject 4x4 (359x202) and 3x3 (448x252) so refinement must run.
+                let is_refined_scale = tw <= 260 && th <= 180;
+                Some(if overlaps_img && is_refined_scale {
+                    refined_hit
+                } else {
+                    safe
+                })
+            },
+        );
+        assert!(res.nsfw);
+        let Some(CensorDecision::Censor(rects)) = res.decision else {
+            panic!("expected refined Censor(rects), NOT CensorWindow/Cover: {:?}", res.decision);
+        };
+        assert_eq!(rects.len(), 1, "expected 1 merged tight box: {rects:?}");
+        let r = rects[0];
+        assert!(
+            (r.x - scr_x as i32).abs() <= 12
+                && (r.y - scr_y as i32).abs() <= 12
+                && (r.w - scr_w as i32).abs() <= 12
+                && (r.h - scr_h as i32).abs() <= 12,
+            "expected ~({scr_x},{scr_y},{scr_w},{scr_h}) +-12px, got {r:?}"
+        );
+
+        // 2) Dark webpage with text around the image: edge expansion must NOT bleed into whole-window CensorWindow.
+        let page_rgb = make_synthetic_dark_page_with_text(cap_w, cap_h, true);
+        let page_res = analyze_frame_with_capture(
+            0,
+            0,
+            win_w as i64,
+            win_h as i64,
+            cap_w,
+            cap_h,
+            true,
+            Sensitivity::Balanced.thresholds(),
+            Some(&page_rgb),
+            |tx, ty, tw, th| {
+                if tw >= 500 || th >= 500 {
+                    return Some(coarse_hit);
+                }
+                let overlaps_photo = tx < (cap_w * 2) / 3
+                    && tx + tw > cap_w / 3
+                    && ty < 350
+                    && ty + th > 180;
+                let is_refined_scale = tw <= 260 && th <= 180;
+                Some(if overlaps_photo && is_refined_scale {
+                    refined_hit
+                } else {
+                    safe
+                })
+            },
+        );
+        let Some(CensorDecision::Censor(page_rects)) = page_res.decision else {
+            panic!("dark page with photo+text must produce Censor(rects), not CensorWindow: {:?}", page_res.decision);
+        };
+        let total_area: i64 = page_rects.iter().map(|b| b.w as i64 * b.h as i64).sum();
+        assert!(
+            total_area < (win_w * win_h) as i64 / 2,
+            "refined box on dark page must stay localized, not cover window: {page_rects:?}"
+        );
     }
 
     #[test]
@@ -4409,5 +4992,485 @@ mod tests {
             );
             assert!(!gated_res.nsfw, "gated must not detect {label}");
         }
+    }
+
+    #[cfg(test)]
+    fn is_skin_pixel_pre_fp(r: u8, g: u8, b: u8) -> bool {
+        let (rf, gf, bf) = (r as f32, g as f32, b as f32);
+        let y = 0.299 * rf + 0.587 * gf + 0.114 * bf;
+        let cb = 128.0 - 0.168_736 * rf - 0.331_264 * gf + 0.5 * bf;
+        let cr = 128.0 + 0.5 * rf - 0.418_688 * gf - 0.081_312 * bf;
+        y > 40.0 && (77.0..=127.0).contains(&cb) && (133.0..=173.0).contains(&cr)
+    }
+
+    #[cfg(test)]
+    fn skin_ratio_pre_fp(rgb: &[u8]) -> f32 {
+        let px = rgb.len() / 3;
+        if px == 0 {
+            return 0.0;
+        }
+        let step = (px / 20_000).max(1);
+        let (mut skin, mut seen) = (0usize, 0usize);
+        let mut i = 0;
+        while i < px {
+            let base = i * 3;
+            if is_skin_pixel_pre_fp(rgb[base], rgb[base + 1], rgb[base + 2]) {
+                skin += 1;
+            }
+            seen += 1;
+            i += step;
+        }
+        skin as f32 / seen as f32
+    }
+
+    #[cfg(test)]
+    fn classify_gated_pre_fp(net: &NsfwNet, part: &[u8], w: usize, h: usize) -> Option<[f32; 5]> {
+        if skin_ratio_pre_fp(part) < MIN_SKIN_RATIO {
+            return Some([0.0, 0.0, 1.0, 0.0, 0.0]);
+        }
+        net.classify(&nsfw_net::resize_to_input(part, w, h)).ok()
+    }
+
+    #[cfg(test)]
+    fn load_sample_ppm_or_image(path: &std::path::Path) -> Option<(usize, usize, Vec<u8>)> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "ppm" {
+            let bytes = std::fs::read(path).ok()?;
+            return parse_ppm(&bytes);
+        }
+        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp") {
+            let out = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(path)
+                .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "ppm", "-"])
+                .output()
+                .ok()?;
+            if out.status.success() {
+                return parse_ppm(&out.stdout);
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    fn downsample_for_guard(rgb: &[u8], w: usize, h: usize) -> (usize, usize, Vec<u8>) {
+        let side = capture_side_for(w as i64, h as i64);
+        let max_dim = w.max(h) as f64;
+        if max_dim <= side || w == 0 || h == 0 {
+            return (w, h, rgb.to_vec());
+        }
+        let scale = side / max_dim;
+        let nw = ((w as f64 * scale).round() as usize).max(1);
+        let nh = ((h as f64 * scale).round() as usize).max(1);
+        let mut out = vec![0u8; nw * nh * 3];
+        for y in 0..nh {
+            let sy = ((y as f64 + 0.5) * h as f64 / nh as f64).floor() as usize;
+            let sy = sy.min(h - 1);
+            for x in 0..nw {
+                let sx = ((x as f64 + 0.5) * w as f64 / nw as f64).floor() as usize;
+                let sx = sx.min(w - 1);
+                let src = (sy * w + sx) * 3;
+                let dst = (y * nw + x) * 3;
+                out[dst..dst + 3].copy_from_slice(&rgb[src..src + 3]);
+            }
+        }
+        (nw, nh, out)
+    }
+
+    #[cfg(test)]
+    fn make_synthetic_dark_page_with_text(w: usize, h: usize, with_skin_photo: bool) -> Vec<u8> {
+        // Dark webpage (#181a1f) with top header, sidebar, paragraphs/headings, and optional centered 220x180 photo + caption
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                let mut c = [24u8, 26, 31];
+                if y < 38 {
+                    c = [32, 35, 42]; // top nav bar
+                    if x > 20 && x < 120 && y >= 12 && y <= 24 {
+                        c = [90, 140, 210]; // logo/button
+                    }
+                } else if x < 140 {
+                    c = [20, 22, 27]; // sidebar
+                    if (y % 28) >= 10 && (y % 28) <= 15 && x >= 18 && x <= 110 && (x % 4 != 0) {
+                        c = [165, 172, 185];
+                    }
+                } else {
+                    // Main content column: text lines (heading + body)
+                    let in_text_col = x >= 180 && x < w.saturating_sub(60);
+                    let row_in_line = y % 16;
+                    let is_upper_text = y >= 56 && y < 170;
+                    let is_lower_text = y >= 370 && y < h.saturating_sub(24);
+                    if in_text_col && (is_upper_text || is_lower_text) && row_in_line >= 5 && row_in_line <= 9 {
+                        let word_gap = (x / 19 + y / 16) % 5 == 0;
+                        if !word_gap && (x % 3 != 0) {
+                            c = [205, 210, 220];
+                        }
+                    }
+                }
+                rgb[i] = c[0];
+                rgb[i + 1] = c[1];
+                rgb[i + 2] = c[2];
+            }
+        }
+        if with_skin_photo {
+            let (px0, py0, pw, ph) = (w / 3, 180usize, (w / 3).max(160), 170usize);
+            for y in py0..(py0 + ph).min(h) {
+                for x in px0..(px0 + pw).min(w) {
+                    let i = (y * w + x) * 3;
+                    let nx = (x - px0) as f32 / pw as f32 - 0.5;
+                    let ny = (y - py0) as f32 / ph as f32 - 0.5;
+                    let r2 = nx * nx * 3.0 + ny * ny * 3.2;
+                    if r2 < 0.75 {
+                        let shade = (1.0 - r2 * 0.45).clamp(0.45, 1.0);
+                        rgb[i] = (228.0 * shade) as u8;
+                        rgb[i + 1] = (174.0 * shade) as u8;
+                        rgb[i + 2] = (142.0 * shade) as u8;
+                    } else {
+                        rgb[i] = 44;
+                        rgb[i + 1] = 38;
+                        rgb[i + 2] = 42;
+                    }
+                }
+            }
+        }
+        rgb
+    }
+
+    #[cfg(test)]
+    fn make_synthetic_dark_ui_cards(w: usize, h: usize) -> Vec<u8> {
+        // Dark dashboard/gallery with low-saturation gray cards, icons, and subtle gradients (minimal monospace text)
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                let bg = 22u8 + ((y * 12) / h.max(1)) as u8;
+                let mut c = [bg, bg + 1, bg + 3];
+                let gx = x % 210;
+                let gy = y % 160;
+                if x >= 30 && x < w - 30 && y >= 40 && y < h - 30 && gx >= 12 && gx < 195 && gy >= 12 && gy < 145 {
+                    let card_v = 40u8 + (((gx + gy) / 14) as u8).min(18);
+                    c = [card_v, card_v + 1, card_v + 3];
+                    if gx >= 28 && gx < 178 && gy >= 24 && gy < 105 {
+                        // Neutral gray thumbnail shape inside dark card
+                        let dx = (gx as i32 - 103).abs();
+                        let dy = (gy as i32 - 64).abs();
+                        let v = if dx * dx + dy * dy < 900 { 115 } else { 62 };
+                        c = [v, v, v + 2];
+                    }
+                }
+                rgb[i] = c[0];
+                rgb[i + 1] = c[1];
+                rgb[i + 2] = c[2];
+            }
+        }
+        rgb
+    }
+
+    #[cfg(test)]
+    fn make_synthetic_skin_photo(w: usize, h: usize) -> Vec<u8> {
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                let nx = x as f32 / w.max(1) as f32 - 0.5;
+                let ny = y as f32 / h.max(1) as f32 - 0.5;
+                let d2 = nx * nx * 2.2 + ny * ny * 1.8;
+                if d2 < 0.7 {
+                    let shade = (1.0 - d2 * 0.4).clamp(0.5, 1.0);
+                    let tex = (((x * 3 + y * 5) % 13) as f32) * 1.2;
+                    rgb[i] = ((226.0 * shade) + tex).min(255.0) as u8;
+                    rgb[i + 1] = ((170.0 * shade) + tex * 0.7).min(255.0) as u8;
+                    rgb[i + 2] = ((136.0 * shade) + tex * 0.5).min(255.0) as u8;
+                } else {
+                    rgb[i] = 36;
+                    rgb[i + 1] = 32;
+                    rgb[i + 2] = 34;
+                }
+            }
+        }
+        rgb
+    }
+
+    /// Measurement bank with real MobileNetV2 model:
+    /// Evaluates synthetic versionable captures AND optional labeled images from `CHRONOS_AI_SAMPLES=<dir>` (`pos/`, `neg/`).
+    /// Run:
+    /// `CHRONOS_AI_SAMPLES=/path/to/samples cargo test --manifest-path rust/Cargo.toml --release --lib screen_guard::tests::censor_measurement_bank -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn censor_measurement_bank() {
+        let dir = model_dir().expect("nsfw model directory");
+        let net = NsfwNet::load(&dir).expect("load model");
+        let thresholds = Sensitivity::Balanced.thresholds();
+
+        struct Sample {
+            label: String,
+            expected_pos: bool,
+            win_w: usize,
+            win_h: usize,
+            cap_w: usize,
+            cap_h: usize,
+            rgb: Vec<u8>,
+            synthetic: bool,
+        }
+
+        let mut samples = Vec::new();
+        let (sw, sh) = (896usize, 504usize);
+        samples.push(Sample {
+            label: "syn_neg_dark_editor_diff".into(),
+            expected_pos: false,
+            win_w: 1920,
+            win_h: 1080,
+            cap_w: sw,
+            cap_h: sh,
+            rgb: make_synthetic_code_diff(sw, sh, 0),
+            synthetic: true,
+        });
+        samples.push(Sample {
+            label: "syn_neg_light_diff".into(),
+            expected_pos: false,
+            win_w: 1920,
+            win_h: 1080,
+            cap_w: sw,
+            cap_h: sh,
+            rgb: make_synthetic_code_diff(sw, sh, 1),
+            synthetic: true,
+        });
+        samples.push(Sample {
+            label: "syn_neg_gray_diff".into(),
+            expected_pos: false,
+            win_w: 1920,
+            win_h: 1080,
+            cap_w: sw,
+            cap_h: sh,
+            rgb: make_synthetic_code_diff(sw, sh, 2),
+            synthetic: true,
+        });
+        samples.push(Sample {
+            label: "syn_neg_dark_page_text".into(),
+            expected_pos: false,
+            win_w: 1920,
+            win_h: 1080,
+            cap_w: sw,
+            cap_h: sh,
+            rgb: make_synthetic_dark_page_with_text(sw, sh, false),
+            synthetic: true,
+        });
+        samples.push(Sample {
+            label: "syn_neg_dark_ui_cards".into(),
+            expected_pos: false,
+            win_w: 1920,
+            win_h: 1080,
+            cap_w: sw,
+            cap_h: sh,
+            rgb: make_synthetic_dark_ui_cards(sw, sh),
+            synthetic: true,
+        });
+        let skin_color = make_synthetic_skin_photo(448, 336);
+        let skin_gray = to_grayscale_rgb(&skin_color);
+        samples.push(Sample {
+            label: "syn_skin_photo_color".into(),
+            expected_pos: true,
+            win_w: 448,
+            win_h: 336,
+            cap_w: 448,
+            cap_h: 336,
+            rgb: skin_color,
+            synthetic: true,
+        });
+        samples.push(Sample {
+            label: "syn_skin_photo_gray".into(),
+            expected_pos: true,
+            win_w: 448,
+            win_h: 336,
+            cap_w: 448,
+            cap_h: 336,
+            rgb: skin_gray,
+            synthetic: true,
+        });
+        samples.push(Sample {
+            label: "syn_dark_page_photo_plus_text".into(),
+            expected_pos: true,
+            win_w: 1920,
+            win_h: 1080,
+            cap_w: sw,
+            cap_h: sh,
+            rgb: make_synthetic_dark_page_with_text(sw, sh, true),
+            synthetic: true,
+        });
+
+        if let Ok(samples_dir) = std::env::var("CHRONOS_AI_SAMPLES") {
+            let root = std::path::PathBuf::from(samples_dir);
+            for (sub, expected_pos) in [("pos", true), ("neg", false)] {
+                let folder = root.join(sub);
+                if let Ok(entries) = std::fs::read_dir(&folder) {
+                    let mut paths: Vec<std::path::PathBuf> = entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_file())
+                        .collect();
+                    paths.sort();
+                    for path in paths {
+                        if let Some((ow, oh, orig_rgb)) = load_sample_ppm_or_image(&path) {
+                            let (cw, ch, rgb) = downsample_for_guard(&orig_rgb, ow, oh);
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("sample");
+                            samples.push(Sample {
+                                label: format!("{sub}/{name}"),
+                                expected_pos,
+                                win_w: ow,
+                                win_h: oh,
+                                cap_w: cw,
+                                cap_h: ch,
+                                rgb,
+                                synthetic: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut pre_fp_count = 0usize;
+        let mut pre_fn_count = 0usize;
+        let mut cur_fp_count = 0usize;
+        let mut cur_fn_count = 0usize;
+        let mut real_total = 0usize;
+
+        println!("=== CENSOR MEASUREMENT BANK (total={}, Balanced thresholds) ===", samples.len());
+        for s in &samples {
+            if !s.synthetic {
+                real_total += 1;
+            }
+            let pre_skin = skin_ratio_pre_fp(&s.rgb);
+            let cur_skin = skin_ratio(&s.rgb);
+            let low_sat = is_low_saturation(&s.rgb);
+            let is_text = looks_like_text_or_code(&s.rgb, s.cap_w, s.cap_h);
+            let contig = has_contiguous_skin(&s.rgb, s.cap_w, s.cap_h);
+
+            // Raw model whole-image score (ungated) for diagnostics
+            let raw_whole = net
+                .classify(&nsfw_net::resize_to_input(&s.rgb, s.cap_w, s.cap_h))
+                .unwrap_or([0.0; 5]);
+
+            // 1) Pre-censor-fp behavior (skin_ratio_pre_fp >= 0.03 only, base thresholds)
+            let pre_res = analyze_frame_with(
+                0,
+                0,
+                s.win_w as i64,
+                s.win_h as i64,
+                s.cap_w,
+                s.cap_h,
+                true,
+                Sensitivity::Balanced,
+                |rx, ry, rw, rh| {
+                    let part = crop(&s.rgb, s.cap_w, rx, ry, rw, rh);
+                    classify_gated_pre_fp(&net, &part, rw, rh)
+                },
+            );
+
+            // 2) Current behavior
+            let cur_res = analyze_frame_with_capture(
+                0,
+                0,
+                s.win_w as i64,
+                s.win_h as i64,
+                s.cap_w,
+                s.cap_h,
+                true,
+                thresholds,
+                Some(&s.rgb),
+                |rx, ry, rw, rh| {
+                    let part = crop(&s.rgb, s.cap_w, rx, ry, rw, rh);
+                    classify_gated(&net, &part, rw, rh)
+                },
+            );
+
+            if !s.synthetic {
+                if s.expected_pos {
+                    if !pre_res.nsfw {
+                        pre_fn_count += 1;
+                    }
+                    if !cur_res.nsfw {
+                        cur_fn_count += 1;
+                    }
+                } else {
+                    if pre_res.nsfw {
+                        pre_fp_count += 1;
+                    }
+                    if cur_res.nsfw {
+                        cur_fp_count += 1;
+                    }
+                }
+            }
+
+            println!(
+                "[{}] exp={} win={}x{} cap={}x{} | skin_pre={:.3} skin_cur={:.3} low_sat={} text={} contig={}\n  raw_whole=[H={:.3} P={:.3} S={:.3}]\n  pre_fp: nsfw={} worst={:?} dec={:?}\n  cur   : nsfw={} worst={:?} dec={:?}",
+                s.label,
+                if s.expected_pos { "POS" } else { "NEG" },
+                s.win_w,
+                s.win_h,
+                s.cap_w,
+                s.cap_h,
+                pre_skin,
+                cur_skin,
+                low_sat,
+                is_text,
+                contig,
+                raw_whole[1],
+                raw_whole[3],
+                raw_whole[4],
+                pre_res.nsfw,
+                pre_res.worst,
+                pre_res.decision,
+                cur_res.nsfw,
+                cur_res.worst,
+                cur_res.decision,
+            );
+        }
+        println!(
+            "=== REAL SAMPLES SUMMARY (count={}): pre_fp(FP={}, FN={}) | current(FP={}, FN={}) ===",
+            real_total, pre_fp_count, pre_fn_count, cur_fp_count, cur_fn_count
+        );
+    }
+
+    #[test]
+    fn fg7_screen_alert_json_filter_guard_never_mentions_navegador_focado() {
+        let dir = std::env::temp_dir().join(format!("chronos_fg7_alert_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("screen_alert.json");
+
+        for kind in ["filter_guard", "filter_guard_site"] {
+            for service in ["YouTube", "Instagram", "TikTok", "Reddit", "X", "LinkedIn"] {
+                let _ = write_alert_full_to(
+                    &path,
+                    kind,
+                    service,
+                    crate::filter_guard::REASON_FILTER_UNSUPPORTED,
+                    "",
+                    &service.to_lowercase(),
+                    0,
+                );
+                let raw = std::fs::read_to_string(&path).expect("screen_alert.json written");
+                let lower = raw.to_lowercase();
+                assert!(
+                    !lower.contains("navegador focado") && !lower.contains("focused browser"),
+                    "FG-7: screen_alert.json ({kind}/{service}) não deve citar 'Navegador focado': {raw}"
+                );
+            }
+        }
+        let tr_reason = crate::i18n::tr_msg(crate::filter_guard::REASON_FILTER_UNSUPPORTED).to_lowercase();
+        assert!(
+            !tr_reason.contains("navegador focado") && !tr_reason.contains("focused browser"),
+            "FG-7: tradução do motivo da guarda não deve citar 'Navegador focado': {tr_reason}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

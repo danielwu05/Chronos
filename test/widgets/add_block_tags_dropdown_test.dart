@@ -18,6 +18,7 @@ class _TagTestFakeApi extends FakeRustLibApi {
 }
 
 void main() {
+  setUp(() => appLocale.value = const Locale('pt'));
   late _TagTestFakeApi fakeApi;
 
   setUpAll(() {

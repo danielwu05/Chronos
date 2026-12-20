@@ -578,7 +578,7 @@ abstract class AppLocalizations {
   /// No description provided for @seuMotorDeFocoEstritoE.
   ///
   /// In pt, this message translates to:
-  /// **'Seu motor de foco estrito e produtividade para Linux.\nComo você pretende utilizar este aplicativo?'**
+  /// **'Seu motor de foco estrito e produtividade.\nComo você pretende utilizar este aplicativo?'**
   String get seuMotorDeFocoEstritoE;
 
   /// No description provided for @controlePessoalAutoControle.
@@ -776,7 +776,7 @@ abstract class AppLocalizations {
   /// No description provided for @qualEOPapelDesteComputador.
   ///
   /// In pt, this message translates to:
-  /// **'Qual é o papel deste computador na família?'**
+  /// **'Qual é o papel deste dispositivo na família?'**
   String get qualEOPapelDesteComputador;
 
   /// No description provided for @dispositivoDoResponsavelPaiMae.
@@ -788,7 +788,7 @@ abstract class AppLocalizations {
   /// No description provided for @esteComputadorTeraAutoridadeParaControlar.
   ///
   /// In pt, this message translates to:
-  /// **'Este computador terá autoridade para controlar regras e tempo de tela.'**
+  /// **'Este dispositivo terá autoridade para controlar regras e tempo de tela.'**
   String get esteComputadorTeraAutoridadeParaControlar;
 
   /// No description provided for @recebeSolicitacoesDeEmergenciaEAprovacoes.
@@ -800,7 +800,7 @@ abstract class AppLocalizations {
   /// No description provided for @conectaAoComputadorDoFilhoUsando.
   ///
   /// In pt, this message translates to:
-  /// **'Conecta ao computador do filho usando QR Code ou Senha.'**
+  /// **'Conecta ao dispositivo do filho usando QR Code ou Código de pareamento.'**
   String get conectaAoComputadorDoFilhoUsando;
 
   /// No description provided for @configurarComoDispositivoPai.
@@ -818,7 +818,7 @@ abstract class AppLocalizations {
   /// No description provided for @esteComputadorSeraMonitoradoEProtegido.
   ///
   /// In pt, this message translates to:
-  /// **'Este computador será monitorado e protegido contra distrações.'**
+  /// **'Este dispositivo será monitorado e protegido contra distrações.'**
   String get esteComputadorSeraMonitoradoEProtegido;
 
   /// No description provided for @asAlteracoesDeTempoDeTela.
@@ -860,7 +860,7 @@ abstract class AppLocalizations {
   /// No description provided for @conecteEsteComputadorAoAplicativoDo.
   ///
   /// In pt, this message translates to:
-  /// **'Conecte este computador ao aplicativo do responsável utilizando QR Code ou Código PIN/Senha.'**
+  /// **'Conecte este dispositivo ao aplicativo do responsável utilizando QR Code ou Código de pareamento.'**
   String get conecteEsteComputadorAoAplicativoDo;
 
   /// No description provided for @escaneieOQrCodeOuInsira.
@@ -2789,6 +2789,30 @@ abstract class AppLocalizations {
   /// **'Ativar Guard via Polkit (1 Clique)'**
   String get ativarGuardViaPolkit1Clique;
 
+  /// No description provided for @ativarGuardWindows1Clique.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ativar proteção (1 clique, pede permissão de administrador)'**
+  String get ativarGuardWindows1Clique;
+
+  /// No description provided for @atualizarGuardWindows1Clique.
+  ///
+  /// In pt, this message translates to:
+  /// **'Atualizar proteção (1 clique, pede permissão de administrador)'**
+  String get atualizarGuardWindows1Clique;
+
+  /// No description provided for @guardWindowsGravaPoliticas.
+  ///
+  /// In pt, this message translates to:
+  /// **'A proteção do Chronos grava políticas do sistema no Registro do Windows (com permissão de administrador) para impedir desinstalação manual e navegação anônima. Use o botão abaixo para ativar em 1 clique.'**
+  String get guardWindowsGravaPoliticas;
+
+  /// No description provided for @guardWindowsEtapaConfigura.
+  ///
+  /// In pt, this message translates to:
+  /// **'Esta etapa grava as políticas oficiais dos navegadores no Registro do Windows e instala o serviço de proteção do Chronos para travar as extensões contra burla.'**
+  String get guardWindowsEtapaConfigura;
+
   /// No description provided for @modoDoAplicativoCadastro.
   ///
   /// In pt, this message translates to:
@@ -4655,6 +4679,12 @@ abstract class AppLocalizations {
   /// **'O limite de tempo de hoje acabou.'**
   String get motivoQuota;
 
+  /// No description provided for @motivoAdulto.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conteúdo adulto fica bloqueado o tempo todo.'**
+  String get motivoAdulto;
+
   /// No description provided for @motivoJanela.
   ///
   /// In pt, this message translates to:
@@ -5828,8 +5858,8 @@ abstract class AppLocalizations {
   /// No description provided for @homeStreakLabel.
   ///
   /// In pt, this message translates to:
-  /// **'🔥 {current} dias seguidos na meta · recorde {best}'**
-  String homeStreakLabel(Object best, Object current);
+  /// **'{current, plural, =0{🔥 0 dias seguidos na meta · recorde {best}} =1{🔥 1 dia seguido na meta · recorde {best}} other{🔥 {current} dias seguidos na meta · recorde {best}}}'**
+  String homeStreakLabel(int current, int best);
 
   /// No description provided for @appConflitoDias.
   ///
@@ -5962,6 +5992,3184 @@ abstract class AppLocalizations {
   /// In pt, this message translates to:
   /// **'Manual'**
   String get tonsDeCinzaManualResumo;
+
+  /// No description provided for @bloqueioBadge.
+  ///
+  /// In pt, this message translates to:
+  /// **'CHRONOS • BLOQUEADO'**
+  String get bloqueioBadge;
+
+  /// No description provided for @voltarParaInicio.
+  ///
+  /// In pt, this message translates to:
+  /// **'Voltar para o início'**
+  String get voltarParaInicio;
+
+  /// No description provided for @bloqueioManualAtivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Bloqueio manual ativo'**
+  String get bloqueioManualAtivo;
+
+  /// No description provided for @foraDoHorarioPermitido.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fora do horário permitido'**
+  String get foraDoHorarioPermitido;
+
+  /// No description provided for @ateOFimDoCicloDeFoco.
+  ///
+  /// In pt, this message translates to:
+  /// **'Até o fim do ciclo de foco'**
+  String get ateOFimDoCicloDeFoco;
+
+  /// No description provided for @liberaEm.
+  ///
+  /// In pt, this message translates to:
+  /// **'Libera em {tempo}'**
+  String liberaEm(String tempo);
+
+  /// No description provided for @appBloqueadoFallback.
+  ///
+  /// In pt, this message translates to:
+  /// **'App bloqueado'**
+  String get appBloqueadoFallback;
+
+  /// No description provided for @bloqueadoPelasRegras.
+  ///
+  /// In pt, this message translates to:
+  /// **'Bloqueado pelas regras do Chronos.'**
+  String get bloqueadoPelasRegras;
+
+  /// No description provided for @androidPermissoesTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Permissões do Android'**
+  String get androidPermissoesTitulo;
+
+  /// No description provided for @androidPermissoesProgresso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Permissão {atual} de {total}'**
+  String androidPermissoesProgresso(int atual, int total);
+
+  /// No description provided for @androidPermStatusFeito.
+  ///
+  /// In pt, this message translates to:
+  /// **'Feito'**
+  String get androidPermStatusFeito;
+
+  /// No description provided for @androidPermStatusFalta.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falta'**
+  String get androidPermStatusFalta;
+
+  /// No description provided for @androidPermAbrirConfig.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abrir tela de permissão'**
+  String get androidPermAbrirConfig;
+
+  /// No description provided for @androidPermVerificarNovamente.
+  ///
+  /// In pt, this message translates to:
+  /// **'Verificar status'**
+  String get androidPermVerificarNovamente;
+
+  /// No description provided for @androidPermPularPorEnquanto.
+  ///
+  /// In pt, this message translates to:
+  /// **'Avançar'**
+  String get androidPermPularPorEnquanto;
+
+  /// No description provided for @androidPermConcluir.
+  ///
+  /// In pt, this message translates to:
+  /// **'Concluir configuração'**
+  String get androidPermConcluir;
+
+  /// No description provided for @androidPermAcessibilidadeTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Acessibilidade'**
+  String get androidPermAcessibilidadeTitulo;
+
+  /// No description provided for @androidPermAcessibilidadeDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Permite ao Chronos identificar o app ou site aberto em tempo real e exibir a tela de bloqueio imediatamente quando o limite acabar.'**
+  String get androidPermAcessibilidadeDesc;
+
+  /// No description provided for @androidPermSemAcessibilidadeAviso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sem Acessibilidade ativada, o Chronos só registra o tempo de uso e não consegue bloquear apps ou sites.'**
+  String get androidPermSemAcessibilidadeAviso;
+
+  /// No description provided for @androidPermUsoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Acesso ao uso'**
+  String get androidPermUsoTitulo;
+
+  /// No description provided for @androidPermUsoDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Lê o histórico diário de uso dos aplicativos para manter o cálculo de tempo de tela preciso em segundo plano.'**
+  String get androidPermUsoDesc;
+
+  /// No description provided for @androidPermNotifTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Notificações (Android 13+)'**
+  String get androidPermNotifTitulo;
+
+  /// No description provided for @androidPermNotifDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mantém o serviço ativo em segundo plano e exibe alertas de tempo restante e proteção Anti-Burla.'**
+  String get androidPermNotifDesc;
+
+  /// No description provided for @androidPermBateriaTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ignorar otimização de bateria'**
+  String get androidPermBateriaTitulo;
+
+  /// No description provided for @androidPermBateriaDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Evita que o Android encerre o monitoramento do Chronos quando o aparelho está em repouso.'**
+  String get androidPermBateriaDesc;
+
+  /// No description provided for @androidPermVpnTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'VPN local (filtro DNS)'**
+  String get androidPermVpnTitulo;
+
+  /// No description provided for @androidPermVpnDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Bloqueia domínios proibidos localmente via DNS, sem enviar seu tráfego para servidores externos.'**
+  String get androidPermVpnDesc;
+
+  /// No description provided for @androidPermDeviceAdminTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Device Admin'**
+  String get androidPermDeviceAdminTitulo;
+
+  /// No description provided for @androidPermDeviceAdminDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Impede a desinstalação do Chronos enquanto a proteção Anti-Burla ou parental estiver ativa.'**
+  String get androidPermDeviceAdminDesc;
+
+  /// No description provided for @androidContinuarParaPermissoes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Continuar para permissões'**
+  String get androidContinuarParaPermissoes;
+
+  /// No description provided for @androidContinuar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Continuar'**
+  String get androidContinuar;
+
+  /// No description provided for @androidParentalProtecaoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Proteção parental do aparelho'**
+  String get androidParentalProtecaoTitulo;
+
+  /// No description provided for @androidParentalProtecaoDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Escolha o nível de proteção para este dispositivo do dependente.'**
+  String get androidParentalProtecaoDesc;
+
+  /// No description provided for @androidDeviceAdminOpcaoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Device Admin (padrão)'**
+  String get androidDeviceAdminOpcaoTitulo;
+
+  /// No description provided for @androidDeviceAdminOpcaoDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não exige apagar o aparelho. Protege contra desinstalação enquanto o Anti-Burla estiver ativo.'**
+  String get androidDeviceAdminOpcaoDesc;
+
+  /// No description provided for @androidDeviceOwnerOpcaoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Device Owner (proteção forte)'**
+  String get androidDeviceOwnerOpcaoTitulo;
+
+  /// No description provided for @androidDeviceOwnerOpcaoDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exige aparelho resetado/sem contas. Bloqueia desinstalação, modo seguro, reset de fábrica e novos usuários enquanto o modo parental valer.'**
+  String get androidDeviceOwnerOpcaoDesc;
+
+  /// No description provided for @androidDeviceOwnerAtivoBadge.
+  ///
+  /// In pt, this message translates to:
+  /// **'Device Owner já ativo neste aparelho'**
+  String get androidDeviceOwnerAtivoBadge;
+
+  /// No description provided for @androidDeviceOwnerInativoBadge.
+  ///
+  /// In pt, this message translates to:
+  /// **'Device Owner ainda não configurado'**
+  String get androidDeviceOwnerInativoBadge;
+
+  /// No description provided for @androidDeviceOwnerGuiaTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Passo a passo para ativar o Device Owner'**
+  String get androidDeviceOwnerGuiaTitulo;
+
+  /// No description provided for @androidDeviceOwnerPasso1.
+  ///
+  /// In pt, this message translates to:
+  /// **'1. Use um aparelho recém-resetado ou remova todas as contas Google/usuários extras nas configurações do Android.'**
+  String get androidDeviceOwnerPasso1;
+
+  /// No description provided for @androidDeviceOwnerPasso2.
+  ///
+  /// In pt, this message translates to:
+  /// **'2. Ative a Depuração USB nas Opções do desenvolvedor e conecte o aparelho ao computador via cabo.'**
+  String get androidDeviceOwnerPasso2;
+
+  /// No description provided for @androidDeviceOwnerPasso3.
+  ///
+  /// In pt, this message translates to:
+  /// **'3. Execute este comando no terminal do computador (com ADB):'**
+  String get androidDeviceOwnerPasso3;
+
+  /// No description provided for @androidDeviceOwnerPasso4.
+  ///
+  /// In pt, this message translates to:
+  /// **'4. Depois, toque em Verificar status abaixo.'**
+  String get androidDeviceOwnerPasso4;
+
+  /// No description provided for @androidComandoAdbCopiado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Comando ADB copiado!'**
+  String get androidComandoAdbCopiado;
+
+  /// No description provided for @androidFirefoxPairingTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pareamento da extensão do Firefox'**
+  String get androidFirefoxPairingTitulo;
+
+  /// No description provided for @androidFirefoxPairingDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'No Android, a API local do Chronos exige este token secreto para autorizar a extensão do Firefox.'**
+  String get androidFirefoxPairingDesc;
+
+  /// No description provided for @androidFirefoxPairingInstrucoes.
+  ///
+  /// In pt, this message translates to:
+  /// **'1. Instale a extensão Chronos no Firefox para Android.\n2. Abra o popup da extensão Chronos e toque em \"Token\".\n3. Cole o token abaixo e toque em \"Parear\".'**
+  String get androidFirefoxPairingInstrucoes;
+
+  /// No description provided for @androidMostrarToken.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mostrar token'**
+  String get androidMostrarToken;
+
+  /// No description provided for @androidOcultarToken.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ocultar token'**
+  String get androidOcultarToken;
+
+  /// No description provided for @androidCopiarToken.
+  ///
+  /// In pt, this message translates to:
+  /// **'Copiar token'**
+  String get androidCopiarToken;
+
+  /// No description provided for @androidTokenCopiado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Token copiado para a área de transferência!'**
+  String get androidTokenCopiado;
+
+  /// No description provided for @androidTokenCarregando.
+  ///
+  /// In pt, this message translates to:
+  /// **'Gerando token local...'**
+  String get androidTokenCarregando;
+
+  /// No description provided for @winContratoAdminDescricaoSelfControl.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ao confirmar, o Chronos Guard vai restringir os privilégios de administrador no Windows (removendo contas humanas do grupo Administrators, desativando a conta Administrator embutida e configurando o UAC para negar elevações) enquanto o Anti-Burla estiver ativo. As alterações valem no próximo login com logoff automático em 60 segundos. Atualizações do Chronos continuam funcionando pelo serviço do sistema. As permissões originais voltam ao concluir o desafio ou quando o Modo Nuke expirar.'**
+  String get winContratoAdminDescricaoSelfControl;
+
+  /// No description provided for @winContratoAdminDescricaoParental.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ao confirmar, o Chronos Guard vai remover os privilégios de administrador desta conta no Windows durante o contrato parental (outra conta administradora permanecerá ativa). As alterações valem no próximo login com logoff automático em 60 segundos. A liberação só ocorre com o token do responsável.'**
+  String get winContratoAdminDescricaoParental;
+
+  /// No description provided for @winContratoAdminAvisoLogoff.
+  ///
+  /// In pt, this message translates to:
+  /// **'O serviço Chronos Guard aplicará o contrato sem pedir senha e iniciará um logoff automático em 60 segundos. Salve seu trabalho antes de continuar.'**
+  String get winContratoAdminAvisoLogoff;
+
+  /// No description provided for @winContratoAdminGuardAusente.
+  ///
+  /// In pt, this message translates to:
+  /// **'O serviço Chronos Guard não está em execução; o Anti-Burla será ativado no app, mas sem restrição de administrador no Windows.'**
+  String get winContratoAdminGuardAusente;
+
+  /// No description provided for @winTokenResponsavelLabel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Token do responsável'**
+  String get winTokenResponsavelLabel;
+
+  /// No description provided for @winTokenResponsavelHint.
+  ///
+  /// In pt, this message translates to:
+  /// **'Digite o token secreto do responsável'**
+  String get winTokenResponsavelHint;
+
+  /// No description provided for @winTokenResponsavelObrigatorio.
+  ///
+  /// In pt, this message translates to:
+  /// **'Informe o token do responsável para o contrato parental.'**
+  String get winTokenResponsavelObrigatorio;
+
+  /// No description provided for @winContratoParentalAtivoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Contrato de administrador parental ativo'**
+  String get winContratoParentalAtivoTitulo;
+
+  /// No description provided for @winContratoParentalAtivoDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Para encerrar o contrato parental no Windows e restaurar os privilégios de administrador, informe o token do responsável.'**
+  String get winContratoParentalAtivoDesc;
+
+  /// No description provided for @winLiberarContratoAdmin.
+  ///
+  /// In pt, this message translates to:
+  /// **'Liberar contrato de administrador'**
+  String get winLiberarContratoAdmin;
+
+  /// No description provided for @winContratoAdminLiberado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Contrato de administrador encerrado. As permissões originais foram restauradas.'**
+  String get winContratoAdminLiberado;
+
+  /// No description provided for @winLogoffDialogTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Contrato de administrador ativado'**
+  String get winLogoffDialogTitulo;
+
+  /// No description provided for @winLogoffDialogDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'As restrições de administrador passam a valer no próximo login. Salve seu trabalho agora: o Chronos Guard encerrará as sessões afetadas automaticamente.'**
+  String get winLogoffDialogDesc;
+
+  /// No description provided for @winLogoffCountdown.
+  ///
+  /// In pt, this message translates to:
+  /// **'Logoff forçado em {p0}s'**
+  String winLogoffCountdown(Object p0);
+
+  /// No description provided for @winIstoRemoveOChronosDoComputador.
+  ///
+  /// In pt, this message translates to:
+  /// **'Isto remove o Chronos do computador: o aplicativo, as políticas de extensão dos navegadores, o serviço Chronos Guard e o início automático (o Windows pode solicitar confirmação UAC).'**
+  String get winIstoRemoveOChronosDoComputador;
+
+  /// No description provided for @winDesinstaladorConcluidoLimpezaGuard.
+  ///
+  /// In pt, this message translates to:
+  /// **'Políticas do Chronos Guard removidas. Caso o aplicativo permaneça instalado, remova-o em Configurações do Windows > Aplicativos.'**
+  String get winDesinstaladorConcluidoLimpezaGuard;
+
+  /// No description provided for @winProtegidoPorPoliticaFirefox.
+  ///
+  /// In pt, this message translates to:
+  /// **'Protegido por política corporativa (policies.json) via serviço Chronos Guard.'**
+  String get winProtegidoPorPoliticaFirefox;
+
+  /// No description provided for @winPoliticasAplicadasPeloServico.
+  ///
+  /// In pt, this message translates to:
+  /// **'No Windows, o serviço Chronos Guard aplica as políticas das lojas (Chrome/Edge) e do Firefox (policies.json) diretamente sem sudo ou terminal.'**
+  String get winPoliticasAplicadasPeloServico;
+
+  /// No description provided for @winReaplicarPoliticasServico.
+  ///
+  /// In pt, this message translates to:
+  /// **'Reaplicar políticas pelo serviço'**
+  String get winReaplicarPoliticasServico;
+
+  /// No description provided for @winNavegadoresConfiguradosGuard.
+  ///
+  /// In pt, this message translates to:
+  /// **'Políticas das lojas (Chrome/Edge) e do Firefox aplicadas pelo serviço Chronos Guard!'**
+  String get winNavegadoresConfiguradosGuard;
+
+  /// No description provided for @winFalhaComunicacaoServico.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao comunicar com o serviço Chronos Guard: {p0}'**
+  String winFalhaComunicacaoServico(Object p0);
+
+  /// No description provided for @parentalPinDialogTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Autorização do responsável'**
+  String get parentalPinDialogTitulo;
+
+  /// No description provided for @parentalPinDialogDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Para trocar o modo ou refazer o cadastro no modo parental, digite a senha do responsável definida no pareamento.'**
+  String get parentalPinDialogDesc;
+
+  /// No description provided for @parentalPinDialogLabel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Senha do responsável'**
+  String get parentalPinDialogLabel;
+
+  /// No description provided for @parentalPinConfirmar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Confirmar'**
+  String get parentalPinConfirmar;
+
+  /// No description provided for @parentalPinObrigatorio.
+  ///
+  /// In pt, this message translates to:
+  /// **'Digite a senha do responsável.'**
+  String get parentalPinObrigatorio;
+
+  /// No description provided for @parentalPinIncorreto.
+  ///
+  /// In pt, this message translates to:
+  /// **'Senha incorreta. As restrições continuam ativas.'**
+  String get parentalPinIncorreto;
+
+  /// No description provided for @resetBloqueadoNukeAtivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Modo Nuke ativo: não é possível trocar o modo ou refazer o cadastro enquanto o bloqueio durar.'**
+  String get resetBloqueadoNukeAtivo;
+
+  /// No description provided for @resetBloqueadoAntiBurlaAtivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conclua o desafio do Anti-Burla antes de trocar o modo ou refazer o cadastro.'**
+  String get resetBloqueadoAntiBurlaAtivo;
+
+  /// No description provided for @tonsDeCinzaAlcanceAparelhoInteiro.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aparelho inteiro'**
+  String get tonsDeCinzaAlcanceAparelhoInteiro;
+
+  /// No description provided for @tonsDeCinzaAparelhoIndisponivel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tons de cinza no aparelho inteiro disponível apenas no computador.'**
+  String get tonsDeCinzaAparelhoIndisponivel;
+
+  /// No description provided for @protecaoPorDnsAparelhoInteiro.
+  ///
+  /// In pt, this message translates to:
+  /// **'Proteção por DNS (aparelho inteiro)'**
+  String get protecaoPorDnsAparelhoInteiro;
+
+  /// No description provided for @oDnsFamiliaPassaAValerAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'O DNS família passa a valer para o aparelho inteiro. Isso pode tirar funcionalidades de alguns apps e redes que bloqueiam DNS externo ou serviços locais.\n\nDesligar depois pode pedir autorização se o Anti-Burla estiver ativo.'**
+  String get oDnsFamiliaPassaAValerAparelho;
+
+  /// No description provided for @disponivelApenasNoComputador.
+  ///
+  /// In pt, this message translates to:
+  /// **'Disponível apenas no computador'**
+  String get disponivelApenasNoComputador;
+
+  /// No description provided for @funcionaApenasNoFirefoxAndroidComExtensao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Funciona só no Firefox para Android com a extensão'**
+  String get funcionaApenasNoFirefoxAndroidComExtensao;
+
+  /// No description provided for @filtrosFocoAvisoAndroid.
+  ///
+  /// In pt, this message translates to:
+  /// **'No Android, os filtros de página funcionam no Navegador focado do Chronos ou no Firefox com a extensão. Enquanto um filtro estiver ligado, o app nativo e outros navegadores sem suporte ficam bloqueados para aquele serviço.'**
+  String get filtrosFocoAvisoAndroid;
+
+  /// No description provided for @extensaoProtecaoAndroidDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'No Android, o bloqueio de sites e aplicativos funciona nativamente através do Serviço de Acessibilidade e da VPN DNS. Filtros de página detalhados funcionam no Firefox para Android com a extensão.'**
+  String get extensaoProtecaoAndroidDesc;
+
+  /// No description provided for @tonsDeCinzaAndroidAproximacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sem permissão de sistema, só dá para escurecer a tela com uma sobreposição cinza semitransparente (não tira as cores).'**
+  String get tonsDeCinzaAndroidAproximacao;
+
+  /// No description provided for @tonsDeCinzaAndroidFiltroSistemaAtivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Escala de cinza real ativa via daltonizador do sistema (monocromia). O daltonizador do Android é liga/desliga, sem controle gradual de intensidade.'**
+  String get tonsDeCinzaAndroidFiltroSistemaAtivo;
+
+  /// No description provided for @tonsDeCinzaAndroidComandoAdb.
+  ///
+  /// In pt, this message translates to:
+  /// **'adb shell pm grant io.github.danielwu05.chronos android.permission.WRITE_SECURE_SETTINGS'**
+  String get tonsDeCinzaAndroidComandoAdb;
+
+  /// No description provided for @tonsDeCinzaAndroidSemAcessibilidade.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sem permissão de sistema, só dá para escurecer a tela. Ative a Acessibilidade do Chronos para escurecer ou libere WRITE_SECURE_SETTINGS via ADB para escala de cinza real.'**
+  String get tonsDeCinzaAndroidSemAcessibilidade;
+
+  /// No description provided for @tonsDeCinzaAndroidAdbTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Liberar escala de cinza real (uma vez, via ADB)'**
+  String get tonsDeCinzaAndroidAdbTitulo;
+
+  /// No description provided for @tonsDeCinzaAndroidAdbPassos.
+  ///
+  /// In pt, this message translates to:
+  /// **'1. Ative a Depuração USB nas Opções do desenvolvedor do Android e conecte ao PC.\n2. Rode uma única vez no terminal do PC:\n3. Toque em Verificar abaixo.'**
+  String get tonsDeCinzaAndroidAdbPassos;
+
+  /// No description provided for @tonsDeCinzaAndroidVerificar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Verificar'**
+  String get tonsDeCinzaAndroidVerificar;
+
+  /// No description provided for @tonsDeCinzaAndroidComandoCopiado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Comando ADB copiado.'**
+  String get tonsDeCinzaAndroidComandoCopiado;
+
+  /// No description provided for @tonsDeCinzaAndroidPermissaoAtiva.
+  ///
+  /// In pt, this message translates to:
+  /// **'Permissão confirmada! Escala de cinza real liberada.'**
+  String get tonsDeCinzaAndroidPermissaoAtiva;
+
+  /// No description provided for @tonsDeCinzaAndroidPermissaoPendente.
+  ///
+  /// In pt, this message translates to:
+  /// **'Permissão ainda não concedida. Rode o comando ADB e toque em Verificar.'**
+  String get tonsDeCinzaAndroidPermissaoPendente;
+
+  /// No description provided for @continuar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Continuar'**
+  String get continuar;
+
+  /// No description provided for @salvarRegra.
+  ///
+  /// In pt, this message translates to:
+  /// **'Salvar regra'**
+  String get salvarRegra;
+
+  /// No description provided for @winLojasOuPacote.
+  ///
+  /// In pt, this message translates to:
+  /// **'Loja / Pacote'**
+  String get winLojasOuPacote;
+
+  /// No description provided for @winServicoGuardPoliticas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Serviço Guard (Políticas)'**
+  String get winServicoGuardPoliticas;
+
+  /// No description provided for @winServicoGuardAusente.
+  ///
+  /// In pt, this message translates to:
+  /// **'Serviço Guard (Ausente)'**
+  String get winServicoGuardAusente;
+
+  /// No description provided for @winAtivarNoEdgeManual.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ativar no Edge (Manual / Loja)'**
+  String get winAtivarNoEdgeManual;
+
+  /// No description provided for @winAtivarNoChromeManualLoja.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ativar no Chrome (Manual / Loja)'**
+  String get winAtivarNoChromeManualLoja;
+
+  /// No description provided for @winAtivarNoFirefoxManualXpi.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ativar no Firefox (Manual / XPI)'**
+  String get winAtivarNoFirefoxManualXpi;
+
+  /// No description provided for @winServicoGuardNaoDetectadoModoManual.
+  ///
+  /// In pt, this message translates to:
+  /// **'Serviço Guard não ativo (versão de desenvolvimento ou não instalado). Carregue a extensão sem compactação no Chrome/Edge ou use o arquivo XPI no Firefox.'**
+  String get winServicoGuardNaoDetectadoModoManual;
+
+  /// No description provided for @winModoDevInstaleManualmente.
+  ///
+  /// In pt, this message translates to:
+  /// **'Versão de desenvolvimento: o serviço Chronos Guard não está ativo. Use a ativação manual (\'Carregar sem compactação\' no Chrome/Edge ou arquivo XPI no Firefox) nos botões abaixo.'**
+  String get winModoDevInstaleManualmente;
+
+  /// No description provided for @winAguardandoLojaNavegador.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aguardando loja / navegador'**
+  String get winAguardandoLojaNavegador;
+
+  /// No description provided for @winPoliticaAtivaAbraParaCarregar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Política corporativa aplicada. Abra o navegador para carregar a extensão.'**
+  String get winPoliticaAtivaAbraParaCarregar;
+
+  /// No description provided for @winRequerAtivacaoLojaManual.
+  ///
+  /// In pt, this message translates to:
+  /// **'Requer ativação (loja / manual)'**
+  String get winRequerAtivacaoLojaManual;
+
+  /// No description provided for @winPoliticaAplicadaAbraFirefox.
+  ///
+  /// In pt, this message translates to:
+  /// **'Política aplicada (abra o Firefox)'**
+  String get winPoliticaAplicadaAbraFirefox;
+
+  /// No description provided for @winAbraFirefoxParaAtivarExtensao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Arquivo policies.json configurado. Abra o Firefox para ativar a extensão.'**
+  String get winAbraFirefoxParaAtivarExtensao;
+
+  /// No description provided for @winRequerAtivacaoManualXpi.
+  ///
+  /// In pt, this message translates to:
+  /// **'Requer ativação manual (XPI)'**
+  String get winRequerAtivacaoManualXpi;
+
+  /// No description provided for @ativarNoMicrosoftEdge.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ativar no Microsoft Edge'**
+  String get ativarNoMicrosoftEdge;
+
+  /// No description provided for @abrirEdge.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abrir Edge'**
+  String get abrirEdge;
+
+  /// No description provided for @edgeAbertoCaminhoCopiado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Edge aberto. O caminho da pasta foi copiado para a área de transferência.'**
+  String get edgeAbertoCaminhoCopiado;
+
+  /// No description provided for @passoModoDevEdge.
+  ///
+  /// In pt, this message translates to:
+  /// **'No Edge, abra edge://extensions e ative a chave \'Modo de desenvolvedor\'.'**
+  String get passoModoDevEdge;
+
+  /// No description provided for @extensaoConectadaEAtiva.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão conectada e ativa.'**
+  String get extensaoConectadaEAtiva;
+
+  /// No description provided for @cliqueParaVerInstrucoesAtivacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Clique para ver instruções de ativação da extensão.'**
+  String get cliqueParaVerInstrucoesAtivacao;
+
+  /// No description provided for @carregarSemCompactacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Carregar sem compactação'**
+  String get carregarSemCompactacao;
+
+  /// No description provided for @winModoDevRequerAtivacaoManual.
+  ///
+  /// In pt, this message translates to:
+  /// **'Modo desenvolvedor (requer ativação manual)'**
+  String get winModoDevRequerAtivacaoManual;
+
+  /// No description provided for @abrirChromeWebStore.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abrir Chrome Web Store'**
+  String get abrirChromeWebStore;
+
+  /// No description provided for @abrirEdgeAddons.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abrir Microsoft Edge Add-ons'**
+  String get abrirEdgeAddons;
+
+  /// No description provided for @winEstadoServicoGuard.
+  ///
+  /// In pt, this message translates to:
+  /// **'Serviço Guard'**
+  String get winEstadoServicoGuard;
+
+  /// No description provided for @winEstadoPoliticas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Políticas do sistema'**
+  String get winEstadoPoliticas;
+
+  /// No description provided for @winEstadoConexaoExtensao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conexão da extensão'**
+  String get winEstadoConexaoExtensao;
+
+  /// No description provided for @winExtensaoNaoPublicadaAviso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Enquanto a extensão não for publicada na loja oficial ou em ambiente de desenvolvimento, utilize a opção \'Carregar sem compactação\' (Chrome/Edge) ou carregue o arquivo XPI (Firefox).'**
+  String get winExtensaoNaoPublicadaAviso;
+
+  /// No description provided for @winConfiguracaoManualTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ativação Manual de Extensões no Windows'**
+  String get winConfiguracaoManualTitulo;
+
+  /// No description provided for @winInstrucoesModoDev.
+  ///
+  /// In pt, this message translates to:
+  /// **'Instruções do Modo Desenvolvedor'**
+  String get winInstrucoesModoDev;
+
+  /// No description provided for @winPoliticaAtivaAguardandoInstalacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Políticas aplicadas no Windows. Conclua a instalação pela loja ou carregue a pasta da extensão.'**
+  String get winPoliticaAtivaAguardandoInstalacao;
+
+  /// No description provided for @winExtensaoConectadaViaLocal.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conectada localmente via 127.0.0.1:4545'**
+  String get winExtensaoConectadaViaLocal;
+
+  /// No description provided for @winExtensaoNaoConectada.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhuma extensão conectada no momento'**
+  String get winExtensaoNaoConectada;
+
+  /// No description provided for @winPoliticasNaoConfiguradas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Políticas não aplicadas'**
+  String get winPoliticasNaoConfiguradas;
+
+  /// No description provided for @winPoliticasConfiguradasOk.
+  ///
+  /// In pt, this message translates to:
+  /// **'Políticas corporativas ativas'**
+  String get winPoliticasConfiguradasOk;
+
+  /// No description provided for @respiroAntesDeAbrir.
+  ///
+  /// In pt, this message translates to:
+  /// **'Respiro antes de abrir'**
+  String get respiroAntesDeAbrir;
+
+  /// No description provided for @respiroAntesDeAbrirDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exibe uma pausa com contagem regressiva antes de liberar o acesso. Após abrir, não pergunta novamente por 10 minutos.'**
+  String get respiroAntesDeAbrirDesc;
+
+  /// No description provided for @respiroDesligado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desligado'**
+  String get respiroDesligado;
+
+  /// No description provided for @respiroSegundos.
+  ///
+  /// In pt, this message translates to:
+  /// **'{seconds}s'**
+  String respiroSegundos(int seconds);
+
+  /// No description provided for @respiroAplicarATodasRegras.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aplicar a todas as regras'**
+  String get respiroAplicarATodasRegras;
+
+  /// No description provided for @respiroAplicadoATodas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Respiro aplicado a todas as regras ({seconds}s).'**
+  String respiroAplicadoATodas(int seconds);
+
+  /// No description provided for @respiroAntiBurlaBloqueado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Anti-Burla ativo: não é permitido reduzir ou desligar o respiro.'**
+  String get respiroAntiBurlaBloqueado;
+
+  /// No description provided for @respiroBadge.
+  ///
+  /// In pt, this message translates to:
+  /// **'RESPIRO'**
+  String get respiroBadge;
+
+  /// No description provided for @respiroPergunta.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ainda quer abrir {name}?'**
+  String respiroPergunta(String name);
+
+  /// No description provided for @respiroDesistir.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desistir'**
+  String get respiroDesistir;
+
+  /// No description provided for @respiroAbrir.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abrir'**
+  String get respiroAbrir;
+
+  /// No description provided for @respiroJanelaGracaInfo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Janela de graça de 10 min após abrir.'**
+  String get respiroJanelaGracaInfo;
+
+  /// No description provided for @tentativasAbrirHoje.
+  ///
+  /// In pt, this message translates to:
+  /// **'Você tentou abrir {name} {count}× hoje'**
+  String tentativasAbrirHoje(String name, int count);
+
+  /// No description provided for @metricasTentativasTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tentativas & Desistências'**
+  String get metricasTentativasTitulo;
+
+  /// No description provided for @metricasTentativasHoje.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tentativas hoje'**
+  String get metricasTentativasHoje;
+
+  /// No description provided for @metricasDesistenciasHoje.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desistências hoje'**
+  String get metricasDesistenciasHoje;
+
+  /// No description provided for @metricasTentativas7d.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tentativas (7 dias)'**
+  String get metricasTentativas7d;
+
+  /// No description provided for @metricasDesistencias7d.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desistências (7 dias)'**
+  String get metricasDesistencias7d;
+
+  /// No description provided for @metricasTentativasPorDia.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tentativas por dia'**
+  String get metricasTentativasPorDia;
+
+  /// No description provided for @metricasTopEntidadesTentadas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Entidades mais tentadas'**
+  String get metricasTopEntidadesTentadas;
+
+  /// No description provided for @metricasSemTentativas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhuma tentativa registrada ainda.'**
+  String get metricasSemTentativas;
+
+  /// No description provided for @metricasBloqueadasCount.
+  ///
+  /// In pt, this message translates to:
+  /// **'{count} bloq.'**
+  String metricasBloqueadasCount(int count);
+
+  /// No description provided for @metricasDesistenciasCount.
+  ///
+  /// In pt, this message translates to:
+  /// **'{count} desist.'**
+  String metricasDesistenciasCount(int count);
+
+  /// No description provided for @metricasAbertasCount.
+  ///
+  /// In pt, this message translates to:
+  /// **'{count} abertas'**
+  String metricasAbertasCount(int count);
+
+  /// No description provided for @lembretesDeCotaTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Lembretes de cota configuráveis'**
+  String get lembretesDeCotaTitulo;
+
+  /// No description provided for @lembretesDeCotaDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Dispara 1× por dia por regra em cada limiar atingido (notificação + pílula + extensão).'**
+  String get lembretesDeCotaDesc;
+
+  /// No description provided for @lembretesPorcentagem.
+  ///
+  /// In pt, this message translates to:
+  /// **'Limiares em % de uso'**
+  String get lembretesPorcentagem;
+
+  /// No description provided for @lembretesMinutosRestantes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Também por minutos restantes'**
+  String get lembretesMinutosRestantes;
+
+  /// No description provided for @lembretesAdicionarLimiar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Adicionar'**
+  String get lembretesAdicionarLimiar;
+
+  /// No description provided for @lembretesUsarPadraoGlobal.
+  ///
+  /// In pt, this message translates to:
+  /// **'Usar padrão global'**
+  String get lembretesUsarPadraoGlobal;
+
+  /// No description provided for @lembretesSobrescreverRegra.
+  ///
+  /// In pt, this message translates to:
+  /// **'Personalizar para esta regra'**
+  String get lembretesSobrescreverRegra;
+
+  /// No description provided for @lembretesSalvos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Lembretes de cota salvos.'**
+  String get lembretesSalvos;
+
+  /// No description provided for @lembreteCotaNotifTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Lembrete de cota: {name}'**
+  String lembreteCotaNotifTitulo(String name);
+
+  /// No description provided for @lembreteCotaPctCorpo.
+  ///
+  /// In pt, this message translates to:
+  /// **'{pct}% da cota usada hoje ({mins, plural, =1{1 min restante} other{{mins} min restantes}}).'**
+  String lembreteCotaPctCorpo(int pct, int mins);
+
+  /// No description provided for @lembreteCotaMinCorpo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Restam apenas {mins, plural, =1{1 minuto} other{{mins} minutos}} de uso hoje.'**
+  String lembreteCotaMinCorpo(int mins);
+
+  /// No description provided for @duracaoMinutos.
+  ///
+  /// In pt, this message translates to:
+  /// **'{n, plural, =0{0 minutos} =1{1 minuto} other{{n} minutos}}'**
+  String duracaoMinutos(int n);
+
+  /// No description provided for @duracaoHoras.
+  ///
+  /// In pt, this message translates to:
+  /// **'{n, plural, =0{0 horas} =1{1 hora} other{{n} horas}}'**
+  String duracaoHoras(int n);
+
+  /// No description provided for @dndDuranteFocoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ligar o Não perturbe do sistema durante o foco'**
+  String get dndDuranteFocoTitulo;
+
+  /// No description provided for @dndDuranteFocoDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ativa o Não perturbe durante o foco (Pomodoro) e restaura ao sair se o Chronos o ativou.'**
+  String get dndDuranteFocoDesc;
+
+  /// No description provided for @dndBackendDetectado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Backend detectado: {backend}'**
+  String dndBackendDetectado(String backend);
+
+  /// No description provided for @dndIndisponivelWindows.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não disponível no Windows (sem API pública estável para o Foco). O Chronos silencia apenas as próprias notificações durante o foco.'**
+  String get dndIndisponivelWindows;
+
+  /// No description provided for @dndNenhumBackendLinux.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum controlador de notificações compatível detectado (mako, swaync, dunst, GNOME ou KDE).'**
+  String get dndNenhumBackendLinux;
+
+  /// No description provided for @motivoSiteForcado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Este site está bloqueado por completo.'**
+  String get motivoSiteForcado;
+
+  /// No description provided for @siteAbaFechadaPeloChronos.
+  ///
+  /// In pt, this message translates to:
+  /// **'O Chronos fechou a aba.'**
+  String get siteAbaFechadaPeloChronos;
+
+  /// No description provided for @servicoNotificacaoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Chronos ativo'**
+  String get servicoNotificacaoTitulo;
+
+  /// No description provided for @servicoNotificacaoCorpo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Registrando tempo de uso em segundo plano'**
+  String get servicoNotificacaoCorpo;
+
+  /// No description provided for @servicoNotificacaoCanalDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Monitoramento de tempo de uso e foco do Chronos'**
+  String get servicoNotificacaoCanalDescricao;
+
+  /// No description provided for @backupDescricaoEm.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exporte ou restaure suas regras, lista branca e preferências em {path}.'**
+  String backupDescricaoEm(String path);
+
+  /// No description provided for @backupsEncontradosEm.
+  ///
+  /// In pt, this message translates to:
+  /// **'Backups em {dirs}'**
+  String backupsEncontradosEm(String dirs);
+
+  /// No description provided for @nenhumBackupEncontradoEm.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum arquivo chronos-backup-*.json encontrado em {dirs}.'**
+  String nenhumBackupEncontradoEm(String dirs);
+
+  /// No description provided for @escolherArquivoBackup.
+  ///
+  /// In pt, this message translates to:
+  /// **'Escolher arquivo'**
+  String get escolherArquivoBackup;
+
+  /// No description provided for @enquantoOAntiBurlaEstiverAtivoAndroid.
+  ///
+  /// In pt, this message translates to:
+  /// **'Enquanto o Anti-Burla estiver ativo:\n\n• o Administrador do dispositivo impede desinstalar o Chronos e desativa \"Forçar parada\" nas Configurações do Android;\n• o Chronos bloqueia o acesso às telas de Informações do app, Acessibilidade e Administrador;\n• regras, filtros e extensões não podem ser afrouxados;\n• limite do Android: se o sistema ou o ADB executar \"Forçar parada\", a Acessibilidade é desligada e nenhum app pode reabrir sozinho até você abrir o Chronos novamente.\n\n{p0}'**
+  String enquantoOAntiBurlaEstiverAtivoAndroid(Object p0);
+
+  /// No description provided for @pilulaEsconderAppAberto.
+  ///
+  /// In pt, this message translates to:
+  /// **'Esconder a pílula enquanto o Chronos estiver em foco'**
+  String get pilulaEsconderAppAberto;
+
+  /// No description provided for @pilulaEsconderAppAbertoDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Oculta a pílula enquanto a janela do Chronos estiver em primeiro plano; ela volta quando você troca de janela, minimiza ou fecha para a bandeja.'**
+  String get pilulaEsconderAppAbertoDescricao;
+
+  /// No description provided for @pilulaFlutuanteAndroid.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pílula flutuante na tela'**
+  String get pilulaFlutuanteAndroid;
+
+  /// No description provided for @pilulaFlutuanteAndroidDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mostra uma bolha arrastável com o ícone do grupo e o tempo restante enquanto você usa um app ou site com regra. Toque para abrir o Chronos ou use o botão para esconder.'**
+  String get pilulaFlutuanteAndroidDescricao;
+
+  /// No description provided for @pilulaOlhoAoEsconderAndroidDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desligado, o botão de esconder oculta a pílula até você abrir outro app ou site com regra.'**
+  String get pilulaOlhoAoEsconderAndroidDescricao;
+
+  /// No description provided for @pilulaEsconderAppAbertoAndroidDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Oculta a pílula enquanto o Chronos estiver em primeiro plano; ela volta ao trocar de app.'**
+  String get pilulaEsconderAppAbertoAndroidDescricao;
+
+  /// No description provided for @definirSenhaResponsavelTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Senha do responsável (para desbloquear o filho)'**
+  String get definirSenhaResponsavelTitulo;
+
+  /// No description provided for @definirSenhaResponsavelHint.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mínimo de 4 caracteres — nunca use o PIN de pareamento'**
+  String get definirSenhaResponsavelHint;
+
+  /// No description provided for @confirmarSenhaResponsavelHint.
+  ///
+  /// In pt, this message translates to:
+  /// **'Confirme a senha do responsável'**
+  String get confirmarSenhaResponsavelHint;
+
+  /// No description provided for @senhasNaoConferem.
+  ///
+  /// In pt, this message translates to:
+  /// **'As senhas do responsável não conferem.'**
+  String get senhasNaoConferem;
+
+  /// No description provided for @senhaResponsavelCurta.
+  ///
+  /// In pt, this message translates to:
+  /// **'A senha do responsável deve ter pelo menos 4 caracteres.'**
+  String get senhaResponsavelCurta;
+
+  /// No description provided for @escanearQrComCamera.
+  ///
+  /// In pt, this message translates to:
+  /// **'Escanear QR Code com a câmera'**
+  String get escanearQrComCamera;
+
+  /// No description provided for @codigoSeisPalavrasLabel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ou digite as 6 palavras:'**
+  String get codigoSeisPalavrasLabel;
+
+  /// No description provided for @enderecosLocaisDisponiveis.
+  ///
+  /// In pt, this message translates to:
+  /// **'Endereços locais deste dispositivo'**
+  String get enderecosLocaisDisponiveis;
+
+  /// No description provided for @enderecoManualLabel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Endereço manual (ip:porta)'**
+  String get enderecoManualLabel;
+
+  /// No description provided for @enderecoManualHint.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ex.: 192.168.1.50:5548 ou 127.0.0.1:5548'**
+  String get enderecoManualHint;
+
+  /// No description provided for @dispositivosNaRedeLocal.
+  ///
+  /// In pt, this message translates to:
+  /// **'Dispositivos encontrados na rede local'**
+  String get dispositivosNaRedeLocal;
+
+  /// No description provided for @gerarNovoCodigoPareamento.
+  ///
+  /// In pt, this message translates to:
+  /// **'Gerar novo código'**
+  String get gerarNovoCodigoPareamento;
+
+  /// No description provided for @codigoExpiraEm.
+  ///
+  /// In pt, this message translates to:
+  /// **'Expira em {mins} min'**
+  String codigoExpiraEm(int mins);
+
+  /// No description provided for @pareamentoObrigatorioAviso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conclua o pareamento real com o outro dispositivo para continuar.'**
+  String get pareamentoObrigatorioAviso;
+
+  /// No description provided for @aguardandoConexaoDoResponsavel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aguardando conexão do dispositivo do responsável...'**
+  String get aguardandoConexaoDoResponsavel;
+
+  /// No description provided for @pareamentoConcluidoCom.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pareado com {nome}!'**
+  String pareamentoConcluidoCom(String nome);
+
+  /// No description provided for @familiaTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Família & Dispositivos'**
+  String get familiaTitulo;
+
+  /// No description provided for @familiaSubtitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Controle parental entre aparelhos via rede local criptografada'**
+  String get familiaSubtitulo;
+
+  /// No description provided for @sincronizarAgora.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sincronizar agora'**
+  String get sincronizarAgora;
+
+  /// No description provided for @estadoConexaoSync.
+  ///
+  /// In pt, this message translates to:
+  /// **'Servidor local na porta {port}'**
+  String estadoConexaoSync(int port);
+
+  /// No description provided for @dispositivosDoFilho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Dispositivos do(a) filho(a)'**
+  String get dispositivosDoFilho;
+
+  /// No description provided for @nenhumFilhoPareado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum dispositivo do filho pareado ainda.'**
+  String get nenhumFilhoPareado;
+
+  /// No description provided for @familiaAlertasTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Alertas'**
+  String get familiaAlertasTitulo;
+
+  /// No description provided for @familiaAlertasNovos.
+  ///
+  /// In pt, this message translates to:
+  /// **'{count, plural, =1{1 novo} other{{count} novos}}'**
+  String familiaAlertasNovos(int count);
+
+  /// No description provided for @familiaAlertasMarcarVistos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Marcar como vistos'**
+  String get familiaAlertasMarcarVistos;
+
+  /// No description provided for @familiaAlertasVazio.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum alerta. Tentativas de burlar, Chronos parado e aparelho sem sinal aparecem aqui.'**
+  String get familiaAlertasVazio;
+
+  /// No description provided for @familiaAlertasMostrarTodos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mostrar todos'**
+  String get familiaAlertasMostrarTodos;
+
+  /// No description provided for @familiaAlertasMostrarMenos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mostrar menos'**
+  String get familiaAlertasMostrarMenos;
+
+  /// No description provided for @relatorioSemanaTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Relatório dos últimos 7 dias'**
+  String get relatorioSemanaTitulo;
+
+  /// No description provided for @relatorioTotal.
+  ///
+  /// In pt, this message translates to:
+  /// **'Uso total: {tempo}'**
+  String relatorioTotal(String tempo);
+
+  /// No description provided for @relatorioTentativas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tentativas bloqueadas: {n}'**
+  String relatorioTentativas(int n);
+
+  /// No description provided for @relatorioAlertas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Alertas: {n}'**
+  String relatorioAlertas(int n);
+
+  /// No description provided for @relatorioRegrasAlteradas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Regras alteradas: {n}'**
+  String relatorioRegrasAlteradas(int n);
+
+  /// No description provided for @relatorioDiasNaCota.
+  ///
+  /// In pt, this message translates to:
+  /// **'Dias dentro da cota: {n}/7'**
+  String relatorioDiasNaCota(int n);
+
+  /// No description provided for @relatorioSequencia.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sequência atual: {n} dias'**
+  String relatorioSequencia(int n);
+
+  /// No description provided for @relatorioSemUso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sem uso registrado nas regras parentais.'**
+  String get relatorioSemUso;
+
+  /// No description provided for @ultimoContatoEm.
+  ///
+  /// In pt, this message translates to:
+  /// **'Último contato: {quando}'**
+  String ultimoContatoEm(String quando);
+
+  /// No description provided for @usoHojePorRegra.
+  ///
+  /// In pt, this message translates to:
+  /// **'Uso de hoje por regra'**
+  String get usoHojePorRegra;
+
+  /// No description provided for @tentativasHoje.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tentativas hoje: {count}'**
+  String tentativasHoje(int count);
+
+  /// No description provided for @regrasParaOFilho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Regras parentais'**
+  String get regrasParaOFilho;
+
+  /// No description provided for @novaRegraParental.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nova regra parental'**
+  String get novaRegraParental;
+
+  /// No description provided for @parearOutroDispositivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Parear outro dispositivo'**
+  String get parearOutroDispositivo;
+
+  /// No description provided for @editarEnderecoManual.
+  ///
+  /// In pt, this message translates to:
+  /// **'Editar endereço (ip:porta)'**
+  String get editarEnderecoManual;
+
+  /// No description provided for @desparearDispositivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desparear'**
+  String get desparearDispositivo;
+
+  /// No description provided for @desparearConfirmarTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desparear dispositivo?'**
+  String get desparearConfirmarTitulo;
+
+  /// No description provided for @desparearConfirmarDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Remove o vínculo nos dois aparelhos e rotaciona a chave do grupo.'**
+  String get desparearConfirmarDesc;
+
+  /// No description provided for @definidaPeloResponsavel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Definida pelo responsável'**
+  String get definidaPeloResponsavel;
+
+  /// No description provided for @regraResponsavelNaoAfrouxa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Regras definidas pelo responsável não podem ser afrouxadas ou removidas no aparelho do filho.'**
+  String get regraResponsavelNaoAfrouxa;
+
+  /// No description provided for @apontarCameraParaQr.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aponte a câmera para o QR Code exibido no aparelho do filho'**
+  String get apontarCameraParaQr;
+
+  /// No description provided for @filhoSaiuDoModoParental.
+  ///
+  /// In pt, this message translates to:
+  /// **'Este dispositivo saiu do modo parental.'**
+  String get filhoSaiuDoModoParental;
+
+  /// No description provided for @removerAviso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Remover'**
+  String get removerAviso;
+
+  /// No description provided for @regraParaQualFilho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aplicativos instalados de:'**
+  String get regraParaQualFilho;
+
+  /// No description provided for @appsDoFilhoAindaNaoRecebidos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum aplicativo recebido deste filho ainda. Clique em \"Sincronizar agora\" com o filho conectado.'**
+  String get appsDoFilhoAindaNaoRecebidos;
+
+  /// No description provided for @nuvemTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sincronização pela nuvem'**
+  String get nuvemTitulo;
+
+  /// No description provided for @nuvemDescricao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Use a sua própria nuvem para manter os aparelhos sincronizados mesmo em redes diferentes. Tudo vai cifrado: o provedor não consegue ler os dados.'**
+  String get nuvemDescricao;
+
+  /// No description provided for @nuvemDesconectada.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhuma nuvem conectada.'**
+  String get nuvemDesconectada;
+
+  /// No description provided for @nuvemConectadaA.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conectado: {provider} ({label})'**
+  String nuvemConectadaA(String provider, String label);
+
+  /// No description provided for @nuvemUltimaSync.
+  ///
+  /// In pt, this message translates to:
+  /// **'Última sincronização: {quando}'**
+  String nuvemUltimaSync(String quando);
+
+  /// No description provided for @nuvemNunca.
+  ///
+  /// In pt, this message translates to:
+  /// **'ainda não sincronizou'**
+  String get nuvemNunca;
+
+  /// No description provided for @nuvemUltimoErro.
+  ///
+  /// In pt, this message translates to:
+  /// **'Último erro: {erro}'**
+  String nuvemUltimoErro(String erro);
+
+  /// No description provided for @nuvemAviso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aviso: {aviso}'**
+  String nuvemAviso(String aviso);
+
+  /// No description provided for @nuvemApagamentos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Apagamentos detectados na nuvem: {count}'**
+  String nuvemApagamentos(int count);
+
+  /// No description provided for @nuvemGerenciadaPeloResponsavel.
+  ///
+  /// In pt, this message translates to:
+  /// **'A nuvem deste aparelho foi definida pelo responsável.'**
+  String get nuvemGerenciadaPeloResponsavel;
+
+  /// No description provided for @nuvemSincronizarAgora.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sincronizar agora'**
+  String get nuvemSincronizarAgora;
+
+  /// No description provided for @nuvemDesconectar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desconectar'**
+  String get nuvemDesconectar;
+
+  /// No description provided for @nuvemConectarWebdav.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conectar WebDAV (Nextcloud e outros)'**
+  String get nuvemConectarWebdav;
+
+  /// No description provided for @nuvemWebdavUrl.
+  ///
+  /// In pt, this message translates to:
+  /// **'Endereço WebDAV (https://…)'**
+  String get nuvemWebdavUrl;
+
+  /// No description provided for @nuvemWebdavUsuario.
+  ///
+  /// In pt, this message translates to:
+  /// **'Usuário'**
+  String get nuvemWebdavUsuario;
+
+  /// No description provided for @nuvemWebdavSenha.
+  ///
+  /// In pt, this message translates to:
+  /// **'Senha de app'**
+  String get nuvemWebdavSenha;
+
+  /// No description provided for @nuvemConectar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conectar'**
+  String get nuvemConectar;
+
+  /// No description provided for @nuvemEntrarCom.
+  ///
+  /// In pt, this message translates to:
+  /// **'Entrar com {provider}'**
+  String nuvemEntrarCom(String provider);
+
+  /// No description provided for @nuvemProvedorIndisponivel.
+  ///
+  /// In pt, this message translates to:
+  /// **'{provider} não está disponível nesta versão.'**
+  String nuvemProvedorIndisponivel(String provider);
+
+  /// No description provided for @nuvemAguardandoNavegador.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conclua a autorização no navegador…'**
+  String get nuvemAguardandoNavegador;
+
+  /// No description provided for @nuvemConfirmarDesconectar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desconectar a nuvem? Os aparelhos pareados serão avisados.'**
+  String get nuvemConfirmarDesconectar;
+
+  /// No description provided for @nuvemCamposObrigatorios.
+  ///
+  /// In pt, this message translates to:
+  /// **'Preencha endereço, usuário e senha.'**
+  String get nuvemCamposObrigatorios;
+
+  /// No description provided for @meusAparelhosTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Meus aparelhos'**
+  String get meusAparelhosTitulo;
+
+  /// No description provided for @meusAparelhosSubtitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aparelhos ligados à sua nuvem {provedor}'**
+  String meusAparelhosSubtitulo(String provedor);
+
+  /// No description provided for @meusAparelhosSemNuvem.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conecte uma nuvem em Configurações → Sincronização pela nuvem para ver e sincronizar seus outros aparelhos.'**
+  String get meusAparelhosSemNuvem;
+
+  /// No description provided for @meusAparelhosCriarTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Criar o grupo dos seus aparelhos'**
+  String get meusAparelhosCriarTitulo;
+
+  /// No description provided for @meusAparelhosCriarDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Esta nuvem ainda não tem um grupo. Crie a senha da sincronização: os outros aparelhos vão pedir essa senha uma vez.'**
+  String get meusAparelhosCriarDesc;
+
+  /// No description provided for @meusAparelhosRecriarTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Esta nuvem não tem o seu grupo'**
+  String get meusAparelhosRecriarTitulo;
+
+  /// No description provided for @meusAparelhosRecriarDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Este aparelho já está num grupo, mas a nuvem conectada não tem a chave dele (pasta apagada ou outra conta). Recrie o grupo aqui com uma senha da sincronização para os outros aparelhos poderem entrar.'**
+  String get meusAparelhosRecriarDesc;
+
+  /// No description provided for @meusAparelhosEntrarTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conectar este aparelho aos outros'**
+  String get meusAparelhosEntrarTitulo;
+
+  /// No description provided for @meusAparelhosEntrarDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Esta nuvem já tem um grupo de aparelhos. Digite a senha da sincronização criada no primeiro aparelho.'**
+  String get meusAparelhosEntrarDesc;
+
+  /// No description provided for @senhaSincronizacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Senha da sincronização'**
+  String get senhaSincronizacao;
+
+  /// No description provided for @confirmarSenha.
+  ///
+  /// In pt, this message translates to:
+  /// **'Confirmar a senha'**
+  String get confirmarSenha;
+
+  /// No description provided for @criarGrupo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Criar grupo'**
+  String get criarGrupo;
+
+  /// No description provided for @recriarGrupo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Recriar o grupo'**
+  String get recriarGrupo;
+
+  /// No description provided for @entrarNoGrupo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Entrar no grupo'**
+  String get entrarNoGrupo;
+
+  /// No description provided for @esteAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Este aparelho'**
+  String get esteAparelho;
+
+  /// No description provided for @aparelhosCount.
+  ///
+  /// In pt, this message translates to:
+  /// **'{n, plural, =1{1 aparelho} other{{n} aparelhos}}'**
+  String aparelhosCount(int n);
+
+  /// No description provided for @onlineAgora.
+  ///
+  /// In pt, this message translates to:
+  /// **'Online agora'**
+  String get onlineAgora;
+
+  /// No description provided for @vistoHa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Visto há {tempo}'**
+  String vistoHa(String tempo);
+
+  /// No description provided for @hojeUso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Hoje: {tempo}'**
+  String hojeUso(String tempo);
+
+  /// No description provided for @renomearAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Renomear aparelho'**
+  String get renomearAparelho;
+
+  /// No description provided for @nomeDoAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nome do aparelho'**
+  String get nomeDoAparelho;
+
+  /// No description provided for @tipoDoAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tipo'**
+  String get tipoDoAparelho;
+
+  /// No description provided for @tipoDesktop.
+  ///
+  /// In pt, this message translates to:
+  /// **'Computador'**
+  String get tipoDesktop;
+
+  /// No description provided for @tipoLaptop.
+  ///
+  /// In pt, this message translates to:
+  /// **'Notebook'**
+  String get tipoLaptop;
+
+  /// No description provided for @tipoPhone.
+  ///
+  /// In pt, this message translates to:
+  /// **'Celular'**
+  String get tipoPhone;
+
+  /// No description provided for @tipoTablet.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tablet'**
+  String get tipoTablet;
+
+  /// No description provided for @removerDaLista.
+  ///
+  /// In pt, this message translates to:
+  /// **'Remover da lista'**
+  String get removerDaLista;
+
+  /// No description provided for @removerAparelhoConfirmar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Remover \"{nome}\" da lista de aparelhos? Se o aparelho antigo ainda estiver na nuvem com este identificador, não voltará a aparecer aqui.'**
+  String removerAparelhoConfirmar(String nome);
+
+  /// No description provided for @filtroSemSuporteTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'{service} bloqueado pelo filtro'**
+  String filtroSemSuporteTitulo(String service);
+
+  /// No description provided for @filtroSemSuporteDesktop.
+  ///
+  /// In pt, this message translates to:
+  /// **'O filtro do {service} está ligado. Use o {service} no navegador com a extensão do Chronos.'**
+  String filtroSemSuporteDesktop(String service);
+
+  /// No description provided for @filtroSemSuporteNavegadorMotivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Filtro sem suporte neste navegador'**
+  String get filtroSemSuporteNavegadorMotivo;
+
+  /// No description provided for @filtroSemSuporteAndroid.
+  ///
+  /// In pt, this message translates to:
+  /// **'O filtro do {service} está ligado — abra no Navegador focado.'**
+  String filtroSemSuporteAndroid(String service);
+
+  /// No description provided for @filtroSemSuporteBadge.
+  ///
+  /// In pt, this message translates to:
+  /// **'FILTRO SEM SUPORTE'**
+  String get filtroSemSuporteBadge;
+
+  /// No description provided for @navegadorSemSuporteAviso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Navegador sem suporte. Use Chrome, Firefox, Edge, Brave ou o Navegador focado.'**
+  String get navegadorSemSuporteAviso;
+
+  /// No description provided for @abrirNavegadorRecomendado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abrir no navegador'**
+  String get abrirNavegadorRecomendado;
+
+  /// No description provided for @abrirNoNavegadorFocado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abrir no Navegador focado'**
+  String get abrirNoNavegadorFocado;
+
+  /// No description provided for @navegadorFocadoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Navegador focado'**
+  String get navegadorFocadoTitulo;
+
+  /// No description provided for @navegadorFocadoSubtitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Use suas redes aqui dentro com os filtros do Chronos ativos.'**
+  String get navegadorFocadoSubtitulo;
+
+  /// No description provided for @navegadorFocadoTrocarServico.
+  ///
+  /// In pt, this message translates to:
+  /// **'Trocar de serviço'**
+  String get navegadorFocadoTrocarServico;
+
+  /// No description provided for @navegadorFocadoVoltar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Voltar'**
+  String get navegadorFocadoVoltar;
+
+  /// No description provided for @navegadorFocadoRecarregar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Recarregar'**
+  String get navegadorFocadoRecarregar;
+
+  /// No description provided for @navegadorFocadoEnderecoLeitura.
+  ///
+  /// In pt, this message translates to:
+  /// **'Endereço (somente leitura)'**
+  String get navegadorFocadoEnderecoLeitura;
+
+  /// No description provided for @navegadorFocadoFiltroAtivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Filtro ligado'**
+  String get navegadorFocadoFiltroAtivo;
+
+  /// No description provided for @navegadorFocadoSemFiltro.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sem filtro ligado'**
+  String get navegadorFocadoSemFiltro;
+
+  /// No description provided for @gruposDeOutrosAparelhos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Grupos de outros aparelhos'**
+  String get gruposDeOutrosAparelhos;
+
+  /// No description provided for @copiarParaEsteAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Copiar para este aparelho'**
+  String get copiarParaEsteAparelho;
+
+  /// No description provided for @jaNesteAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Já neste aparelho'**
+  String get jaNesteAparelho;
+
+  /// No description provided for @semOutrosAparelhos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum outro aparelho ligado ao grupo ainda. Conecte a mesma nuvem nos outros aparelhos e entre com a senha da sincronização.'**
+  String get semOutrosAparelhos;
+
+  /// No description provided for @semGruposNosOutrosAparelhos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum grupo criado nos outros aparelhos ainda.'**
+  String get semGruposNosOutrosAparelhos;
+
+  /// No description provided for @cotaDiariaCurta.
+  ///
+  /// In pt, this message translates to:
+  /// **'{tempo}/dia'**
+  String cotaDiariaCurta(String tempo);
+
+  /// No description provided for @noAparelhoOrigem.
+  ///
+  /// In pt, this message translates to:
+  /// **'De {aparelho}'**
+  String noAparelhoOrigem(String aparelho);
+
+  /// No description provided for @painelFiltrosTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Filtros de conteúdo'**
+  String get painelFiltrosTitulo;
+
+  /// No description provided for @painelFiltrosAbrir.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abrir filtros de conteúdo'**
+  String get painelFiltrosAbrir;
+
+  /// No description provided for @regrasDoResponsavelNaoAceitamToken.
+  ///
+  /// In pt, this message translates to:
+  /// **'Regras do responsável não aceitam token de emergência.'**
+  String get regrasDoResponsavelNaoAceitamToken;
+
+  /// No description provided for @winFirefoxExtensaoAssinadaAusente.
+  ///
+  /// In pt, this message translates to:
+  /// **'Firefox: extensão assinada ausente'**
+  String get winFirefoxExtensaoAssinadaAusente;
+
+  /// No description provided for @extensaoAusenteNotifTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão do Chronos ausente'**
+  String get extensaoAusenteNotifTitulo;
+
+  /// No description provided for @extensaoAusenteNotifCorpo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão do Chronos ausente no {navegador}. Reinstale para usar este navegador.'**
+  String extensaoAusenteNotifCorpo(String navegador);
+
+  /// No description provided for @extensaoAusenteNotifBotao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Reinstalar extensão'**
+  String get extensaoAusenteNotifBotao;
+
+  /// No description provided for @respiroSemExtensaoNotifCorpo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abra este site num navegador com a extensão do Chronos para fazer o respiro.'**
+  String get respiroSemExtensaoNotifCorpo;
+
+  /// No description provided for @extensaoDesatualizadaNo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão desatualizada no {navegador}'**
+  String extensaoDesatualizadaNo(String navegador);
+
+  /// No description provided for @extensaoDesatualizadaNoVersao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão desatualizada no {navegador} (v{reported} → v{expected})'**
+  String extensaoDesatualizadaNoVersao(
+    String navegador,
+    String reported,
+    String expected,
+  );
+
+  /// No description provided for @portaOcupadaAviso.
+  ///
+  /// In pt, this message translates to:
+  /// **'A porta {porta} está ocupada por outro programa. O bloqueio nos navegadores está desligado até ela ser liberada.'**
+  String portaOcupadaAviso(int porta);
+
+  /// No description provided for @dadosDanificadosTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Os dados do Chronos estão danificados'**
+  String get dadosDanificadosTitulo;
+
+  /// No description provided for @dadosDanificadosSubtitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não foi possível abrir o banco de dados com segurança. Escolha uma opção abaixo para recuperar ou recomeçar.'**
+  String get dadosDanificadosSubtitulo;
+
+  /// No description provided for @dadosDanificadosMotivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Motivo: {motivo}'**
+  String dadosDanificadosMotivo(String motivo);
+
+  /// No description provided for @dadosDanificadosArquivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Arquivo: {caminho}'**
+  String dadosDanificadosArquivo(String caminho);
+
+  /// No description provided for @dadosDanificadosBackupDisponivel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Backup disponível: {data}'**
+  String dadosDanificadosBackupDisponivel(String data);
+
+  /// No description provided for @dadosDanificadosRestaurar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Restaurar backup automático'**
+  String get dadosDanificadosRestaurar;
+
+  /// No description provided for @dadosDanificadosComecarDoZero.
+  ///
+  /// In pt, this message translates to:
+  /// **'Começar do zero'**
+  String get dadosDanificadosComecarDoZero;
+
+  /// No description provided for @dadosDanificadosConfirmarTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Começar do zero?'**
+  String get dadosDanificadosConfirmarTitulo;
+
+  /// No description provided for @dadosDanificadosConfirmarMensagem.
+  ///
+  /// In pt, this message translates to:
+  /// **'Suas regras e histórico deste aparelho serão perdidos; o arquivo danificado fica guardado em {caminho}.'**
+  String dadosDanificadosConfirmarMensagem(String caminho);
+
+  /// No description provided for @dadosDanificadosCancelar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cancelar'**
+  String get dadosDanificadosCancelar;
+
+  /// No description provided for @dadosDanificadosAindaInacessivel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ainda não foi possível abrir o banco de dados ({motivo}).'**
+  String dadosDanificadosAindaInacessivel(String motivo);
+
+  /// No description provided for @dadosDanificadosTentarDeNovo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tentar de novo'**
+  String get dadosDanificadosTentarDeNovo;
+
+  /// No description provided for @dadosDanificadosProtecaoAbComData.
+  ///
+  /// In pt, this message translates to:
+  /// **'Indisponível enquanto o Anti-Burla estiver ativo (até {data}).'**
+  String dadosDanificadosProtecaoAbComData(String data);
+
+  /// No description provided for @dadosDanificadosProtecaoAb.
+  ///
+  /// In pt, this message translates to:
+  /// **'Indisponível enquanto o Anti-Burla estiver ativo.'**
+  String get dadosDanificadosProtecaoAb;
+
+  /// No description provided for @dadosDanificadosProtecaoParental.
+  ///
+  /// In pt, this message translates to:
+  /// **'Peça ao responsável.'**
+  String get dadosDanificadosProtecaoParental;
+
+  /// No description provided for @dadosDanificadosProtecaoDesconhecida.
+  ///
+  /// In pt, this message translates to:
+  /// **'Indisponível: não foi possível confirmar que a proteção está desligada.'**
+  String get dadosDanificadosProtecaoDesconhecida;
+
+  /// No description provided for @dadosDanificadosRegrasAtivas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Suas regras continuam valendo, com metade da cota, até restaurar.'**
+  String get dadosDanificadosRegrasAtivas;
+
+  /// No description provided for @sitesAdicionados.
+  ///
+  /// In pt, this message translates to:
+  /// **'{count, plural, =1{1 site adicionado} other{{count} sites adicionados}}'**
+  String sitesAdicionados(int count);
+
+  /// No description provided for @sitesAdicionadosComRepetidos.
+  ///
+  /// In pt, this message translates to:
+  /// **'{added, plural, =1{1 site adicionado} other{{added} sites adicionados}} ({duplicates, plural, =1{1 repetido ignorado} other{{duplicates} repetidos ignorados}})'**
+  String sitesAdicionadosComRepetidos(int added, int duplicates);
+
+  /// No description provided for @nenhumSiteNovoRepetidosIgnorados.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum site novo ({duplicates, plural, =1{1 repetido ignorado} other{{duplicates} repetidos ignorados}})'**
+  String nenhumSiteNovoRepetidosIgnorados(int duplicates);
+
+  /// No description provided for @fusoHorario.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fuso horário'**
+  String get fusoHorario;
+
+  /// No description provided for @chronosUsaOFuso.
+  ///
+  /// In pt, this message translates to:
+  /// **'O Chronos usa o fuso {tz}'**
+  String chronosUsaOFuso(String tz);
+
+  /// No description provided for @sistemaEstaEmFuso.
+  ///
+  /// In pt, this message translates to:
+  /// **'O sistema está em {tz}'**
+  String sistemaEstaEmFuso(String tz);
+
+  /// No description provided for @usarFusoDoSistema.
+  ///
+  /// In pt, this message translates to:
+  /// **'Usar o fuso do sistema ({tz})'**
+  String usarFusoDoSistema(String tz);
+
+  /// No description provided for @fusoAlterado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fuso horário alterado'**
+  String get fusoAlterado;
+
+  /// No description provided for @semEspacoContinuaContando.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sem espaço no disco: o Chronos continua contando seu uso.'**
+  String get semEspacoContinuaContando;
+
+  /// No description provided for @chronosNaoPodeBloquearASiMesmo.
+  ///
+  /// In pt, this message translates to:
+  /// **'O Chronos não pode bloquear a si mesmo.'**
+  String get chronosNaoPodeBloquearASiMesmo;
+
+  /// No description provided for @padrao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Padrão'**
+  String get padrao;
+
+  /// No description provided for @buscarSimboloHint.
+  ///
+  /// In pt, this message translates to:
+  /// **'Buscar símbolo...'**
+  String get buscarSimboloHint;
+
+  /// No description provided for @nenhumSimboloEncontrado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum símbolo encontrado'**
+  String get nenhumSimboloEncontrado;
+
+  /// No description provided for @categoriaIconeVideo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Vídeo'**
+  String get categoriaIconeVideo;
+
+  /// No description provided for @categoriaIconeSocial.
+  ///
+  /// In pt, this message translates to:
+  /// **'Social'**
+  String get categoriaIconeSocial;
+
+  /// No description provided for @categoriaIconeMensagens.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mensagens'**
+  String get categoriaIconeMensagens;
+
+  /// No description provided for @categoriaIconeEstudo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Estudo'**
+  String get categoriaIconeEstudo;
+
+  /// No description provided for @categoriaIconeTrabalho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Trabalho'**
+  String get categoriaIconeTrabalho;
+
+  /// No description provided for @categoriaIconeAudio.
+  ///
+  /// In pt, this message translates to:
+  /// **'Áudio'**
+  String get categoriaIconeAudio;
+
+  /// No description provided for @categoriaIconeCompras.
+  ///
+  /// In pt, this message translates to:
+  /// **'Compras'**
+  String get categoriaIconeCompras;
+
+  /// No description provided for @categoriaIconeVida.
+  ///
+  /// In pt, this message translates to:
+  /// **'Vida'**
+  String get categoriaIconeVida;
+
+  /// No description provided for @iconeJogosConsole.
+  ///
+  /// In pt, this message translates to:
+  /// **'Jogos / Console'**
+  String get iconeJogosConsole;
+
+  /// No description provided for @iconeFliperamaSciFi.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fliperama / Sci-Fi'**
+  String get iconeFliperamaSciFi;
+
+  /// No description provided for @iconeCassinoSorte.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cassino / Sorte'**
+  String get iconeCassinoSorte;
+
+  /// No description provided for @iconeRobosIa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Robôs / IA'**
+  String get iconeRobosIa;
+
+  /// No description provided for @iconePuzzlePassatempo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Puzzle / Passatempo'**
+  String get iconePuzzlePassatempo;
+
+  /// No description provided for @iconeCinemaFilmes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cinema / Filmes'**
+  String get iconeCinemaFilmes;
+
+  /// No description provided for @iconeTvSeries.
+  ///
+  /// In pt, this message translates to:
+  /// **'TV / Séries'**
+  String get iconeTvSeries;
+
+  /// No description provided for @iconeVideoPlayer.
+  ///
+  /// In pt, this message translates to:
+  /// **'Vídeo / Player'**
+  String get iconeVideoPlayer;
+
+  /// No description provided for @iconeStreamingAoVivo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Streaming ao vivo'**
+  String get iconeStreamingAoVivo;
+
+  /// No description provided for @iconeYoutube.
+  ///
+  /// In pt, this message translates to:
+  /// **'YouTube'**
+  String get iconeYoutube;
+
+  /// No description provided for @iconeWebNavegador.
+  ///
+  /// In pt, this message translates to:
+  /// **'Web / Navegador'**
+  String get iconeWebNavegador;
+
+  /// No description provided for @iconeRedesSociais.
+  ///
+  /// In pt, this message translates to:
+  /// **'Redes Sociais'**
+  String get iconeRedesSociais;
+
+  /// No description provided for @iconeFotosInstagram.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fotos / Instagram'**
+  String get iconeFotosInstagram;
+
+  /// No description provided for @iconeCurtidasReacoes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Curtidas / Reações'**
+  String get iconeCurtidasReacoes;
+
+  /// No description provided for @iconeHashtagTendencias.
+  ///
+  /// In pt, this message translates to:
+  /// **'Hashtag / Tendências'**
+  String get iconeHashtagTendencias;
+
+  /// No description provided for @iconeMencioneUsuarios.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mencione / Usuários'**
+  String get iconeMencioneUsuarios;
+
+  /// No description provided for @iconeChatMensagens.
+  ///
+  /// In pt, this message translates to:
+  /// **'Chat / Mensagens'**
+  String get iconeChatMensagens;
+
+  /// No description provided for @iconeForunsConversas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fóruns / Conversas'**
+  String get iconeForunsConversas;
+
+  /// No description provided for @iconeEmailNotificacoes.
+  ///
+  /// In pt, this message translates to:
+  /// **'E-mail / Notificações'**
+  String get iconeEmailNotificacoes;
+
+  /// No description provided for @iconeChamadasVoz.
+  ///
+  /// In pt, this message translates to:
+  /// **'Chamadas / Voz'**
+  String get iconeChamadasVoz;
+
+  /// No description provided for @iconeAulasFaculdade.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aulas / Faculdade'**
+  String get iconeAulasFaculdade;
+
+  /// No description provided for @iconeLeituraLivros.
+  ///
+  /// In pt, this message translates to:
+  /// **'Leitura / Livros'**
+  String get iconeLeituraLivros;
+
+  /// No description provided for @iconeBiblioteca.
+  ///
+  /// In pt, this message translates to:
+  /// **'Biblioteca'**
+  String get iconeBiblioteca;
+
+  /// No description provided for @iconePesquisaMente.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pesquisa / Mente'**
+  String get iconePesquisaMente;
+
+  /// No description provided for @iconeCalculoExatas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cálculo / Exatas'**
+  String get iconeCalculoExatas;
+
+  /// No description provided for @iconeTrabalhoNegocios.
+  ///
+  /// In pt, this message translates to:
+  /// **'Trabalho / Negócios'**
+  String get iconeTrabalhoNegocios;
+
+  /// No description provided for @iconeComputadorMonitor.
+  ///
+  /// In pt, this message translates to:
+  /// **'Computador / Monitor'**
+  String get iconeComputadorMonitor;
+
+  /// No description provided for @iconeNotebook.
+  ///
+  /// In pt, this message translates to:
+  /// **'Notebook'**
+  String get iconeNotebook;
+
+  /// No description provided for @iconeTerminalCli.
+  ///
+  /// In pt, this message translates to:
+  /// **'Terminal / CLI'**
+  String get iconeTerminalCli;
+
+  /// No description provided for @iconeProgramacaoCodigo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Programação / Código'**
+  String get iconeProgramacaoCodigo;
+
+  /// No description provided for @iconeFerramentasSuporte.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ferramentas / Suporte'**
+  String get iconeFerramentasSuporte;
+
+  /// No description provided for @iconeNotasRedacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Notas / Redação'**
+  String get iconeNotasRedacao;
+
+  /// No description provided for @iconeMusica.
+  ///
+  /// In pt, this message translates to:
+  /// **'Música'**
+  String get iconeMusica;
+
+  /// No description provided for @iconeFonesAudio.
+  ///
+  /// In pt, this message translates to:
+  /// **'Fones / Áudio'**
+  String get iconeFonesAudio;
+
+  /// No description provided for @iconeRadioNoticias.
+  ///
+  /// In pt, this message translates to:
+  /// **'Rádio / Notícias'**
+  String get iconeRadioNoticias;
+
+  /// No description provided for @iconePodcasts.
+  ///
+  /// In pt, this message translates to:
+  /// **'Podcasts'**
+  String get iconePodcasts;
+
+  /// No description provided for @iconeVozSom.
+  ///
+  /// In pt, this message translates to:
+  /// **'Voz / Som'**
+  String get iconeVozSom;
+
+  /// No description provided for @iconeCarrinhoEcommerce.
+  ///
+  /// In pt, this message translates to:
+  /// **'Carrinho / E-commerce'**
+  String get iconeCarrinhoEcommerce;
+
+  /// No description provided for @iconeSacolaVarejo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sacola / Varejo'**
+  String get iconeSacolaVarejo;
+
+  /// No description provided for @iconeLojasVitrine.
+  ///
+  /// In pt, this message translates to:
+  /// **'Lojas / Vitrine'**
+  String get iconeLojasVitrine;
+
+  /// No description provided for @iconeCartaoFinancas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cartão / Finanças'**
+  String get iconeCartaoFinancas;
+
+  /// No description provided for @iconeNoticiasImprensa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Notícias / Imprensa'**
+  String get iconeNoticiasImprensa;
+
+  /// No description provided for @iconeArtigosTextos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Artigos / Textos'**
+  String get iconeArtigosTextos;
+
+  /// No description provided for @iconeCronometroPomodoro.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cronômetro / Pomodoro'**
+  String get iconeCronometroPomodoro;
+
+  /// No description provided for @iconeAlarmeDespertador.
+  ///
+  /// In pt, this message translates to:
+  /// **'Alarme / Despertador'**
+  String get iconeAlarmeDespertador;
+
+  /// No description provided for @iconeArteDesign.
+  ///
+  /// In pt, this message translates to:
+  /// **'Arte / Design'**
+  String get iconeArteDesign;
+
+  /// No description provided for @iconeExerciciosTreino.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exercícios / Treino'**
+  String get iconeExerciciosTreino;
+
+  /// No description provided for @iconeCafePausa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Café / Pausa'**
+  String get iconeCafePausa;
+
+  /// No description provided for @iconeComidaRestaurantes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Comida / Restaurantes'**
+  String get iconeComidaRestaurantes;
+
+  /// No description provided for @iconeViagensVoos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Viagens / Voos'**
+  String get iconeViagensVoos;
+
+  /// No description provided for @iconeExploracaoTurismo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Exploração / Turismo'**
+  String get iconeExploracaoTurismo;
+
+  /// No description provided for @iconeSaudeBemEstar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Saúde / Bem-Estar'**
+  String get iconeSaudeBemEstar;
+
+  /// No description provided for @iconeCriatividadeDestaque.
+  ///
+  /// In pt, this message translates to:
+  /// **'Criatividade / Destaque'**
+  String get iconeCriatividadeDestaque;
+
+  /// No description provided for @extensaoDescompactadaPronta.
+  ///
+  /// In pt, this message translates to:
+  /// **'Extensão descompactada v{version} ({extensionId}) pronta.'**
+  String extensaoDescompactadaPronta(String version, String extensionId);
+
+  /// No description provided for @pacotesCrxXpiProntos.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pacotes CRX3 v{version} ({extensionId}) e XPI prontos.'**
+  String pacotesCrxXpiProntos(String version, String extensionId);
+
+  /// No description provided for @raizProjetoNaoEncontradaExtensao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Raiz do projeto não encontrada para chronos_extension.'**
+  String get raizProjetoNaoEncontradaExtensao;
+
+  /// No description provided for @diretorioExtensaoNaoEncontrado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Diretório da extensão não encontrado: {path}'**
+  String diretorioExtensaoNaoEncontrado(String path);
+
+  /// No description provided for @falhaCompactarPacoteExtensao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Falha ao compactar pacote da extensão.'**
+  String get falhaCompactarPacoteExtensao;
+
+  /// No description provided for @pacotesLojasGeradosComSucesso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pacotes das lojas gerados com sucesso para v{version}.'**
+  String pacotesLojasGeradosComSucesso(String version);
+
+  /// No description provided for @politicasPrivacidadeSincronizadas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Políticas de privacidade sincronizadas.'**
+  String get politicasPrivacidadeSincronizadas;
+
+  /// No description provided for @firefoxPolicyPipeSoWindows.
+  ///
+  /// In pt, this message translates to:
+  /// **'applyFirefoxPolicy via pipe disponível apenas no Windows.'**
+  String get firefoxPolicyPipeSoWindows;
+
+  /// No description provided for @politicasLojasSoWindows.
+  ///
+  /// In pt, this message translates to:
+  /// **'Políticas das lojas disponíveis apenas no Windows.'**
+  String get politicasLojasSoWindows;
+
+  /// No description provided for @atualizacaoServicoSoWindows.
+  ///
+  /// In pt, this message translates to:
+  /// **'Atualização via serviço disponível apenas no Windows.'**
+  String get atualizacaoServicoSoWindows;
+
+  /// No description provided for @contratoAdminSoLinuxWindows.
+  ///
+  /// In pt, this message translates to:
+  /// **'Contrato de administrador disponível apenas no Linux e Windows.'**
+  String get contratoAdminSoLinuxWindows;
+
+  /// No description provided for @novidades.
+  ///
+  /// In pt, this message translates to:
+  /// **'Novidades'**
+  String get novidades;
+
+  /// No description provided for @semNovidades.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sem novidades'**
+  String get semNovidades;
+
+  /// No description provided for @versaoDeDesenvolvimento.
+  ///
+  /// In pt, this message translates to:
+  /// **'Versão de desenvolvimento'**
+  String get versaoDeDesenvolvimento;
+
+  /// No description provided for @versaoInstalada.
+  ///
+  /// In pt, this message translates to:
+  /// **'instalada'**
+  String get versaoInstalada;
+
+  /// No description provided for @novidadesDestaVersao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Veja as novidades desta versão'**
+  String get novidadesDestaVersao;
+
+  /// No description provided for @versaoDesconhecida.
+  ///
+  /// In pt, this message translates to:
+  /// **'versão desconhecida'**
+  String get versaoDesconhecida;
+
+  /// No description provided for @atualizeEsteAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Atualize este aparelho'**
+  String get atualizeEsteAparelho;
+
+  /// No description provided for @aparelhosDaFamilia.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aparelhos da família'**
+  String get aparelhosDaFamilia;
+
+  /// No description provided for @aparelhosDaFamiliaSubtitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Todos os aparelhos de cada filho. Ao parear um aparelho, os outros do mesmo filho entram sozinhos quando ficarem online.'**
+  String get aparelhosDaFamiliaSubtitulo;
+
+  /// No description provided for @aguardandoAparelhoFicarOnline.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aguardando o aparelho ficar online'**
+  String get aguardandoAparelhoFicarOnline;
+
+  /// No description provided for @saiuDoControleParental.
+  ///
+  /// In pt, this message translates to:
+  /// **'Saiu do controle parental'**
+  String get saiuDoControleParental;
+
+  /// No description provided for @pendenteParearDiretoDica.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ele entra sozinho na próxima sincronização. Se não entrar (aparelho sem nuvem ou versão antiga), pareie direto.'**
+  String get pendenteParearDiretoDica;
+
+  /// No description provided for @nuncaSincronizou.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ainda não sincronizou'**
+  String get nuncaSincronizou;
+
+  /// No description provided for @antiBurlaDoResponsavel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Anti-Burla do responsável'**
+  String get antiBurlaDoResponsavel;
+
+  /// No description provided for @antiBurlaDoResponsavelExplicacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Este aparelho está no controle parental. Só o responsável desliga o Anti-Burla, com a senha dele.'**
+  String get antiBurlaDoResponsavelExplicacao;
+
+  /// No description provided for @desligarComSenhaDoResponsavel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desligar com a senha do responsável'**
+  String get desligarComSenhaDoResponsavel;
+
+  /// No description provided for @senhaDoResponsavel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Senha do responsável'**
+  String get senhaDoResponsavel;
+
+  /// No description provided for @janelaInicioIgualFim.
+  ///
+  /// In pt, this message translates to:
+  /// **'O início e o fim da janela de horário não podem ser iguais.'**
+  String get janelaInicioIgualFim;
+
+  /// No description provided for @familiaPessoasSubtitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pessoas e os aparelhos de cada uma · nuvem da família: {provedor}'**
+  String familiaPessoasSubtitulo(String provedor);
+
+  /// No description provided for @familiaPessoasSubtituloSemNuvem.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pessoas e os aparelhos de cada uma'**
+  String get familiaPessoasSubtituloSemNuvem;
+
+  /// No description provided for @familiaTituloPessoas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Família'**
+  String get familiaTituloPessoas;
+
+  /// No description provided for @convidarAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Convidar aparelho'**
+  String get convidarAparelho;
+
+  /// No description provided for @dependentes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Dependentes'**
+  String get dependentes;
+
+  /// No description provided for @responsaveis.
+  ///
+  /// In pt, this message translates to:
+  /// **'Responsáveis'**
+  String get responsaveis;
+
+  /// No description provided for @responsaveisDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Todos veem as mesmas pessoas e regras. Cada um destrava os aparelhos com a própria senha.'**
+  String get responsaveisDesc;
+
+  /// No description provided for @novaPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nova pessoa'**
+  String get novaPessoa;
+
+  /// No description provided for @pessoaResumo.
+  ///
+  /// In pt, this message translates to:
+  /// **'{n, plural, =0{Nenhum aparelho} =1{1 aparelho} other{{n} aparelhos}} · uso hoje {tempo}'**
+  String pessoaResumo(int n, String tempo);
+
+  /// No description provided for @alertasChip.
+  ///
+  /// In pt, this message translates to:
+  /// **'{n, plural, =1{1 alerta} other{{n} alertas}}'**
+  String alertasChip(int n);
+
+  /// No description provided for @tudoCerto.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tudo certo'**
+  String get tudoCerto;
+
+  /// No description provided for @alertasNovosBanner.
+  ///
+  /// In pt, this message translates to:
+  /// **'{n, plural, =1{1 alerta novo} other{{n} alertas novos}}'**
+  String alertasNovosBanner(int n);
+
+  /// No description provided for @verAlertas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ver alertas'**
+  String get verAlertas;
+
+  /// No description provided for @voceSufixo.
+  ///
+  /// In pt, this message translates to:
+  /// **'(você)'**
+  String get voceSufixo;
+
+  /// No description provided for @aparelhosSemPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aparelhos sem pessoa'**
+  String get aparelhosSemPessoa;
+
+  /// No description provided for @aparelhosSemPessoaDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mova cada aparelho para a pessoa que usa ele.'**
+  String get aparelhosSemPessoaDesc;
+
+  /// No description provided for @moverParaPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Mover para…'**
+  String get moverParaPessoa;
+
+  /// No description provided for @semPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sem pessoa'**
+  String get semPessoa;
+
+  /// No description provided for @desconectado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desconectado'**
+  String get desconectado;
+
+  /// No description provided for @reconectar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Reconectar'**
+  String get reconectar;
+
+  /// No description provided for @excluir.
+  ///
+  /// In pt, this message translates to:
+  /// **'Excluir'**
+  String get excluir;
+
+  /// No description provided for @excluirAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Excluir aparelho'**
+  String get excluirAparelho;
+
+  /// No description provided for @excluirAparelhoConfirmar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Excluir {nome} da lista? Para ele voltar, será preciso parear de novo.'**
+  String excluirAparelhoConfirmar(String nome);
+
+  /// No description provided for @nomeDaPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nome da pessoa'**
+  String get nomeDaPessoa;
+
+  /// No description provided for @nenhumDependenteAinda.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum dependente ainda. Crie uma pessoa e mova os aparelhos dela para cá, ou convide um aparelho.'**
+  String get nenhumDependenteAinda;
+
+  /// No description provided for @renomearPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Renomear pessoa'**
+  String get renomearPessoa;
+
+  /// No description provided for @excluirPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Excluir pessoa'**
+  String get excluirPessoa;
+
+  /// No description provided for @excluirPessoaConfirmar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Excluir {nome}? Os aparelhos voltam para “Aparelhos sem pessoa”; as regras continuam.'**
+  String excluirPessoaConfirmar(String nome);
+
+  /// No description provided for @papelDependente.
+  ///
+  /// In pt, this message translates to:
+  /// **'Dependente'**
+  String get papelDependente;
+
+  /// No description provided for @adicionarAparelhoDe.
+  ///
+  /// In pt, this message translates to:
+  /// **'Adicionar aparelho de {nome}'**
+  String adicionarAparelhoDe(String nome);
+
+  /// No description provided for @novaRegraPara.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nova regra para {nome}'**
+  String novaRegraPara(String nome);
+
+  /// No description provided for @aparelhosDaPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aparelhos'**
+  String get aparelhosDaPessoa;
+
+  /// No description provided for @regrasDe.
+  ///
+  /// In pt, this message translates to:
+  /// **'Regras de {nome}'**
+  String regrasDe(String nome);
+
+  /// No description provided for @criadaPor.
+  ///
+  /// In pt, this message translates to:
+  /// **'Criada por {nome}'**
+  String criadaPor(String nome);
+
+  /// No description provided for @nenhumAparelhoDaPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhum aparelho ainda. Adicione um aparelho ou mova um aparelho sem pessoa para cá.'**
+  String get nenhumAparelhoDaPessoa;
+
+  /// No description provided for @nenhumaRegraDaPessoa.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nenhuma regra para {nome} ainda.'**
+  String nenhumaRegraDaPessoa(String nome);
+
+  /// No description provided for @naoFoiPossivelCarregarPessoas.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não foi possível carregar as pessoas da família.'**
+  String get naoFoiPossivelCarregarPessoas;
+
+  /// No description provided for @convidarParaFamilia.
+  ///
+  /// In pt, this message translates to:
+  /// **'Convidar para a família'**
+  String get convidarParaFamilia;
+
+  /// No description provided for @conviteParaQuem.
+  ///
+  /// In pt, this message translates to:
+  /// **'Para quem é o aparelho?'**
+  String get conviteParaQuem;
+
+  /// No description provided for @conviteOutroResponsavel.
+  ///
+  /// In pt, this message translates to:
+  /// **'Outro responsável'**
+  String get conviteOutroResponsavel;
+
+  /// No description provided for @sairDaFamilia.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sair da família'**
+  String get sairDaFamilia;
+
+  /// No description provided for @sairDaFamiliaConfirmar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Este aparelho deixa de ser responsável: os outros responsáveis e os aparelhos da família são avisados e ele volta ao início (sem regras da família). Os outros responsáveis continuam cuidando da família.'**
+  String get sairDaFamiliaConfirmar;
+
+  /// No description provided for @conviteResponsavelAviso.
+  ///
+  /// In pt, this message translates to:
+  /// **'Quem entrar como responsável terá os mesmos poderes que você (convidar, aprovar, criar e afrouxar regras), menos tirar você da família.'**
+  String get conviteResponsavelAviso;
+
+  /// No description provided for @conviteSenhaPropria.
+  ///
+  /// In pt, this message translates to:
+  /// **'Sua senha de responsável'**
+  String get conviteSenhaPropria;
+
+  /// No description provided for @conviteSenhaPropriaDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Este convite é para entrar como responsável. Crie a sua própria senha (pelo menos 4 caracteres): ela destrava os aparelhos da família.'**
+  String get conviteSenhaPropriaDesc;
+
+  /// No description provided for @conviteGerar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Gerar convite'**
+  String get conviteGerar;
+
+  /// No description provided for @conviteComoUsar.
+  ///
+  /// In pt, this message translates to:
+  /// **'No aparelho novo, abra o Chronos, toque em \"Tenho um convite\", cole o link (ou leia o QR) e digite o código.'**
+  String get conviteComoUsar;
+
+  /// No description provided for @conviteCodigoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Código: diga em voz alta, não mande junto com o link'**
+  String get conviteCodigoTitulo;
+
+  /// No description provided for @conviteCopiarLink.
+  ///
+  /// In pt, this message translates to:
+  /// **'Copiar link'**
+  String get conviteCopiarLink;
+
+  /// No description provided for @conviteLinkCopiado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Link copiado'**
+  String get conviteLinkCopiado;
+
+  /// No description provided for @conviteValeAte.
+  ///
+  /// In pt, this message translates to:
+  /// **'Vale até {hora}'**
+  String conviteValeAte(String hora);
+
+  /// No description provided for @conviteVencido.
+  ///
+  /// In pt, this message translates to:
+  /// **'Este convite venceu. Gere outro.'**
+  String get conviteVencido;
+
+  /// No description provided for @conviteAguardandoPedido.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aguardando o aparelho pedir para entrar…'**
+  String get conviteAguardandoPedido;
+
+  /// No description provided for @convitePedidoTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pedido para entrar'**
+  String get convitePedidoTitulo;
+
+  /// No description provided for @convitePedidoDe.
+  ///
+  /// In pt, this message translates to:
+  /// **'{aparelho} quer entrar como aparelho de {pessoa}.'**
+  String convitePedidoDe(String aparelho, String pessoa);
+
+  /// No description provided for @convitePedidoResponsavel.
+  ///
+  /// In pt, this message translates to:
+  /// **'{aparelho} quer entrar como responsável (mesmos poderes que você).'**
+  String convitePedidoResponsavel(String aparelho);
+
+  /// No description provided for @conviteNomeDoAparelho.
+  ///
+  /// In pt, this message translates to:
+  /// **'Nome do aparelho'**
+  String get conviteNomeDoAparelho;
+
+  /// No description provided for @aprovar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aprovar'**
+  String get aprovar;
+
+  /// No description provided for @recusar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Recusar'**
+  String get recusar;
+
+  /// No description provided for @conviteAprovado.
+  ///
+  /// In pt, this message translates to:
+  /// **'{nome} entrou na família.'**
+  String conviteAprovado(String nome);
+
+  /// No description provided for @conviteRecusado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pedido recusado.'**
+  String get conviteRecusado;
+
+  /// No description provided for @conviteParearPelaRede.
+  ///
+  /// In pt, this message translates to:
+  /// **'Parear pela mesma rede (alternativa)'**
+  String get conviteParearPelaRede;
+
+  /// No description provided for @conviteSemDependentes.
+  ///
+  /// In pt, this message translates to:
+  /// **'Crie primeiro a pessoa para quem é o aparelho (Nova pessoa).'**
+  String get conviteSemDependentes;
+
+  /// No description provided for @pedidosParaEntrar.
+  ///
+  /// In pt, this message translates to:
+  /// **'{n, plural, =1{1 pedido para entrar na família} other{{n} pedidos para entrar na família}}'**
+  String pedidosParaEntrar(int n);
+
+  /// No description provided for @tenhoUmConvite.
+  ///
+  /// In pt, this message translates to:
+  /// **'Tenho um convite'**
+  String get tenhoUmConvite;
+
+  /// No description provided for @entrarComConvite.
+  ///
+  /// In pt, this message translates to:
+  /// **'Entrar na família com convite'**
+  String get entrarComConvite;
+
+  /// No description provided for @conviteLinkCampo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Link do convite'**
+  String get conviteLinkCampo;
+
+  /// No description provided for @conviteLinkHint.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cole o link que o responsável mandou'**
+  String get conviteLinkHint;
+
+  /// No description provided for @conviteCodigoCampo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Código de 8 dígitos'**
+  String get conviteCodigoCampo;
+
+  /// No description provided for @conviteLerQr.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ler o QR do convite'**
+  String get conviteLerQr;
+
+  /// No description provided for @enviarPedido.
+  ///
+  /// In pt, this message translates to:
+  /// **'Enviar pedido'**
+  String get enviarPedido;
+
+  /// No description provided for @conviteAguardandoAprovacao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Aguardando {nome} aprovar este aparelho…'**
+  String conviteAguardandoAprovacao(String nome);
+
+  /// No description provided for @conviteEntrou.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pronto! Este aparelho entrou na família.'**
+  String get conviteEntrou;
+
+  /// No description provided for @conviteEntrouDe.
+  ///
+  /// In pt, this message translates to:
+  /// **'Pronto! Este aparelho agora é de {pessoa}.'**
+  String conviteEntrouDe(String pessoa);
+
+  /// No description provided for @conviteFoiRecusado.
+  ///
+  /// In pt, this message translates to:
+  /// **'O responsável recusou o pedido.'**
+  String get conviteFoiRecusado;
+
+  /// No description provided for @cancelarPedido.
+  ///
+  /// In pt, this message translates to:
+  /// **'Cancelar pedido'**
+  String get cancelarPedido;
+
+  /// No description provided for @verPedido.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ver pedido'**
+  String get verPedido;
 }
 
 class _AppLocalizationsDelegate

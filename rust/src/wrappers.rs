@@ -120,6 +120,9 @@ fn read_cmdline(pid: u32) -> Vec<String> {
 pub fn cmdline_tokens(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let is_java = args.first().is_some_and(|a| normalize_identity(a).starts_with("java"));
+    let is_shell = args.first().is_some_and(|a| {
+        matches!(normalize_identity(a).as_str(), "bash" | "sh" | "dash" | "zsh")
+    });
     let mut skip_next = false;
     for arg in args.iter().skip(1).take(12) {
         if skip_next {
@@ -127,8 +130,10 @@ pub fn cmdline_tokens(args: &[String]) -> Vec<String> {
             continue;
         }
         if arg.starts_with('-') {
-            // Flags whose value is not the program (classpaths, options).
-            skip_next = matches!(arg.as_str(), "-cp" | "-classpath" | "--class-path" | "-m" | "-c" | "-e");
+            // Flags whose value is not the program (classpaths, options, shell `-c` / `-lc`).
+            let is_shell_cmd_flag = is_shell && !arg.starts_with("--") && arg.contains('c');
+            skip_next = is_shell_cmd_flag
+                || matches!(arg.as_str(), "-cp" | "-classpath" | "--class-path" | "-m" | "-c" | "-e");
             if let Some(v) = arg.strip_prefix("-Dminecraft.launcher.brand=") {
                 out.push(normalize_identity(v));
             }

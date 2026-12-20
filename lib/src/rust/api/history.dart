@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'simple.dart';
 
-// These functions are ignored because they are not marked as `pub`: `default_export_dir`, `escape_csv_field`, `export_history_to_dir`, `home_dir`, `unique_csv_path`
+// These functions are ignored because they are not marked as `pub`: `default_export_dir`, `escape_csv_field`, `export_history_to_dir`, `unique_csv_path`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`
 
 Future<ActionFeedback> exportHistoryCsv({required int days}) =>

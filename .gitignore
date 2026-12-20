@@ -54,11 +54,17 @@ app.*.map.json
 *.p12
 .env
 .env.*
+scripts/vm-windows.env
+# Chronos: OAuth client IDs of the cloud sync providers (S3); see rust/cloud_clients.example.json
+rust/cloud_clients.json
 
 # Chronos: generated extension packages (rebuilt by ExtensionPackager)
 *.crx
 *.xpi
 update.xml
+dist/
+test_e2e/extensions/node_modules/
+
 
 # Chronos: local databases / scratch
 *.db
@@ -73,23 +79,15 @@ Pasted image*.png
 CLAUDE.md
 AGENTS.md
 GEMINI.md
-docs/handoff.md
+docs/
+
+# Restos de scp que faltou o ":" (cópias acidentais com o nome do destino)
+/daniel@*
+/64dgeext.ps1
+
+# Ferramentas de agente (como o CLAUDE.md/AGENTS.md, que já ficam fora)
+.agents/
+skills-lock.json
+scripts/agy-settings.json
+scripts/agy-usage.py
 scripts/claude-reload-hook.sh
-docs/handoff-pill.md
-docs/handoff-censor.md
-docs/handoff-nav.md
-docs/handoff-tick.md
-docs/handoff-firefox-update.md
-docs/handoff-censor-next.md
-docs/handoff-platform.md
-docs/handoff-contract.md
-docs/handoff-whitelist.md
-docs/handoff-censor-fp.md
-docs/handoff-next.md
-docs/handoff-sync.md
-docs/handoff-gray.md
-docs/handoff-perf.md
-docs/handoff-guest.md
-docs/handoff-guest-next.md
-docs/handoff-settings.md
-docs/handoff-winddown.md

@@ -22,6 +22,9 @@ Future<ActionFeedback> saveAdultFilter({required AdultFilterDto filter}) =>
 List<AdultAttemptDto> getAdultAttempts({required int limit}) =>
     RustLib.instance.api.crateApiAdultGetAdultAttempts(limit: limit);
 
+Future<void> logAdultAttempt({required String url, required String kind}) =>
+    RustLib.instance.api.crateApiAdultLogAdultAttempt(url: url, kind: kind);
+
 List<DnsProviderDto> getDnsProviders() =>
     RustLib.instance.api.crateApiAdultGetDnsProviders();
 
@@ -58,6 +61,15 @@ bool screenAiSupported() =>
 /// Last screen alert (the app shows a full-screen cover when `seq` changes).
 ScreenAlertDto getScreenAlert() =>
     RustLib.instance.api.crateApiAdultGetScreenAlert();
+
+/// ADULT-1: o host/URL está na lista +18 do núcleo (sementes + lista completa)? Não olha
+/// ligado/desligado nem a lista de permitidos (quem chama decide). Síncrono: é só uma consulta em memória.
+bool adultIsListedDomain({required String host}) =>
+    RustLib.instance.api.crateApiAdultAdultIsListedDomain(host: host);
+
+/// ADULT-1b: caminho de `adult_domains.txt` quando existe e não está vazio (`None` caso contrário).
+String? adultDomainListPath() =>
+    RustLib.instance.api.crateApiAdultAdultDomainListPath();
 
 class AdultAttemptDto {
   final PlatformInt64 atUtc;
@@ -241,17 +253,23 @@ class ScreenAlertDto {
   final PlatformInt64 seq;
   final PlatformInt64 atMs;
 
-  /// `adult` (+18 on screen) or `app` (blocked app closed)
+  /// `adult` (+18 on screen), `app` (blocked app closed), `site` (blocked site tab closed), or `breath` (breath pause before opening)
   final String kind;
 
-  /// Window class (adult) or app name (app)
+  /// Window class (adult) or app/rule display name (app/breath)
   final String name;
 
   /// For `app`: quota | window | forced | penalty | leisure
   final String reason;
 
-  /// Hyprland window address (for `adult`, e.g. `0x55...`) so the user can close it.
+  /// Hyprland window address (for `adult` or `breath`, e.g. `0x55...`) so the user can close it.
   final String address;
+
+  /// Matched rule `entity_id` (for `app` or `breath`).
+  final String entityId;
+
+  /// Countdown seconds when `kind == "breath"`.
+  final PlatformInt64 breathSeconds;
 
   const ScreenAlertDto({
     required this.seq,
@@ -260,6 +278,8 @@ class ScreenAlertDto {
     required this.name,
     required this.reason,
     required this.address,
+    required this.entityId,
+    required this.breathSeconds,
   });
 
   @override
@@ -269,7 +289,9 @@ class ScreenAlertDto {
       kind.hashCode ^
       name.hashCode ^
       reason.hashCode ^
-      address.hashCode;
+      address.hashCode ^
+      entityId.hashCode ^
+      breathSeconds.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -281,5 +303,7 @@ class ScreenAlertDto {
           kind == other.kind &&
           name == other.name &&
           reason == other.reason &&
-          address == other.address;
+          address == other.address &&
+          entityId == other.entityId &&
+          breathSeconds == other.breathSeconds;
 }

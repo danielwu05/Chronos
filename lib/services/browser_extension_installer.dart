@@ -1,13 +1,22 @@
 import 'package:chronos_app/platform/platform_services.dart';
+import 'package:chronos_app/platform/windows_platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'package:chronos_app/services/chronos_guard_service.dart';
+import 'package:chronos_app/src/rust/api/simple.dart';
 import 'app_profile.dart';
+import 'browser_extension_guard.dart';
 import 'package:chronos_app/services/extension_packager.dart';
 
 export 'package:chronos_app/platform/platform_services.dart' show DetectedBrowser;
+
+/// Intervalo entre reparos automáticos que não resolveram (F-6 W, 15/12).
+const Duration kAutoRepairBackoff = Duration(minutes: 10);
 
 class BrowserInstallResult {
   final bool success;
@@ -55,32 +64,128 @@ class BrowserExtensionInstaller {
 
   static Future<BrowserInstallReport>? _inFlightInstall;
 
-  static String getExtensionAbsolutePath() => getCanonicalExtensionDir();
+  static const String chromeWebStoreUrl =
+      'https://chromewebstore.google.com/detail/chronos-focus-engine/jmbcpjljbgjabggbblfajojeahficjgi';
+  static const String edgeAddonsUrl =
+      'https://microsoftedge.microsoft.com/addons/detail/chronos-focus-engine/jmbcpjljbgjabggbblfajojeahficjgi';
 
-  static String getChromeExtensionDir() {
-    final root = ExtensionPackager.findProjectRoot();
-    if (root != null) {
-      final candidate = '$root/chronos_extension';
-      if (File('$candidate/manifest.json').existsSync()) return candidate;
+  static Future<bool> openChromeWebStore() =>
+      PlatformServices.current.openUrl(chromeWebStoreUrl);
+
+  static Future<bool> openEdgeAddons() =>
+      PlatformServices.current.openUrl(edgeAddonsUrl);
+
+  static String resolveUserHome([String? homeOverride]) {
+    if (homeOverride != null && homeOverride.isNotEmpty) return homeOverride;
+    final win = ChronosGuardService.resolveWindowsServices();
+    final winEnv = win.envOverride;
+    if (winEnv != null) {
+      final userProfile = winEnv['USERPROFILE'] ?? winEnv['APPDATA'];
+      if (userProfile != null && userProfile.isNotEmpty) return userProfile;
     }
-    return getCanonicalExtensionDir();
+    if (Platform.isWindows || ChronosGuardService.isWindows) {
+      return Platform.environment['USERPROFILE'] ??
+          Platform.environment['APPDATA'] ??
+          Directory.current.path;
+    }
+    return Platform.environment['HOME'] ?? '/tmp';
   }
 
-  static String getFirefoxExtensionDir() {
+  static String normalizePathForPlatform(
+    String path, {
+    @visibleForTesting bool? isWindowsOverride,
+  }) {
+    final isWin = isWindowsOverride ?? Platform.isWindows;
+    if (!isWin) return path;
+    return path.replaceAll('/', r'\');
+  }
+
+  static String getExtensionAbsolutePath() => getCanonicalExtensionDir();
+
+  static Future<void> prepareUnpackedExtension({
+    String? homeOverride,
+    String? localAppDataOverride,
+    bool? isWindowsOverride,
+  }) async {
+    await ExtensionPackager.prepareUnpackedExtension(
+      homeDirOverride: homeOverride,
+      localAppDataOverride: localAppDataOverride,
+      isWindowsOverride: isWindowsOverride ?? (Platform.isWindows || ChronosGuardService.isWindows),
+    );
+  }
+
+  static bool _unpackedDirHasValidKey(String dirPath) {
+    final sep = dirPath.startsWith('/') ? '/' : r'\';
+    final manFile = File('$dirPath${sep}manifest.json');
+    if (!manFile.existsSync()) return false;
+    try {
+      final decoded = jsonDecode(manFile.readAsStringSync());
+      if (decoded is! Map) return false;
+      final key = decoded['key']?.toString() ?? '';
+      if (key.isEmpty) return false;
+      return ExtensionPackager.extensionIdFromPublicKey(key) ==
+          ExtensionPackager.defaultChromeExtensionId;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static String getChromeExtensionDir({
+    String? homeOverride,
+    String? localAppDataOverride,
+    bool? isWindowsOverride,
+  }) =>
+      getCanonicalExtensionDir(
+        homeOverride: homeOverride,
+        localAppDataOverride: localAppDataOverride,
+        isWindowsOverride: isWindowsOverride,
+      );
+
+  static String getFirefoxExtensionDir({String? homeOverride}) {
     final root = ExtensionPackager.findProjectRoot();
     if (root != null) {
       final candidate = '$root/chronos_extension_firefox';
-      if (File('$candidate/manifest.json').existsSync()) return candidate;
+      if (File('$candidate/manifest.json').existsSync()) {
+        return normalizePathForPlatform(candidate);
+      }
     }
-    final home = Platform.environment['HOME'] ?? '/tmp';
+    final home = resolveUserHome(homeOverride);
+    if (Platform.isWindows || ChronosGuardService.isWindows) {
+      final dirs = WindowsPlatformServices.resolveBaseDirs(homeOverride: home);
+      return WindowsPlatformServices.joinPath(dirs.localAppData, r'chronos\firefox_extension_stage');
+    }
     return '$home/.local/share/chronos/firefox_extension_stage';
   }
 
-  static String getCanonicalExtensionDir() {
-    final home = Platform.environment['HOME'] ?? '/tmp';
-    final canonical = '$home/.local/share/chronos/extension';
-    if (File('$canonical/manifest.json').existsSync()) return canonical;
-    return getChromeExtensionDir();
+  static String getCanonicalExtensionDir({
+    String? homeOverride,
+    String? localAppDataOverride,
+    bool? isWindowsOverride,
+  }) {
+    final isWin = isWindowsOverride ?? (Platform.isWindows || ChronosGuardService.isWindows);
+    final home = resolveUserHome(homeOverride);
+    final canonical = ExtensionPackager.resolveCanonicalUnpackedDir(
+      homeDirOverride: home,
+      localAppDataOverride: localAppDataOverride,
+      isWindowsOverride: isWin,
+    );
+    if (!_unpackedDirHasValidKey(canonical)) {
+      ExtensionPackager.prepareUnpackedExtensionSync(
+        homeDirOverride: home,
+        localAppDataOverride: localAppDataOverride,
+        isWindowsOverride: isWin,
+      );
+    }
+    final sep = canonical.startsWith('/') ? '/' : r'\';
+    if (File('$canonical${sep}manifest.json').existsSync()) return canonical;
+    final root = ExtensionPackager.findProjectRoot();
+    if (root != null) {
+      final fallback = '$root/chronos_extension';
+      if (File('$fallback/manifest.json').existsSync()) {
+        return normalizePathForPlatform(fallback, isWindowsOverride: isWin);
+      }
+    }
+    return canonical;
   }
 
   /// Legacy unpacked SHA-256 -> Chrome a..p ID helper preserved for diagnostics.
@@ -88,20 +193,34 @@ class BrowserExtensionInstaller {
     return extensionId;
   }
 
-  static Future<List<DetectedBrowser>> detectBrowsers({String? homeOverride}) =>
-      detectInstalledBrowsers(homeOverride: homeOverride);
+  static Future<List<DetectedBrowser>> detectBrowsers({
+    String? homeOverride,
+    WindowsPlatformServices? windowsServicesOverride,
+  }) =>
+      detectInstalledBrowsers(
+        homeOverride: homeOverride,
+        windowsServicesOverride: windowsServicesOverride,
+      );
 
-  /// Detects native and Flatpak browsers via the active [PlatformServices].
+  /// Detects native and Flatpak browsers via the active [PlatformServices] or [windowsServicesOverride].
   static Future<List<DetectedBrowser>> detectInstalledBrowsers({
     String? homeOverride,
     String? flatpakListOutputOverride,
     bool skipBinaryCheckForTest = false,
-  }) =>
-      PlatformServices.current.detectInstalledBrowsers(
+    WindowsPlatformServices? windowsServicesOverride,
+  }) {
+    if (windowsServicesOverride != null) {
+      return windowsServicesOverride.detectInstalledBrowsers(
         homeOverride: homeOverride,
-        flatpakListOutputOverride: flatpakListOutputOverride,
         skipBinaryCheckForTest: skipBinaryCheckForTest,
       );
+    }
+    return PlatformServices.current.detectInstalledBrowsers(
+      homeOverride: homeOverride,
+      flatpakListOutputOverride: flatpakListOutputOverride,
+      skipBinaryCheckForTest: skipBinaryCheckForTest,
+    );
+  }
 
   static File _userRemovedFlagFile(String home) =>
       File('$home/.local/share/chronos/.extension_removed_by_user');
@@ -160,8 +279,34 @@ class BrowserExtensionInstaller {
   /// Chromium-based browser. Firefox needs nothing: its policy already allows private windows.
   /// Returns the browsers that were opened.
   /// [skip]: browser ids (chrome, chromium, brave) whose extension already has access.
-  static Future<List<String>> openIncognitoPermissionPages({Set<String> skip = const {}}) async {
+  static Future<List<String>> openIncognitoPermissionPages({
+    Set<String> skip = const {},
+    WindowsPlatformServices? windowsServices,
+    @visibleForTesting Future<void> Function(String exe, List<String> args)? processStarterOverride,
+  }) async {
     final opened = <String>[];
+    if (Platform.isWindows || ChronosGuardService.isWindows) {
+      final win = ChronosGuardService.resolveWindowsServices(windowsServices);
+      final browsers = await win.detectInstalledBrowsers();
+      for (final b in browsers) {
+        if (b.family != 'chromium' || skip.contains(b.id) || b.executable.isEmpty) {
+          continue;
+        }
+        final scheme = b.id == 'edge'
+            ? 'edge'
+            : (b.id == 'brave' ? 'brave' : 'chrome');
+        final url = '$scheme://extensions/?id=$extensionId';
+        try {
+          if (processStarterOverride != null) {
+            await processStarterOverride(b.executable, [url]);
+          } else {
+            await Process.start(b.executable, [url], mode: ProcessStartMode.detached);
+          }
+          opened.add(b.name);
+        } catch (_) {}
+      }
+      return opened;
+    }
     const targets = <String, (List<String>, String, String)>{
       'Google Chrome': (['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome'], 'chrome', 'chrome'),
       'Chromium': (['/usr/bin/chromium'], 'chrome', 'chromium'),
@@ -189,6 +334,7 @@ class BrowserExtensionInstaller {
     if (ChronosProfile.isDev) {
       return BrowserInstallResult(success: false, browsers: const [], extensionPath: '', extensionId: extensionId, message: ChronosProfile.devUnavailableMessage);
     }
+    BrowserExtensionGuard.markInstallStarted();
     if (forceMandatory || isAntiCheatActive) {
       await clearUserRemovedExtensionFlag(homeOverride: homeOverride);
     }
@@ -196,6 +342,7 @@ class BrowserExtensionInstaller {
     final report = await installAllAutomatically(
       launchWithExtension: launchWithExtension,
       forceMandatory: forceMandatory || isAntiCheatActive,
+      antiCheatActiveOverride: isAntiCheatActive ? true : null,
       homeOverride: homeOverride,
     );
     final browsers = await detectInstalledBrowsers(
@@ -216,6 +363,7 @@ class BrowserExtensionInstaller {
   static Future<BrowserInstallReport> installAllAutomatically({
     bool launchWithExtension = false,
     bool forceMandatory = false,
+    bool? antiCheatActiveOverride,
     String? homeOverride,
   }) async {
     if (ChronosProfile.isDev) {
@@ -232,6 +380,7 @@ class BrowserExtensionInstaller {
 
     final future = _installAllAutomaticallyImpl(
       launchWithExtension: launchWithExtension,
+      antiCheatActiveOverride: antiCheatActiveOverride,
       homeOverride: homeOverride,
     );
     if (homeOverride == null) {
@@ -248,17 +397,40 @@ class BrowserExtensionInstaller {
 
   static Future<BrowserInstallReport> _installAllAutomaticallyImpl({
     bool launchWithExtension = false,
+    bool? antiCheatActiveOverride,
     String? homeOverride,
   }) async {
-    final home = homeOverride ?? Platform.environment['HOME'] ?? '/tmp';
-    final pkg = await ExtensionPackager.packageAll(homeDirOverride: homeOverride);
+    final isWin = Platform.isWindows || ChronosGuardService.isWindows;
+    final home = resolveUserHome(homeOverride);
+    final pkg = await ExtensionPackager.packageAll(
+      homeDirOverride: home,
+      isWindowsOverride: isWin,
+      antiCheatActiveOverride: antiCheatActiveOverride,
+    );
     if (!pkg.success) {
       return BrowserInstallReport(
         success: false,
         message: pkg.message,
         configuredBrowsers: const [],
-        chromeExtensionPath: getCanonicalExtensionDir(),
-        firefoxExtensionPath: getFirefoxExtensionDir(),
+        chromeExtensionPath: getCanonicalExtensionDir(
+          homeOverride: homeOverride,
+          isWindowsOverride: isWin,
+        ),
+        firefoxExtensionPath: getFirefoxExtensionDir(homeOverride: homeOverride),
+      );
+    }
+
+    if (isWin) {
+      final canonicalDir = ExtensionPackager.resolveCanonicalUnpackedDir(
+        homeDirOverride: home,
+        isWindowsOverride: true,
+      );
+      return BrowserInstallReport(
+        success: true,
+        message: pkg.message,
+        configuredBrowsers: const [],
+        chromeExtensionPath: canonicalDir,
+        firefoxExtensionPath: getFirefoxExtensionDir(homeOverride: homeOverride),
       );
     }
 
@@ -298,6 +470,7 @@ class BrowserExtensionInstaller {
           extCrxPath,
           pkg.version,
           homeOverride: homeOverride,
+          resolvedExtensionId: pkg.extensionId,
         );
         configured.add(browser.name);
       } else if (browser.family == 'firefox') {
@@ -375,7 +548,9 @@ class BrowserExtensionInstaller {
     String crxPath,
     String version, {
     String? homeOverride,
+    String? resolvedExtensionId,
   }) async {
+    final targetId = resolvedExtensionId ?? extensionId;
     final extDir = Directory('${browser.configDir}/External Extensions');
     final cfgExists = Directory(browser.configDir).existsSync();
     if (!cfgExists && !browser.isConfigured && homeOverride != null) {
@@ -384,10 +559,23 @@ class BrowserExtensionInstaller {
     try {
       await extDir.create(recursive: true);
       for (final staleId in _staleExternalIds) {
+        if (staleId == targetId) continue;
         final staleFile = File('${extDir.path}/$staleId.json');
         if (staleFile.existsSync()) await staleFile.delete();
       }
-      final validDescriptor = File('${extDir.path}/$extensionId.json');
+      // Remove any older Chronos descriptor whose ID no longer matches targetId.
+      for (final entity in extDir.listSync()) {
+        if (entity is! File || !entity.path.endsWith('.json')) continue;
+        final base = entity.uri.pathSegments.lastWhere((s) => s.isNotEmpty, orElse: () => '');
+        if (base == '$targetId.json') continue;
+        try {
+          final content = entity.readAsStringSync();
+          if (content.contains('chronos_extension.crx') || content.contains('chronos.crx')) {
+            await entity.delete();
+          }
+        } catch (_) {}
+      }
+      final validDescriptor = File('${extDir.path}/$targetId.json');
       await validDescriptor.writeAsString(
         const JsonEncoder.withIndent('  ').convert({
           'external_crx': crxPath,
@@ -469,7 +657,11 @@ class BrowserExtensionInstaller {
       PlatformServices.current.policyPathForBrowser(browser);
 
   /// Resolves the highest expected Chronos extension version from local packaging metadata or source manifest.
-  static String getExpectedExtensionVersion({String? homeOverride}) {
+  static String getExpectedExtensionVersion({
+    String? homeOverride,
+    String? projectRootOverride,
+    String? guardConfPathOverride,
+  }) {
     final home = homeOverride ?? Platform.environment['HOME'] ?? '/tmp';
     String best = '1.1.0';
 
@@ -490,8 +682,14 @@ class BrowserExtensionInstaller {
       } catch (_) {}
     }
 
-    final root = ExtensionPackager.findProjectRoot();
+    final root = projectRootOverride ?? ExtensionPackager.findProjectRoot();
     if (root != null) {
+      final pubVer = ExtensionPackager.readPubspecVersion(root);
+      if (pubVer != null) {
+        try {
+          consider(ExtensionPackager.extensionVersionFromAppVersion(pubVer));
+        } catch (_) {}
+      }
       final srcMan = File('$root/chronos_extension/manifest.json');
       if (srcMan.existsSync()) {
         try {
@@ -508,7 +706,7 @@ class BrowserExtensionInstaller {
       }
     }
 
-    final guardConf = File('/usr/local/share/chronos/guard.conf');
+    final guardConf = File(guardConfPathOverride ?? '/usr/local/share/chronos/guard.conf');
     if (guardConf.existsSync()) {
       try {
         final content = guardConf.readAsStringSync();
@@ -627,7 +825,7 @@ class BrowserExtensionInstaller {
         if (!isBrowserProcessRunning(browser)) break;
       }
 
-      final parts = browser.executable.split(' ').where((s) => s.isNotEmpty).toList();
+      final parts = splitExecutableAndArgs(browser.executable);
       if (parts.isEmpty) return false;
       await Process.start(
         parts.first,
@@ -638,6 +836,28 @@ class BrowserExtensionInstaller {
     } catch (_) {
       return false;
     }
+  }
+
+  /// Splits command line respecting quoted paths or Windows paths with spaces like `C:\Program Files\...`.
+  static List<String> splitExecutableAndArgs(String executable) {
+    final trimmed = executable.trim();
+    if (trimmed.isEmpty) return const [];
+    if (File(trimmed).existsSync()) return [trimmed];
+    if (trimmed.startsWith('"')) {
+      final endQuote = trimmed.indexOf('"', 1);
+      if (endQuote > 0) {
+        final exe = trimmed.substring(1, endQuote);
+        final rest = trimmed.substring(endQuote + 1).trim();
+        return [exe, ...rest.split(' ').where((s) => s.isNotEmpty)];
+      }
+    }
+    final m = RegExp(r'^([a-zA-Z]:\\[^\t\r\n]+\.exe)(.*)$').firstMatch(trimmed);
+    if (m != null) {
+      final exe = m.group(1)!;
+      final rest = m.group(2)?.trim() ?? '';
+      return [exe, ...rest.split(' ').where((s) => s.isNotEmpty)];
+    }
+    return trimmed.split(' ').where((s) => s.isNotEmpty).toList();
   }
 
   /// Inspects all profiles (`Default`, `Profile *`, etc.) inside [configDir] for outdated,
@@ -694,8 +914,21 @@ class BrowserExtensionInstaller {
         if (decoded is! Map) continue;
         final settings = decoded['extensions']?['settings'];
         if (settings is! Map) continue;
-        final item = settings[extensionId];
-        if (item is! Map) continue;
+        Map? item = settings[extensionId] as Map?;
+        if (item == null) {
+          for (final entry in settings.entries) {
+            final val = entry.value;
+            if (val is Map) {
+              final name = val['manifest']?['name']?.toString() ?? '';
+              final p = val['path']?.toString() ?? '';
+              if (name.contains('Chronos Focus') || p.toLowerCase().contains('chronos')) {
+                item = val;
+                break;
+              }
+            }
+          }
+        }
+        if (item == null) continue;
 
         hasAnyEntry = true;
         final state = item['state'];
@@ -827,15 +1060,25 @@ class BrowserExtensionInstaller {
     String? policyPathOverride,
     String? sysCaPathOverride,
     String? sysPacPathOverride,
+    bool? isWindowsOverride,
   }) {
     bool proxyHealthy = false;
     bool hasAddonLoaded = false;
     String? addonVersion;
 
+    final isWindows = isWindowsOverride ??
+        (Platform.isWindows ||
+            ChronosGuardService.isWindows ||
+            browser.executable.endsWith('.exe') ||
+            browser.executable.contains(r'\'));
+    final services = isWindows
+        ? ChronosGuardService.resolveWindowsServices()
+        : PlatformServices.current;
+
     final polPath = policyPathOverride ??
         (homeOverride != null
-            ? '$homeOverride${_resolvePolicyPath(browser) ?? '/etc/firefox/policies/policies.json'}'
-            : (_resolvePolicyPath(browser) ?? '/etc/firefox/policies/policies.json'));
+            ? '$homeOverride${services.policyPathForBrowser(browser) ?? (isWindows ? r'\distribution\policies.json' : '/etc/firefox/policies/policies.json')}'
+            : (services.policyPathForBrowser(browser) ?? (isWindows ? r'C:\Program Files\Mozilla Firefox\distribution\policies.json' : '/etc/firefox/policies/policies.json')));
     final caPath = sysCaPathOverride ??
         (homeOverride != null
             ? '$homeOverride/usr/local/share/chronos/chronos-proxy-ca.crt'
@@ -855,7 +1098,7 @@ class BrowserExtensionInstaller {
       } catch (_) {}
     }
 
-    final cfgDirs = PlatformServices.current.firefoxConfigDirsFor(browser, homeOverride: homeOverride);
+    final cfgDirs = services.firefoxConfigDirsFor(browser, homeOverride: homeOverride);
     for (final dirPath in cfgDirs) {
       final cfgRoot = Directory(dirPath);
       if (!cfgRoot.existsSync()) continue;
@@ -863,7 +1106,12 @@ class BrowserExtensionInstaller {
         final extJsonCandidates = <File>[
           File('${cfgRoot.path}/extensions.json'),
           for (final entry in cfgRoot.listSync())
-            if (entry is Directory) File('${entry.path}/extensions.json'),
+            if (entry is Directory) ...[
+              File('${entry.path}/extensions.json'),
+              if (entry.path.toLowerCase().endsWith('profiles'))
+                for (final sub in entry.listSync())
+                  if (sub is Directory) File('${sub.path}/extensions.json'),
+            ],
         ];
         for (final extJson in extJsonCandidates) {
           if (!extJson.existsSync()) continue;
@@ -916,6 +1164,146 @@ class BrowserExtensionInstaller {
         sysPacPathOverride: sysPacPathOverride,
       ).proxyHealthy;
 
+  static String? _reportKeyForBrowser(DetectedBrowser browser) {
+    final id = browser.id.toLowerCase();
+    final name = browser.name.toLowerCase();
+    final exe = browser.executable.toLowerCase();
+    if (browser.family == 'firefox' || id.contains('firefox')) return 'firefox';
+    if (id.contains('edge') || name.contains('edge') || exe.contains('msedge')) return 'edge';
+    if (id.contains('brave') || name.contains('brave')) return 'brave';
+    if (id.contains('opera') || name.contains('opera')) return 'opera';
+    if (id.contains('vivaldi') || name.contains('vivaldi')) return 'vivaldi';
+    if (id.contains('chromium') || name.contains('chromium')) return 'chromium';
+    if (id.contains('chrome') || name.contains('chrome')) return 'chrome';
+    return null;
+  }
+
+  static String _displayNameForReportKey(String key) {
+    switch (key.toLowerCase()) {
+      case 'chrome':
+        return 'Chrome';
+      case 'chromium':
+        return 'Chromium';
+      case 'brave':
+        return 'Brave';
+      case 'edge':
+        return 'Microsoft Edge';
+      case 'opera':
+        return 'Opera';
+      case 'vivaldi':
+        return 'Vivaldi';
+      case 'firefox':
+        return 'Firefox';
+      default:
+        return key;
+    }
+  }
+
+  /// Reads `{ browser -> ver }` from `extension_reports.json` (and live Rust reports when available).
+  static Map<String, String> readReportedExtensionVersions({
+    String? reportsPathOverride,
+    String? homeOverride,
+  }) {
+    final out = <String, String>{};
+    if (reportsPathOverride != null) {
+      final f = File(reportsPathOverride);
+      if (!f.existsSync()) return out;
+      try {
+        final decoded = jsonDecode(f.readAsStringSync());
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (v is Map) {
+              final ver = v['ver']?.toString().trim() ?? '';
+              if (ver.isNotEmpty) out[k.toString().toLowerCase()] = ver;
+            }
+          });
+        }
+      } catch (_) {}
+      return out;
+    }
+
+    try {
+      for (final r in getExtensionReports()) {
+        final ver = r.version.trim();
+        if (ver.isNotEmpty) {
+          out[r.browser.trim().toLowerCase()] = ver;
+        }
+      }
+    } catch (_) {}
+
+    final home = resolveUserHome(homeOverride);
+    final profileDir = ChronosProfile.isDev ? 'chronos_dev' : 'chronos';
+    final candidates = <String>[
+      if (ChronosGuardService.isWindows)
+        WindowsPlatformServices.joinPath(
+          ExtensionPackager.resolveDataDir(homeDirOverride: home, isWindowsOverride: true),
+          'extension_reports.json',
+        ),
+      '$home/.local/share/$profileDir/extension_reports.json',
+    ];
+    for (final path in candidates) {
+      final f = File(path);
+      if (!f.existsSync()) continue;
+      try {
+        final decoded = jsonDecode(f.readAsStringSync());
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (v is Map) {
+              final ver = v['ver']?.toString().trim() ?? '';
+              final key = k.toString().toLowerCase();
+              if (ver.isNotEmpty && !out.containsKey(key)) {
+                out[key] = ver;
+              }
+            }
+          });
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  /// Returns browsers whose live reported version in `extension_reports.json` differs from [packagedVersionOverride].
+  static List<({String browserKey, String displayName, String reportedVersion, String packagedVersion})>
+      findOutdatedReportedBrowsers({
+    String? packagedVersionOverride,
+    Map<String, String>? reportedVersionsOverride,
+    String? reportsPathOverride,
+    String? homeOverride,
+    String? projectRootOverride,
+    String? guardConfPathOverride,
+    bool? isAndroidOverride,
+  }) {
+    if (isAndroidOverride ?? Platform.isAndroid) return const [];
+    final packaged = (packagedVersionOverride ??
+            getExpectedExtensionVersion(
+              homeOverride: homeOverride,
+              projectRootOverride: projectRootOverride,
+              guardConfPathOverride: guardConfPathOverride,
+            ))
+        .trim();
+    if (packaged.isEmpty) return const [];
+    final reports = reportedVersionsOverride ??
+        readReportedExtensionVersions(
+          reportsPathOverride: reportsPathOverride,
+          homeOverride: homeOverride,
+        );
+    if (reports.isEmpty) return const [];
+    final outdated = <({String browserKey, String displayName, String reportedVersion, String packagedVersion})>[];
+    reports.forEach((key, reportedVer) {
+      final clean = reportedVer.trim();
+      if (clean.isEmpty) return;
+      if (ExtensionPackager.compareVersions(clean, packaged) != 0) {
+        outdated.add((
+          browserKey: key,
+          displayName: _displayNameForReportKey(key),
+          reportedVersion: clean,
+          packagedVersion: packaged,
+        ));
+      }
+    });
+    return outdated;
+  }
+
   /// Summarizes truthful installation state, label, and optional pending hint for UI chips.
   static ({bool installed, String statusLabel, String? pendingMessage}) describeBrowserStatus(
     DetectedBrowser browser, {
@@ -923,10 +1311,122 @@ class BrowserExtensionInstaller {
     String? policyPathOverride,
     String? sysCaPathOverride,
     String? sysPacPathOverride,
+    bool? isWindowsOverride,
+    ChronosGuardStatus? guardStatus,
+    bool? hasSignedFirefoxXpiOverride,
+    String? expectedVersionOverride,
+    Map<String, String>? reportedVersionsOverride,
   }) {
-    final isChrome =
-        browser.executable.contains('google-chrome') || browser.id.contains('google-chrome');
+    final isWindows = isWindowsOverride ?? ChronosGuardService.isWindows;
+    final expectedVer = expectedVersionOverride ??
+        getExpectedExtensionVersion(homeOverride: homeOverride);
+    final reports = reportedVersionsOverride ??
+        (!Platform.environment.containsKey('FLUTTER_TEST') &&
+                expectedVersionOverride == null &&
+                homeOverride == null
+            ? readReportedExtensionVersions()
+            : const <String, String>{});
+    final reportKey = _reportKeyForBrowser(browser);
+    final reportedVer = reportKey != null ? reports[reportKey] : null;
+    if (reportedVer != null &&
+        reportedVer.trim().isNotEmpty &&
+        ExtensionPackager.compareVersions(reportedVer, expectedVer) != 0) {
+      return (
+        installed: false,
+        statusLabel: tr.desatualizada,
+        pendingMessage: tr.extensaoDesatualizadaNoVersao(browser.name, reportedVer, expectedVer),
+      );
+    }
+    final isChrome = browser.id.contains('chrome') ||
+        browser.executable.contains('google-chrome') ||
+        browser.id.contains('google-chrome');
+    final isEdge = browser.id.contains('edge') || browser.name.toLowerCase().contains('edge');
     final isFirefox = browser.family == 'firefox';
+
+    if (isWindows) {
+      if (isFirefox) {
+        final ff = inspectFirefoxStatus(
+          browser,
+          homeOverride: resolveUserHome(homeOverride),
+          policyPathOverride: policyPathOverride,
+          sysCaPathOverride: sysCaPathOverride,
+          sysPacPathOverride: sysPacPathOverride,
+          isWindowsOverride: true,
+        );
+        if (ff.hasAddonLoaded) {
+          return (
+            installed: true,
+            statusLabel: tr.extensaoAtiva,
+            pendingMessage: null,
+          );
+        }
+        final policyFile = File(policyPathOverride ??
+            browser.policyPath ??
+            r'C:\Program Files\Mozilla Firefox\distribution\policies.json');
+        final hasPolicy = policyFile.existsSync() || (guardStatus?.firefoxPoliciesApplied.isNotEmpty == true);
+        if (hasPolicy) {
+          return (
+            installed: false,
+            statusLabel: tr.winPoliticaAplicadaAbraFirefox,
+            pendingMessage: tr.winAbraFirefoxParaAtivarExtensao,
+          );
+        }
+        final hasGuard = guardStatus?.isRunning == true || guardStatus?.isInstalled == true;
+        final hasSignedXpi = hasSignedFirefoxXpiOverride ??
+            (ChronosGuardService.resolveSignedFirefoxXpiPath() != null);
+        if (hasGuard && !hasSignedXpi) {
+          return (
+            installed: false,
+            statusLabel: tr.winFirefoxExtensaoAssinadaAusente,
+            pendingMessage: tr.winFirefoxExtensaoAssinadaAusente,
+          );
+        }
+        return (
+          installed: false,
+          statusLabel: hasGuard ? tr.winRequerAtivacaoLojaManual : tr.winRequerAtivacaoManualXpi,
+          pendingMessage: null,
+        );
+      }
+
+      // Chromium family on Windows (Chrome, Edge, Brave, etc.)
+      final diag = browser.configDir.isNotEmpty
+          ? inspectChromiumProfiles(browser.configDir)
+          : (hasAnyEntry: false, hasOutdatedOrDisabled: false, hasActiveValid: false, outdatedVersion: null);
+
+      if (diag.hasActiveValid) {
+        return (
+          installed: true,
+          statusLabel: tr.extensaoAtiva,
+          pendingMessage: null,
+        );
+      }
+      if (diag.hasOutdatedOrDisabled) {
+        return (
+          installed: false,
+          statusLabel: tr.desatualizada,
+          pendingMessage: isBrowserProcessRunning(browser)
+              ? tr.extPendenteReabra(diag.outdatedVersion ?? '', '', browser.name)
+              : tr.extPendenteAbra(diag.outdatedVersion ?? '', '', browser.name),
+        );
+      }
+
+      final isPolicyApplied = (isChrome && guardStatus?.isChromeProtected == true) ||
+          (isEdge && guardStatus?.isEdgeProtected == true);
+      if (isPolicyApplied) {
+        return (
+          installed: false,
+          statusLabel: tr.winAguardandoLojaNavegador,
+          pendingMessage: tr.winPoliticaAtivaAbraParaCarregar,
+        );
+      }
+
+      final hasGuard = guardStatus?.isRunning == true || guardStatus?.isInstalled == true;
+      return (
+        installed: false,
+        statusLabel: hasGuard ? tr.winRequerAtivacaoLojaManual : tr.winModoDevRequerAtivacaoManual,
+        pendingMessage: null,
+      );
+    }
 
     if (isFirefox) {
       final ff = inspectFirefoxStatus(
@@ -1105,6 +1605,11 @@ class BrowserExtensionInstaller {
     String? homeOverride,
   }) {
     if (browser.family == 'chromium') {
+      if (Platform.isWindows || ChronosGuardService.isWindows) {
+        return _unpackedDirHasValidKey(
+          getCanonicalExtensionDir(homeOverride: homeOverride, isWindowsOverride: true),
+        );
+      }
       final diag = inspectChromiumProfiles(
         browser.configDir,
         expectedVersionOverride: getExpectedExtensionVersion(homeOverride: homeOverride),
@@ -1117,6 +1622,29 @@ class BrowserExtensionInstaller {
       return isExtensionInstalledInBrowser(browser, homeOverride: homeOverride);
     }
     return false;
+  }
+
+  /// F-6 W (15/12): quando o reparo não deixa o navegador pronto (W: Edge/Chrome sem loja), a próxima tentativa
+  /// espera [kAutoRepairBackoff] — senão cada ciclo (~15 s) renovava a folga do instalador e o guarda de
+  /// navegador sem extensão (respiro, AB) nunca agia. Reparo que resolve não sofre atraso.
+  static DateTime? _repairStuckUntil;
+
+  @visibleForTesting
+  static DateTime? get debugRepairStuckUntil => _repairStuckUntil;
+
+  @visibleForTesting
+  static void debugSetRepairStuckUntil(DateTime? until) => _repairStuckUntil = until;
+
+  @visibleForTesting
+  static bool shouldAttemptAutoRepair({
+    required bool needsRepair,
+    required DateTime? stuckUntil,
+    required DateTime now,
+  }) {
+    if (!needsRepair) return false;
+    if (stuckUntil == null || !now.isBefore(stuckUntil)) return true;
+    // Relógio voltou para antes da trava (mais que o intervalo): não ficar preso.
+    return stuckUntil.difference(now) > kAutoRepairBackoff;
   }
 
   static Future<bool> verifyAndAutoRepairExtensions({
@@ -1143,11 +1671,18 @@ class BrowserExtensionInstaller {
       }
     }
     if (needsRepair) {
+      final now = DateTime.now();
+      if (!shouldAttemptAutoRepair(needsRepair: true, stuckUntil: _repairStuckUntil, now: now)) {
+        return true;
+      }
+      BrowserExtensionGuard.markInstallStarted();
       await installAllAutomatically(
         launchWithExtension: false,
         forceMandatory: true,
         homeOverride: homeOverride,
       );
+      final stillBroken = browsers.any((b) => !_isDeploymentReadyOnDisk(b, homeOverride: homeOverride));
+      _repairStuckUntil = stillBroken ? now.add(kAutoRepairBackoff) : null;
     } else if (homeOverride == null) {
       await ChronosGuardService.trySilentCrxUpdate();
     }
@@ -1155,19 +1690,43 @@ class BrowserExtensionInstaller {
   }
 
   static Future<String?> exportExtensionZipToDownloads({String? homeOverride}) async {
-    final pkg = await ExtensionPackager.packageAll(homeDirOverride: homeOverride);
-    final home = homeOverride ?? Platform.environment['HOME'] ?? '/tmp';
-    final downloads = Directory('$home/Downloads');
+    final isWin = Platform.isWindows || ChronosGuardService.isWindows;
+    final home = homeOverride ?? resolveUserHome();
+    final pkg = await ExtensionPackager.packageAll(
+      homeDirOverride: home,
+      isWindowsOverride: isWin,
+    );
+    final unpacked = await ExtensionPackager.prepareUnpackedExtension(
+      homeDirOverride: home,
+      isWindowsOverride: isWin,
+    );
+    final downloads = Directory(WindowsPlatformServices.joinPath(home, 'Downloads'));
     await downloads.create(recursive: true);
 
-    final outZip = File('${downloads.path}/chronos-extension-v${pkg.version}.zip');
+    final version = unpacked.version != '0.0.0' ? unpacked.version : pkg.version;
+    final outZip = File(WindowsPlatformServices.joinPath(downloads.path, 'chronos-extension-v$version.zip'));
     if (outZip.existsSync()) await outZip.delete();
-    final srcDir = File('$home/.local/share/chronos/extension/manifest.json').existsSync()
-        ? '$home/.local/share/chronos/extension'
-        : getCanonicalExtensionDir();
-    final res = await Process.run('zip', ['-rq', '-X', outZip.path, '.'], workingDirectory: srcDir);
-    if (res.exitCode == 0 && outZip.existsSync()) {
-      return outZip.path;
+    final srcDir = unpacked.success
+        ? unpacked.unpackedDir
+        : getCanonicalExtensionDir(homeOverride: home, isWindowsOverride: isWin);
+    try {
+      final res = await Process.run('zip', ['-rq', '-X', outZip.path, '.'], workingDirectory: srcDir);
+      if (res.exitCode == 0 && outZip.existsSync()) {
+        return outZip.path;
+      }
+    } catch (_) {}
+    if (Platform.isWindows) {
+      try {
+        final ps = await Process.run('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'Compress-Archive -Path "$srcDir\\*" -DestinationPath "${outZip.path}" -Force',
+        ]);
+        if (ps.exitCode == 0 && outZip.existsSync()) {
+          return outZip.path;
+        }
+      } catch (_) {}
     }
     return null;
   }
@@ -1175,7 +1734,10 @@ class BrowserExtensionInstaller {
   static Future<String?> exportFirefoxExtensionZipToDownloads({String? homeOverride}) async {
     final pkg = await ExtensionPackager.packageAll(homeDirOverride: homeOverride);
     if (pkg.xpiPath == null || !File(pkg.xpiPath!).existsSync()) return null;
-    final home = homeOverride ?? Platform.environment['HOME'] ?? '/tmp';
+    final home = homeOverride ??
+        (Platform.isWindows
+            ? (Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? r'C:\Users\Default')
+            : (Platform.environment['HOME'] ?? '/tmp'));
     final downloads = Directory('$home/Downloads');
     await downloads.create(recursive: true);
     final dst = '$home/Downloads/chronos-focus-firefox-v${pkg.version}.xpi';
@@ -1185,28 +1747,114 @@ class BrowserExtensionInstaller {
     return dst;
   }
 
-  static Future<String> launchGoogleChromeWithExtensionGuide() async {
-    await installAllAutomatically();
-    final browsers = await detectInstalledBrowsers();
-    final chromium = browsers.firstWhere(
-      (b) => b.family == 'chromium',
-      orElse: () => DetectedBrowser(
-        id: 'chromium',
-        name: 'Chromium',
-        family: 'chromium',
-        executable: 'google-chrome',
-        configDir: '',
-      ),
-    );
-    try {
-      final parts = chromium.executable.split(' ');
-      await Process.start(
-        parts.first,
-        [...parts.skip(1), 'chrome://extensions'],
-        mode: ProcessStartMode.detached,
+  /// Optional UI hook registered by [ChronosApp] to display the unpacked
+  /// extension guide dialog when reinstall is triggered from a notification,
+  /// banner, or `/blocked` page on Windows.
+  static Future<void> Function({
+    DetectedBrowser? browser,
+    bool isEdge,
+  })? showGuideDialogHandler;
+
+  static Future<String> launchGoogleChromeWithExtensionGuide({
+    DetectedBrowser? browser,
+    bool isEdge = false,
+    WindowsPlatformServices? windowsServices,
+    @visibleForTesting Future<void> Function(String exe, List<String> args)? processStarterOverride,
+    @visibleForTesting bool? isWindowsOverride,
+    @visibleForTesting String? homeOverride,
+    @visibleForTesting String? localAppDataOverride,
+  }) async {
+    BrowserExtensionGuard.markInstallStarted();
+    final isWin = isWindowsOverride ?? (Platform.isWindows || ChronosGuardService.isWindows);
+    if (!ChronosProfile.isDev && !isWin) {
+      await installAllAutomatically();
+    } else {
+      await ExtensionPackager.prepareUnpackedExtension(
+        homeDirOverride: homeOverride,
+        localAppDataOverride: localAppDataOverride,
+        isWindowsOverride: isWin,
       );
+    }
+    final extensionDir = getCanonicalExtensionDir(
+      homeOverride: homeOverride,
+      localAppDataOverride: localAppDataOverride,
+      isWindowsOverride: isWin,
+    );
+    if (isWin) {
+      try {
+        if (processStarterOverride != null) {
+          await processStarterOverride('explorer.exe', [extensionDir]);
+        } else {
+          await Process.start(
+            'explorer.exe',
+            [extensionDir],
+            mode: ProcessStartMode.detached,
+          );
+        }
+      } catch (_) {}
+    }
+    final browsers = await detectInstalledBrowsers(
+      homeOverride: homeOverride,
+      windowsServicesOverride: windowsServices,
+      skipBinaryCheckForTest: homeOverride != null || windowsServices != null,
+    );
+    bool isEdgeBrowser(DetectedBrowser b) =>
+        b.id.contains('edge') || b.name.toLowerCase().contains('edge');
+
+    final DetectedBrowser chromium;
+    if (browser != null) {
+      chromium = browser;
+    } else if (isEdge) {
+      chromium = browsers.firstWhere(
+        (b) => b.family == 'chromium' && isEdgeBrowser(b),
+        orElse: () => DetectedBrowser(
+          id: 'edge',
+          name: 'Microsoft Edge',
+          family: 'chromium',
+          executable: Platform.isWindows
+              ? r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+              : 'microsoft-edge',
+          configDir: '',
+        ),
+      );
+    } else {
+      chromium = browsers.firstWhere(
+        (b) => b.family == 'chromium' && !isEdgeBrowser(b),
+        orElse: () => browsers.firstWhere(
+          (b) => b.family == 'chromium',
+          orElse: () => DetectedBrowser(
+            id: 'chromium',
+            name: 'Chromium',
+            family: 'chromium',
+            executable: Platform.isWindows
+                ? r'C:\Program Files\Google\Chrome\Application\chrome.exe'
+                : 'google-chrome',
+            configDir: '',
+          ),
+        ),
+      );
+    }
+    final targetScheme = (isEdge || isEdgeBrowser(chromium))
+        ? 'edge://extensions'
+        : (chromium.id.contains('brave') || chromium.name.toLowerCase().contains('brave'))
+            ? 'brave://extensions'
+            : 'chrome://extensions';
+    try {
+      final parts = splitExecutableAndArgs(chromium.executable);
+      if (parts.isNotEmpty) {
+        final args = [...parts.skip(1), targetScheme];
+        if (processStarterOverride != null) {
+          await processStarterOverride(parts.first, args);
+        } else {
+          await Process.start(
+            parts.first,
+            args,
+            mode: ProcessStartMode.detached,
+          );
+        }
+      }
     } catch (_) {}
-    return getCanonicalExtensionDir();
+    return extensionDir;
   }
 
   static Future<bool> launchFirefoxInstallPrompt() async {
@@ -1221,11 +1869,111 @@ class BrowserExtensionInstaller {
     }
   }
 
-  static Future<String> launchFirefoxWithExtensionGuide() async {
-    await ChronosGuardService.prepareStaging();
+  static Future<String> launchFirefoxWithExtensionGuide({
+    DetectedBrowser? browser,
+    WindowsPlatformServices? windowsServices,
+  }) async {
+    BrowserExtensionGuard.markInstallStarted();
+    if (!ChronosProfile.isDev && !ChronosGuardService.isWindows) {
+      await ChronosGuardService.prepareStaging();
+    }
+    final browsers = await detectInstalledBrowsers(windowsServicesOverride: windowsServices);
+    final targetBrowser = browser ??
+        browsers.firstWhere(
+          (b) => b.family == 'firefox',
+          orElse: () => DetectedBrowser(
+            id: 'firefox',
+            name: 'Firefox',
+            family: 'firefox',
+            executable: Platform.isWindows
+                ? r'C:\Program Files\Mozilla Firefox\firefox.exe'
+                : 'firefox',
+            configDir: '',
+          ),
+        );
+    final exe = targetBrowser.executable.isNotEmpty ? targetBrowser.executable : 'firefox';
+    final targetUrl = ChronosGuardService.isWindows ? 'about:debugging#/runtime/this-firefox' : 'about:policies';
     try {
-      await Process.start('firefox', ['about:policies'], mode: ProcessStartMode.detached);
+      final parts = splitExecutableAndArgs(exe);
+      if (parts.isNotEmpty) {
+        await Process.start(
+          parts.first,
+          [...parts.skip(1), targetUrl],
+          mode: ProcessStartMode.detached,
+        );
+      }
     } catch (_) {}
-    return ChronosGuardService.stagingDir;
+    return getFirefoxExtensionDir();
+  }
+
+  /// Opens extension reinstallation for [browserFamily] (`chrome`, `edge`, `brave`,
+  /// `chromium`, `firefox`), starting the 60 s installer grace window.
+  /// On Windows (non-Firefox), prepares the unpacked folder, opens Explorer on it,
+  /// opens `edge://extensions` / `chrome://extensions`, and shows the guide dialog.
+  static Future<void> openReinstallForBrowser(
+    String browserFamily, {
+    @visibleForTesting bool? isWindowsOverride,
+    @visibleForTesting String? homeOverride,
+    @visibleForTesting String? localAppDataOverride,
+    @visibleForTesting WindowsPlatformServices? windowsServices,
+    @visibleForTesting Future<void> Function(String exe, List<String> args)? processStarterOverride,
+    @visibleForTesting bool skipInstallAllForTest = false,
+  }) async {
+    BrowserExtensionGuard.markInstallStarted();
+    final isWin = isWindowsOverride ?? (Platform.isWindows || ChronosGuardService.isWindows);
+    final fam = normalizeSupportedBrowserFamily(browserFamily);
+    if (!skipInstallAllForTest) {
+      try {
+        await installAll(
+          isAntiCheatActive: true,
+          forceMandatory: true,
+          homeOverride: homeOverride,
+        );
+      } catch (_) {}
+    }
+    if (fam == 'firefox') {
+      await launchFirefoxWithExtensionGuide(windowsServices: windowsServices);
+      return;
+    }
+    if (fam == 'edge') {
+      await launchGoogleChromeWithExtensionGuide(
+        isEdge: true,
+        windowsServices: windowsServices,
+        processStarterOverride: processStarterOverride,
+        isWindowsOverride: isWin,
+        homeOverride: homeOverride,
+        localAppDataOverride: localAppDataOverride,
+      );
+      if (isWin && showGuideDialogHandler != null) {
+        unawaited(showGuideDialogHandler!(browser: null, isEdge: true).catchError((_) {}));
+      }
+      return;
+    }
+    final browsers = await detectInstalledBrowsers(
+      homeOverride: homeOverride,
+      windowsServicesOverride: windowsServices,
+      skipBinaryCheckForTest: homeOverride != null || windowsServices != null,
+    );
+    DetectedBrowser? match;
+    if (fam != null) {
+      for (final b in browsers) {
+        if (normalizeSupportedBrowserFamily(b.id) == fam ||
+            normalizeSupportedBrowserFamily(b.name) == fam) {
+          match = b;
+          break;
+        }
+      }
+    }
+    await launchGoogleChromeWithExtensionGuide(
+      browser: match,
+      windowsServices: windowsServices,
+      processStarterOverride: processStarterOverride,
+      isWindowsOverride: isWin,
+      homeOverride: homeOverride,
+      localAppDataOverride: localAppDataOverride,
+    );
+    if (isWin && showGuideDialogHandler != null) {
+      unawaited(showGuideDialogHandler!(browser: match, isEdge: false).catchError((_) {}));
+    }
   }
 }

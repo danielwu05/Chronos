@@ -20,11 +20,12 @@ if ! flutter build linux --no-tree-shake-icons --release; then
   exit 1
 fi
 
-if pgrep -x chronos_app >/dev/null; then
+# Só a instância RELEASE (o mesmo executável): o app dev aberto para testes continua.
+if pgrep -f -x "$APP" >/dev/null; then
   echo "==> encerrando a instância atual"
-  pkill -x chronos_app || true
+  pkill -f -x "$APP" || true
   for _ in $(seq 1 20); do
-    pgrep -x chronos_app >/dev/null || break
+    pgrep -f -x "$APP" >/dev/null || break
     sleep 0.25
   done
 fi

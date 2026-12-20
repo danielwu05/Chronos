@@ -1,19 +1,23 @@
 //! Standalone persistent daemon serving both Chronos selective proxy (`127.0.0.1:4546`)
 //! and local Web API / blocked page (`127.0.0.1:4545`).
 
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(target_os = "linux")]
 use rust_lib_chronos_app::{db, grayscale, launchers, local_api, proxy};
 
+#[cfg(target_os = "linux")]
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 extern "C" fn handle_shutdown_signal(_sig: libc::c_int) {
     SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn install_signal_handlers() {
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
@@ -25,23 +29,25 @@ fn install_signal_handlers() {
     }
 }
 
-#[cfg(not(unix))]
-fn install_signal_handlers() {}
-
+#[cfg(target_os = "linux")]
 struct GrayscaleRestoreGuard;
 
+#[cfg(target_os = "linux")]
 impl Drop for GrayscaleRestoreGuard {
     fn drop(&mut self) {
         grayscale::restore_system();
+        rust_lib_chronos_app::dnd::restore_on_shutdown();
     }
 }
 
+#[cfg(target_os = "linux")]
 fn parse_arg(args: &[String], flag: &str) -> Option<String> {
     args.windows(2)
         .find(|w| w[0] == flag)
         .map(|w| w[1].clone())
 }
 
+#[cfg(target_os = "linux")]
 fn default_db_path() -> String {
     if let Ok(p) = std::env::var("CHRONOS_DB_PATH") {
         if !p.trim().is_empty() {
@@ -55,6 +61,7 @@ fn default_db_path() -> String {
 
 /// `chronos_proxy --toggle-pill`: asks the running daemon to show/hide the desktop pill
 /// (bound to Alt+Shift+C in Hyprland).
+#[cfg(target_os = "linux")]
 fn toggle_pill_via_daemon() -> i32 {
     use std::io::{Read, Write};
     let addr = format!("127.0.0.1:{}", rust_lib_chronos_app::profile::api_port());
@@ -74,6 +81,7 @@ fn toggle_pill_via_daemon() -> i32 {
     0
 }
 
+#[cfg(target_os = "linux")]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--toggle-pill") {
@@ -86,12 +94,18 @@ fn main() {
     if let Some(parent) = std::path::Path::new(&db_path).parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    db::init_db(&db_path).expect("chronos_proxy: failed initializing SQLite database");
+    if let Err(err) = db::init_db(&db_path) {
+        eprintln!("chronos_proxy: SQLite unavailable ({err}); checking vault degraded mode");
+        if !rust_lib_chronos_app::rules_snapshot::load_snapshot_from_vault_for_corrupt_db() {
+            eprintln!("chronos_proxy: running without DB and without vault snapshot");
+        }
+    }
+    let db_path_for_recovery = db_path.clone();
+    rust_lib_chronos_app::sync::service::ensure_sync_running();
     install_signal_handlers();
     let _grayscale_guard = GrayscaleRestoreGuard;
 
-    let api_bind = std::env::var("CHRONOS_API_BIND")
-        .unwrap_or_else(|_| format!("127.0.0.1:{}", rust_lib_chronos_app::profile::api_port()));
+    let api_bind = rust_lib_chronos_app::profile::api_bind_addr();
     let proxy_cfg = proxy::ProxyConfig::from_env();
     let ff_ca_dir = proxy_cfg.ca_dir.clone();
 
@@ -103,12 +117,11 @@ fn main() {
 
     rt.block_on(async move {
         let api_handle = tokio::spawn(async move {
-            if let Err(e) = local_api::run_local_api_server(&api_bind).await {
-                eprintln!("chronos_proxy API error: {e}");
-                std::process::exit(1);
-            }
-            eprintln!("chronos_proxy API stopped unexpectedly");
-            std::process::exit(1);
+            rust_lib_chronos_app::api_port_guard::run_api_server_with_retry(
+                &api_bind,
+                &SHUTDOWN_REQUESTED,
+            )
+            .await;
         });
         // Firefox extension updates (HTTPS, release profile only: fixed port 4547).
         if !rust_lib_chronos_app::profile::is_dev() {
@@ -167,6 +180,7 @@ fn main() {
             let mut last_proxy_sync = std::time::Instant::now();
             let mut last_lutris_hide_sync: Option<std::time::Instant> = None;
             let mut last_grayscale_sync: Option<std::time::Instant> = None;
+            let mut last_grayscale_focus_sync: Option<std::time::Instant> = None;
             // Whole-screen +18 detector (idle unless enabled in the adult filter).
             rust_lib_chronos_app::screen_guard::spawn();
             // Time-left pill outside the browser (Wayland layer-shell overlay).
@@ -176,6 +190,7 @@ fn main() {
                 if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
                     let _ = tokio::task::spawn_blocking(|| {
                         grayscale::restore_system();
+                        rust_lib_chronos_app::dnd::restore_on_shutdown();
                     })
                     .await;
                     std::process::exit(0);
@@ -189,6 +204,7 @@ fn main() {
                 if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
                     let _ = tokio::task::spawn_blocking(|| {
                         grayscale::restore_system();
+                        rust_lib_chronos_app::dnd::restore_on_shutdown();
                     })
                     .await;
                     std::process::exit(0);
@@ -198,22 +214,49 @@ fn main() {
                 if rev_changed {
                     last_rev = current_rev;
                     local_api::notify_state_changed();
+                    rust_lib_chronos_app::sync::service::notify_local_change();
+                }
+                if notified {
+                    rust_lib_chronos_app::sync::service::notify_local_change();
                 }
                 let force = notified || rev_changed;
-                if force
-                    || last_grayscale_sync
-                        .map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(60))
-                {
-                    last_grayscale_sync = Some(std::time::Instant::now());
+                let periodic_grayscale_sync = last_grayscale_sync
+                    .map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(60));
+                let fast_grayscale_focus = !force
+                    && !periodic_grayscale_sync
+                    && last_grayscale_focus_sync
+                        .map_or(true, |t| t.elapsed() >= std::time::Duration::from_millis(750))
+                    && grayscale::needs_fast_grayscale_tick();
+                if force || periodic_grayscale_sync || fast_grayscale_focus {
+                    if force || periodic_grayscale_sync {
+                        last_grayscale_sync = Some(std::time::Instant::now());
+                    }
+                    last_grayscale_focus_sync = Some(std::time::Instant::now());
+                    let reapply_active = force || periodic_grayscale_sync;
                     let _ = tokio::task::spawn_blocking(move || {
-                        grayscale::apply_current(force);
+                        grayscale::apply_current_with_origin("tick", force, reapply_active);
                     })
                     .await;
                 }
                 if force || last_periodic.elapsed() >= std::time::Duration::from_secs(2) {
                     last_periodic = std::time::Instant::now();
+                    if db::try_get_conn().is_none()
+                        && matches!(
+                            db::diagnose_db_file(std::path::Path::new(&db_path_for_recovery)),
+                            db::DbHealth::Ok
+                        )
+                        && db::init_db(&db_path_for_recovery).is_ok()
+                    {
+                        eprintln!("chronos_proxy: SQLite database recovered; exiting degraded mode");
+                        local_api::notify_state_changed();
+                    }
                     let _ = tokio::task::spawn_blocking(move || {
                         let _ = launchers::detect_and_enforce_launcher_filters_with_options(force);
+                        let now = rust_lib_chronos_app::trusted_time::now_secs();
+                        let _ = rust_lib_chronos_app::reminders::evaluate_active_rules_at(now);
+                        rust_lib_chronos_app::dnd::sync_focus_dnd(
+                            rust_lib_chronos_app::pomodoro::is_focus_active(now),
+                        );
                     })
                     .await;
                 }
@@ -249,4 +292,10 @@ fn main() {
         let _ = proxy_handle.await;
         let _ = launcher_watchdog_handle.await;
     });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("unsupported platform");
+    std::process::exit(1);
 }

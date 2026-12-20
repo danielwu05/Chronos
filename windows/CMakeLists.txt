@@ -75,6 +75,42 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 
+# Bundle extension sources for standalone/installed execution.
+set(CHRONOS_ASSETS_DST "${INSTALL_BUNDLE_DATA_DIR}/chronos_assets")
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../chronos_extension"
+  DESTINATION "${CHRONOS_ASSETS_DST}"
+  OPTIONAL
+  COMPONENT Runtime)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../chronos_extension_firefox"
+  DESTINATION "${CHRONOS_ASSETS_DST}"
+  OPTIONAL
+  COMPONENT Runtime)
+
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../pubspec.yaml" _CHRONOS_PUBSPEC)
+if(_CHRONOS_PUBSPEC MATCHES "version:[ \t]*([0-9]+\\.[0-9]+\\.[0-9]+)(\\+([0-9]+))?")
+  set(_CHRONOS_VER_BASE "${CMAKE_MATCH_1}")
+  if(CMAKE_MATCH_3)
+    set(_CHRONOS_VER_BUILD "${CMAKE_MATCH_3}")
+  else()
+    set(_CHRONOS_VER_BUILD "0")
+  endif()
+  if(_CHRONOS_VER_BUILD GREATER 65535)
+    message(FATAL_ERROR "pubspec.yaml build number ${_CHRONOS_VER_BUILD} exceeds Chrome extension limit of 65535")
+  endif()
+  set(CHRONOS_EXT_VERSION "${_CHRONOS_VER_BASE}.${_CHRONOS_VER_BUILD}")
+  install(CODE "
+    foreach(_man
+      \"${CHRONOS_ASSETS_DST}/chronos_extension/manifest.json\"
+      \"${CHRONOS_ASSETS_DST}/chronos_extension_firefox/manifest.json\")
+      if(EXISTS \"\${_man}\")
+        file(READ \"\${_man}\" _mcontent)
+        string(REGEX REPLACE \"\\\"version\\\"[ \t]*:[ \t]*\\\"[^\\\"]*\\\"\" \"\\\"version\\\": \\\"${CHRONOS_EXT_VERSION}\\\"\" _mcontent \"\${_mcontent}\")
+        file(WRITE \"\${_man}\" \"\${_mcontent}\")
+      endif()
+    endforeach()
+  " COMPONENT Runtime)
+endif()
+
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)
 

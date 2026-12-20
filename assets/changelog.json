@@ -1,0 +1,62 @@
+{
+ "versions": [
+  {
+   "version": "1.3.0",
+   "date": "2026-11-22",
+   "commits": [
+    {
+     "subject": "feat: platform layer, system-wide admin contract (B2), censor switch-bypass fix and accuracy",
+     "body": "- platform: Overlay/TrayIcon traits, Linux impl moved to rust/src/platform/linux, Dart PlatformServices\n- contract B2: SELF_CONTROL locks every human admin account + root, exact idempotent restore, zz-chronos-contract sudoers\n- screen guard: fail-closed cover on window switch (toplevel export capture), verdict cache, burst → full-screen + tamper log\n- screen guard: skip code/text screens, grayscale bypasses skin gate, boxes clamped to window (title bar visible)\n- docs: handoffs, Windows 10+ port spec"
+    }
+   ]
+  },
+  {
+   "version": "1.2.1",
+   "date": "2026-11-20",
+   "commits": [
+    {
+     "subject": "fix(linux): build with GLib < 2.74 (Ubuntu 22.04 CI)",
+     "body": ""
+    }
+   ]
+  },
+  {
+   "version": "1.2.0",
+   "date": "2026-11-20",
+   "commits": [
+    {
+     "subject": "feat: i18n, anti-bypass vault, whole-screen guard and parental hardening",
+     "body": "- i18n: pt-BR, en-US, zh-Hans and zh-Hant across the app, extension and\n  Rust messages; language picker in onboarding and settings.\n- Anti-Bypass (renamed from Anti-Cheat): root vault with DB snapshot and\n  restore, trusted clock, tamper log with selectable reaction; custom\n  challenge texts as a list replacing the defaults, optional \"too easy\"\n  checker, new text drawn on every close.\n- Adult filter: Reddit/X +18 (including X communities), attempt history,\n  local NSFW image model in the extension and a whole-screen detector in\n  the daemon (pure-Rust MobileNetV2, grim capture, full-screen cover).\n- Blocked apps show a full-screen block screen with the reason.\n- App detection: browser titles no longer match apps (YouTube search\n  bug); wrappers recognized via command line, systemd scope, AppImage,\n  window PID and renamed-copy fingerprints.\n- Quarantine: stable per-executable identity, reviews remembered,\n  rejected programs are closed; parental mode only.\n- Extensions: live version reports, Firefox signed through AMO with\n  in-app HTTPS updates, faster Chromium updates, snap Firefox/Chromium.\n- Parental: protect-account guard command (removes admin groups, polkit\n  allowlist for everyday actions).\n- Scripts: dev profile, run-release with Firefox auto-sign (keys via env)."
+    }
+   ]
+  },
+  {
+   "version": "1.1.1",
+   "date": "2026-11-17",
+   "commits": [
+    {
+     "subject": "test: accept generated extension ID when signing key is absent (CI)",
+     "body": ""
+    }
+   ]
+  },
+  {
+   "version": "1.1.0",
+   "date": "2026-11-17",
+   "commits": [
+    {
+     "subject": "feat: self-update via GitHub Release",
+     "body": "- Check for a new version on startup; \"Update now / Later\" dialog\n- Signed package (Ed25519) + SHA-256; installs to ~/.local/share/chronos/app\n  with an atomic `current` symlink switch and keeps the last 2 versions\n- Update the Guard via pkexec when it changes; daemon and extensions update on relaunch\n- Version info and \"Check for updates\" button in Settings\n- Release on tag vX.Y.Z via GitHub Actions (build, tests, signing)\n- scripts: install.sh, release.sh, release-keygen.sh\n- Dev builds never self-update"
+    },
+    {
+     "subject": "second commit",
+     "body": ""
+    },
+    {
+     "subject": "first commit",
+     "body": ""
+    }
+   ]
+  }
+ ]
+}

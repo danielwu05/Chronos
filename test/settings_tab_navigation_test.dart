@@ -52,6 +52,8 @@ class _TrackingFakeRustLibApi extends FakeRustLibApi {
         name: '',
         reason: '',
         address: '',
+        entityId: '',
+        breathSeconds: 0,
       );
 }
 

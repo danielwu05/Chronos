@@ -7,9 +7,12 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `build_backup_payload`, `default_export_dir`, `default_search_dirs`, `err_result`, `export_settings_to_dir`, `home_dir`, `list_backup_files_in_dirs`, `now_utc_secs`, `sanitize_config_entry`, `trigger_daemon_nudge`, `unique_backup_path`
+// These functions are ignored because they are not marked as `pub`: `build_backup_payload`, `default_export_dir`, `default_search_dirs`, `err_result`, `export_settings_to_dir`, `list_backup_files_in_dirs`, `now_utc_secs`, `sanitize_config_entry`, `trigger_daemon_nudge`, `unique_backup_path`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BackupPayload`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`
+
+BackupPathsDto getBackupPaths() =>
+    RustLib.instance.api.crateApiBackupGetBackupPaths();
 
 Future<bool> isAllowedConfigKey({required String key}) =>
     RustLib.instance.api.crateApiBackupIsAllowedConfigKey(key: key);
@@ -52,6 +55,31 @@ class BackupFileDto {
           fileName == other.fileName &&
           modifiedUtc == other.modifiedUtc &&
           sizeBytes == other.sizeBytes;
+}
+
+class BackupPathsDto {
+  final String exportDir;
+  final List<String> searchDirs;
+  final String examplePath;
+
+  const BackupPathsDto({
+    required this.exportDir,
+    required this.searchDirs,
+    required this.examplePath,
+  });
+
+  @override
+  int get hashCode =>
+      exportDir.hashCode ^ searchDirs.hashCode ^ examplePath.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BackupPathsDto &&
+          runtimeType == other.runtimeType &&
+          exportDir == other.exportDir &&
+          searchDirs == other.searchDirs &&
+          examplePath == other.examplePath;
 }
 
 class BackupResult {

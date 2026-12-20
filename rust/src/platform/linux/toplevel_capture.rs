@@ -884,7 +884,7 @@ struct ToplevelCaptureSession {
 
 impl ToplevelCaptureSession {
     fn connect() -> Result<Self, String> {
-        let conn = Connection::connect_to_env().map_err(|e| format!("wayland connect: {e}"))?;
+        let conn = super::connect_wayland().map_err(|e| format!("wayland connect: {e}"))?;
         let (globals, mut queue) =
             registry_queue_init::<CaptureApp>(&conn).map_err(|e| format!("wayland registry: {e}"))?;
         let qh = queue.handle();

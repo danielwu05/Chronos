@@ -7,6 +7,7 @@
   let activePrimaryLanguage = "pt-BR";
   let activeAntiCheatActive = false;
   let activeRevision = 0;
+  let chronosServerUrl = "http://127.0.0.1:4545";
   let lastPathSeen = window.location.pathname;
   let styleObserver = null;
   let mountRafPending = false;
@@ -131,6 +132,7 @@
                   tagDisplayMap: response.tagDisplayMap,
                   primaryLanguage: response.primaryLanguage,
                   sites: response.sites,
+                  quotaNotice: response.quotaNotice,
                 });
               });
             } catch (_) {
@@ -238,7 +240,7 @@
         const siteLabel = (info && info.title) || window.location.hostname || "Jogo";
         const reason = (info && info.reason) || "Conte\u00fado bloqueado por filtro de launcher";
         const targetUrl =
-          "http://127.0.0.1:4545/blocked?entity=launcher_filter&site=" +
+          `${chronosServerUrl}/blocked?entity=launcher_filter&site=` +
           encodeURIComponent(siteLabel) +
           "&reason=" +
           encodeURIComponent(reason) +
@@ -365,12 +367,23 @@
     }
   }
 
+  function runMediaSilence() {
+    if (!core || typeof core.pauseBlockedMedia !== "function" || !activeFocusFilters) return;
+    core.pauseBlockedMedia(
+      activeFocusFilters,
+      (window.location.hostname || "").toLowerCase(),
+      window.location.pathname || "/",
+      document
+    );
+  }
+
   function scheduleLauncherDomFilter() {
     if (launcherFilterTimer) return;
     launcherFilterTimer = setTimeout(() => {
       launcherFilterTimer = null;
       runLauncherDomFilter();
       runYoutubeTypeFilter();
+      runMediaSilence();
       runAdultSocialFilter();
       runImageNsfwFilter();
     }, 150);
@@ -421,6 +434,8 @@
     const css = core.buildFocusCss(filters, host, path);
     ensureStyleTag(css);
     runLauncherDomFilter();
+    runYoutubeTypeFilter();
+    runMediaSilence();
     if (hudPanel) {
       hudPanel.syncFilters(
         filters,
@@ -454,14 +469,31 @@
         (response) => {
           if (chrome.runtime.lastError || !response) return;
 
+          if (typeof response.serverUrl === "string" && response.serverUrl) {
+            chronosServerUrl = response.serverUrl;
+          }
+
           if (response.blocked && response.rule) {
-            const blockUrl = `http://127.0.0.1:4545/blocked?entity=${encodeURIComponent(
+            const ruleName = response.rule.displayName || response.rule.entityId || "";
+            let siteHost = ruleName;
+            try {
+              const parsedHost = (new URL(currentUrl).hostname || "").replace(/^www\./i, "").trim();
+              if (parsedHost) siteHost = parsedHost;
+            } catch (_) {}
+            const blockUrl = `${chronosServerUrl}/blocked?entity=${encodeURIComponent(
               response.rule.entityId
             )}&site=${encodeURIComponent(
-              response.rule.displayName || response.rule.entityId
+              siteHost
+            )}&rule=${encodeURIComponent(
+              ruleName
             )}&url=${encodeURIComponent(currentUrl)}`;
 
             window.location.replace(blockUrl);
+            return;
+          }
+
+          if (response.requiresBreath && response.breathUrl) {
+            window.location.replace(response.breathUrl);
             return;
           }
 
@@ -492,6 +524,9 @@
           }
           if (hudPanel) {
             hudPanel.updateRule(response.matched && response.rule ? response.rule : null);
+            if (response.quotaNotice && typeof hudPanel.triggerQuotaFlash === "function") {
+              hudPanel.triggerQuotaFlash(response.quotaNotice);
+            }
           }
         }
       );
@@ -566,6 +601,16 @@
           msg.primaryLanguage,
           msg.antiCheatActive
         );
+        if (msg.quotaNotice && hudPanel && typeof hudPanel.triggerQuotaFlash === "function") {
+          hudPanel.triggerQuotaFlash(msg.quotaNotice);
+        }
+      } else if (msg.type === "CHRONOS_STATE_PUSH") {
+        if (typeof msg.serverUrl === "string" && msg.serverUrl) {
+          chronosServerUrl = msg.serverUrl;
+        }
+        if (msg.quotaNotice && hudPanel && typeof hudPanel.triggerQuotaFlash === "function") {
+          hudPanel.triggerQuotaFlash(msg.quotaNotice);
+        }
       } else if (msg.type === "FOCUS_ROUTE_CHANGED") {
         onRouteChange();
       } else if (msg.type === "GET_HUD_STATE" && typeof sendResponse === "function") {
@@ -680,6 +725,8 @@
       checkCurrentPage();
       if (activeFocusFilters && document.visibilityState !== "hidden") {
         runLauncherDomFilter();
+        runYoutubeTypeFilter();
+        runMediaSilence();
         runAdultSocialFilter();
       }
       runImageNsfwFilter();

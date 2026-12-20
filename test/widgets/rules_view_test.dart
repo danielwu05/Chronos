@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:chronos_app/l10n/app_localizations.dart';
+import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/main.dart' show themeModeNotifier;
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/src/rust/frb_generated.dart';
@@ -90,6 +90,7 @@ class _EditRuleFakeApi extends FakeRustLibApi {
           scheduleJson: scheduleJson,
           reason: old.reason,
           icon: old.icon,
+          breathSeconds: old.breathSeconds,
         );
       }
     }
@@ -120,6 +121,7 @@ class _EditRuleFakeApi extends FakeRustLibApi {
           scheduleJson: old.scheduleJson,
           reason: reason,
           icon: old.icon,
+          breathSeconds: old.breathSeconds,
         );
       }
     }
@@ -137,6 +139,7 @@ class _EditRuleFakeApi extends FakeRustLibApi {
 }
 
 void main() {
+  setUp(() => appLocale.value = const Locale('pt'));
   late _EditRuleFakeApi fakeApi;
 
   setUpAll(() {
@@ -264,6 +267,7 @@ void main() {
         scheduleJson: '{"days":[1,2,3,4,5]}',
         reason: 'Motivo inicial',
         icon: 'bookOpen',
+        breathSeconds: 0,
       ),
     ];
     addTearDown(() {
@@ -357,6 +361,7 @@ void main() {
         scheduleJson: '{"days":[1,2,3,4,5]}',
         reason: 'Motivo inicial',
         icon: 'bookOpen',
+        breathSeconds: 0,
       ),
     ];
     addTearDown(() {

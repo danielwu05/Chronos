@@ -345,7 +345,8 @@ fn render_polkit_rules_for_accounts(
              }}\n\
              if (id === \"org.chronos.vault.run\") {{\n\
                var vcmd = action.lookup(\"command_line\") || \"\";\n\
-               if (vcmd.indexOf(\"/usr/local/lib/chronos/chronos_vault unlock --user \" + subject.user + \" --db \") === 0) {{\n\
+               if (vcmd.indexOf(\"/usr/local/lib/chronos/chronos_vault unlock --user \" + subject.user + \" --db \") === 0 ||\n\
+                   vcmd.indexOf(\"/usr/local/lib/chronos/chronos_vault unlock-guardian --user \" + subject.user + \" --db \") === 0) {{\n\
                  return polkit.Result.NOT_HANDLED;\n\
                }}\n\
                return polkit.Result.NO;\n\
@@ -418,11 +419,16 @@ fn read_contract_state(root: &Path, user: &str) -> Option<ParsedContractState> {
 
 fn is_anti_cheat_active_in_root(root: &Path, user: &str, now: i64) -> Option<bool> {
     let vault_path = root_join(root, &format!("var/lib/chronos/vault/{user}/state.json"));
-    if let Ok(text) = std::fs::read_to_string(&vault_path) {
-        if let Ok(vs) = serde_json::from_str::<crate::vault::VaultState>(&text) {
-            return Some(crate::vault::anti_cheat_active(&vs.snapshot, now));
+    match std::fs::read_to_string(&vault_path) {
+        Ok(text) => {
+            return serde_json::from_str::<crate::vault::VaultState>(&text)
+                .ok()
+                .map(|vs| crate::vault::anti_cheat_active(&vs.snapshot, now));
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
     }
+    // Without a readable vault, DB can prove active (`Some(true)`) but never confirm OFF.
     let db_path = root_join(root, &format!("home/{user}/Documents/chronos.db"));
     if db_path.is_file() {
         if let Ok(conn) = rusqlite::Connection::open_with_flags(
@@ -442,7 +448,9 @@ fn is_anti_cheat_active_in_root(root: &Path, user: &str, now: i64) -> Option<boo
                             _ => {}
                         }
                     }
-                    return Some(mode == "CHALLENGE" || (mode == "NUKE" && until > now));
+                    if mode == "CHALLENGE" || (mode == "NUKE" && until > now) {
+                        return Some(true);
+                    }
                 }
             }
         }
@@ -646,8 +654,14 @@ impl AdminContract for LinuxAdminContract {
                         return Err("liberação recusada: Modo Nuke ainda está ativo".into());
                     }
                 }
-                if is_anti_cheat_active_in_root(&root, &user, now) == Some(true) {
-                    return Err("liberação recusada: Anti-Burla ainda está ativo".into());
+                match is_anti_cheat_active_in_root(&root, &user, now) {
+                    Some(false) => {}
+                    Some(true) => return Err("liberação recusada: Anti-Burla ainda está ativo".into()),
+                    None => {
+                        return Err(
+                            "liberação recusada: estado do Anti-Burla ilegível ou ausente (fail-closed)".into(),
+                        )
+                    }
                 }
                 "anti-cheat".to_string()
             }
@@ -1188,6 +1202,7 @@ mod tests {
         assert!(sc.contains("return polkit.Result.NO;"));
         assert!(sc.contains("org.chronos.vault.run"));
         assert!(sc.contains("chronos_vault unlock --user \" + subject.user + \" --db "));
+        assert!(sc.contains("chronos_vault unlock-guardian --user \" + subject.user + \" --db "), "PGJ-2");
         assert!(sc.contains("contract-release \" + subject.user + \" anti-cheat"));
         assert!(sc.contains("contract-release \" + subject.user + \" expired"));
         assert!(sc.contains(&format!("{GUARD_BIN_PATH} set-guest 1")));
@@ -1558,5 +1573,394 @@ mod tests {
         assert_eq!(group_members(root, "wheel"), vec!["bob"]);
         let shadow_reboot = std::fs::read_to_string(root.join("etc/shadow")).unwrap();
         assert!(shadow_reboot.contains(&format!("root:{orig_root_hash}:19000:")));
+    }
+
+    fn setup_active_challenge_contract(
+        prefix: &str,
+        until_utc: &str,
+    ) -> (TempDirGuard, PathBuf) {
+        let tmp = TempDirGuard::new(prefix);
+        let root = tmp.path();
+        write_fake_etc(
+            root,
+            "wheel:x:998:alice,guardian\nsudo:x:27:alice\nusers:x:100:alice\n",
+            "alice:x:1000:1000::/home/alice:/bin/bash\nguardian:x:1001:1001::/home/guardian:/bin/bash\n",
+        );
+        write_vault_state(
+            root,
+            "alice",
+            if until_utc == "0" { "CHALLENGE" } else { "NUKE" },
+            until_utc.parse().unwrap_or(0),
+            0,
+        );
+        let guard_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("system/guard/chronos-guard");
+        let out = Command::new("bash")
+            .arg(&guard_script)
+            .args(["contract-apply", "alice", "SELF_CONTROL", until_utc])
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_NOW", "1000")
+            .output()
+            .expect("contract-apply failed to run");
+        assert!(
+            out.status.success(),
+            "contract-apply failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(root.join("var/lib/chronos/contract/alice.state").is_file());
+        assert!(root.join("etc/sudoers.d/zz-chronos-contract").is_file());
+        assert!(group_members(root, "sudo").is_empty());
+        assert!(group_members(root, "wheel").is_empty());
+        (tmp, guard_script)
+    }
+
+    fn write_fake_vault_bin(root: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join("fake_chronos_vault");
+        std::fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    fn assert_contract_maintained(root: &Path, ctx: &str) {
+        assert!(
+            root.join("var/lib/chronos/contract/alice.state").is_file(),
+            "{ctx}: state file must remain"
+        );
+        assert!(
+            root.join("etc/sudoers.d/zz-chronos-contract").is_file(),
+            "{ctx}: sudoers contract must remain"
+        );
+        assert!(
+            group_members(root, "sudo").is_empty(),
+            "{ctx}: alice must NOT be restored to sudo"
+        );
+        assert!(
+            group_members(root, "wheel").is_empty(),
+            "{ctx}: alice must NOT be restored to wheel"
+        );
+    }
+
+    fn assert_contract_restored(root: &Path, ctx: &str) {
+        assert!(
+            !root.join("var/lib/chronos/contract/alice.state").exists(),
+            "{ctx}: state file must be removed on restore"
+        );
+        assert!(
+            !root.join("etc/sudoers.d/zz-chronos-contract").exists(),
+            "{ctx}: sudoers contract must be removed on restore"
+        );
+        assert_eq!(
+            group_members(root, "sudo"),
+            vec!["alice"],
+            "{ctx}: alice must be restored to sudo"
+        );
+        assert_eq!(
+            group_members(root, "wheel"),
+            vec!["alice", "guardian"],
+            "{ctx}: wheel members must be restored"
+        );
+    }
+
+    #[test]
+    fn contract_lost_l_a_fake_vault_error_keeps_contract() {
+        let (tmp, guard_script) = setup_active_challenge_contract("cll_a", "0");
+        let root = tmp.path();
+        let fake_vault = write_fake_vault_bin(root, "echo 'busy' >&2\nexit 1");
+
+        let out = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_VAULT_BIN", &fake_vault)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_contract_maintained(root, "(a) fake vault exit 1");
+
+        let rel = Command::new("bash")
+            .arg(&guard_script)
+            .args(["contract-release", "alice", "anti-cheat"])
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_VAULT_BIN", &fake_vault)
+            .output()
+            .unwrap();
+        assert!(!rel.status.success(), "(a) contract-release must fail closed on vault error");
+        assert_contract_maintained(root, "(a) after refused contract-release");
+    }
+
+    #[test]
+    fn contract_lost_l_b_fake_vault_empty_output_keeps_contract() {
+        let (tmp, guard_script) = setup_active_challenge_contract("cll_b", "0");
+        let root = tmp.path();
+        let fake_vault = write_fake_vault_bin(root, "exit 0");
+
+        let out = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_VAULT_BIN", &fake_vault)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_contract_maintained(root, "(b) fake vault empty output");
+    }
+
+    #[test]
+    fn contract_lost_l_c_valid_vault_inactive_restores_and_logs_reason() {
+        let (tmp, guard_script) = setup_active_challenge_contract("cll_c", "0");
+        let root = tmp.path();
+        write_vault_state(root, "alice", "OFF", 0, 0);
+        let fake_vault = write_fake_vault_bin(
+            root,
+            "printf 'anti_cheat_active=0\\nparental=0\\n'\nexit 0",
+        );
+
+        let out = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_VAULT_BIN", &fake_vault)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_contract_restored(root, "(c) valid anti_cheat_active=0");
+
+        let tamper_log = std::fs::read_to_string(root.join("var/lib/chronos/vault/alice/tamper.log"))
+            .expect("tamper.log must record restore decision");
+        assert!(
+            tamper_log.contains("contract_restored") && tamper_log.contains("anti_cheat"),
+            "tamper.log must record restore kind and reason, got:\n{tamper_log}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("restaurado") && stderr.contains("anti_cheat"),
+            "journal/stderr must record restore reason, got:\n{stderr}"
+        );
+    }
+
+    #[test]
+    fn contract_lost_l_d_corrupt_state_json_keeps_contract() {
+        let (tmp, guard_script) = setup_active_challenge_contract("cll_d", "0");
+        let root = tmp.path();
+        std::fs::write(
+            root.join("var/lib/chronos/vault/alice/state.json"),
+            b"{corrupt-json-not-valid",
+        )
+        .unwrap();
+
+        let out = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_NOW", "2000")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_contract_maintained(root, "(d) corrupt state.json");
+    }
+
+    #[test]
+    fn contract_lost_l_e_missing_vault_keeps_contract() {
+        let (tmp, guard_script) = setup_active_challenge_contract("cll_e", "0");
+        let root = tmp.path();
+        std::fs::remove_file(root.join("var/lib/chronos/vault/alice/state.json")).unwrap();
+
+        // Even if the user-owned SQLite DB claims OFF, missing vault must keep the contract!
+        let db_dir = root.join("home/alice/Documents");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let conn = rusqlite::Connection::open(db_dir.join("chronos.db")).unwrap();
+        conn.execute(
+            "CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO app_config (key, value) VALUES ('anti_cheat_mode', 'OFF')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let out = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_NOW", "2000")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_contract_maintained(root, "(e) missing vault with OFF db");
+
+        let rel = Command::new("bash")
+            .arg(&guard_script)
+            .args(["contract-release", "alice", "anti-cheat"])
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_NOW", "2000")
+            .output()
+            .unwrap();
+        assert!(!rel.status.success(), "(e) contract-release must refuse without vault");
+        assert_contract_maintained(root, "(e) after refused contract-release");
+
+        let lc = LinuxAdminContract::for_root(root.to_path_buf(), "alice").with_trusted_now(2000);
+        assert!(
+            lc.release(&ContractAuthorization::AntiCheatDisabled).is_err(),
+            "(e) LinuxAdminContract::release must fail closed without vault"
+        );
+    }
+
+    #[test]
+    fn contract_lost_l_f_nuke_expired_by_trusted_clock_restores_and_logs() {
+        let (tmp, guard_script) = setup_active_challenge_contract("cll_f", "2000");
+        let root = tmp.path();
+        write_vault_state(root, "alice", "NUKE", 2_000, 500);
+
+        let early = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_WALL", "1499")
+            .output()
+            .unwrap();
+        assert!(early.status.success());
+        assert_contract_maintained(root, "(f) before trusted deadline");
+
+        let expired = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_WALL", "1500")
+            .output()
+            .unwrap();
+        assert!(expired.status.success());
+        assert_contract_restored(root, "(f) at trusted deadline");
+
+        let tamper_log = std::fs::read_to_string(root.join("var/lib/chronos/vault/alice/tamper.log"))
+            .expect("tamper.log must record nuke expiry restore");
+        assert!(
+            tamper_log.contains("contract_restored") && tamper_log.contains("nuke_expired"),
+            "tamper.log must mention nuke_expired, got:\n{tamper_log}"
+        );
+    }
+
+    #[test]
+    fn contract_lost_l_g_system_clock_ahead_without_trusted_clock_keeps_contract() {
+        let (tmp, guard_script) = setup_active_challenge_contract("cll_g", "2000");
+        let root = tmp.path();
+
+        // Case 1: vault offset compensates for system clock jumped +1 day ahead (87500 - 86400 = 1100 < 2000).
+        write_vault_state(root, "alice", "NUKE", 2_000, -86_400);
+        let jumped = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_WALL", "87500")
+            .output()
+            .unwrap();
+        assert!(jumped.status.success());
+        assert_contract_maintained(root, "(g) wall jumped with negative vault offset");
+
+        // Case 2: system clock ahead WITHOUT readable trusted clock (vault missing / corrupt).
+        std::fs::remove_file(root.join("var/lib/chronos/vault/alice/state.json")).unwrap();
+        let no_trusted = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_WALL", "87500")
+            .output()
+            .unwrap();
+        assert!(no_trusted.status.success());
+        assert_contract_maintained(root, "(g) wall jumped without trusted clock");
+    }
+
+    #[test]
+    fn contract_lost_l_h_qal_dead_app_locked_db_and_occupied_4545_keeps_contract() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let (tmp, guard_script) = setup_active_challenge_contract("cll_h", "0");
+        let root = tmp.path();
+
+        // Simulate qa-l scenario: port 4545 occupied by `python3 -m http.server`,
+        // vault unavailable/failing, and DB locked during restore.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 512];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 19\r\n\r\n<html>http</html>\r\n",
+                        );
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let db_dir = root.join("home/alice/Documents");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let db_path = db_dir.join("chronos.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO app_config (key, value) VALUES ('anti_cheat_mode', 'CHALLENGE')",
+                [],
+            )
+            .unwrap();
+        }
+        // Hold an EXCLUSIVE lock on chronos.db so any reader fails with "database is locked".
+        let lock_conn = rusqlite::Connection::open(&db_path).unwrap();
+        lock_conn.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+
+        // Sub-case 1: vault absent + locked DB + fake HTTP server on status port.
+        std::fs::remove_file(root.join("var/lib/chronos/vault/alice/state.json")).unwrap();
+        let status_url = format!("http://127.0.0.1:{port}/api/status");
+        let out1 = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_STATUS_URL", &status_url)
+            .output()
+            .unwrap();
+        assert!(out1.status.success());
+        assert_contract_maintained(root, "(h1) missing vault + locked DB + occupied port");
+
+        // Sub-case 2: vault file exists + fake vault binary fails + occupied port.
+        write_vault_state(root, "alice", "CHALLENGE", 0, 0);
+        let fake_vault = write_fake_vault_bin(root, "exit 1");
+        let out2 = Command::new("bash")
+            .arg(&guard_script)
+            .arg("contract-tick")
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_VAULT_BIN", &fake_vault)
+            .env("CHRONOS_TEST_STATUS_URL", &status_url)
+            .output()
+            .unwrap();
+        assert!(out2.status.success());
+        assert_contract_maintained(root, "(h2) failing vault + locked DB + occupied port");
+
+        drop(lock_conn);
+        stop.store(true, Ordering::Relaxed);
+        let _ = srv.join();
     }
 }

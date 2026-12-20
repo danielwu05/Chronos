@@ -1,5 +1,142 @@
 // Chronos Focus Engine - Background Script (Firefox MV2, v1.1.0)
-const CHRONOS_SERVER_URL = "http://127.0.0.1:4545";
+const CHRONOS_SERVER_CANDIDATES = ["http://127.0.0.1:4545", "http://127.0.0.1:5545"];
+let CHRONOS_SERVER_URL = CHRONOS_SERVER_CANDIDATES[0];
+const SYNC_BASE_INTERVAL_MS = 1500;
+const SYNC_MAX_INTERVAL_MS = 15000;
+const SYNC_TIMEOUT_MS = 5000;
+let syncInFlightPromise = null;
+let syncPending = false;
+let syncIntervalMs = SYNC_BASE_INTERVAL_MS;
+let syncIntervalTimer = null;
+// Páginas do próprio Chronos (release 4545/4546/4548, dev 5545/5546/5548): nunca tratar como site a bloquear.
+const CHRONOS_LOCAL_ORIGINS = new Set([
+  "http://127.0.0.1:4545",
+  "http://127.0.0.1:4546",
+  "http://127.0.0.1:4548",
+  "http://127.0.0.1:5545",
+  "http://127.0.0.1:5546",
+  "http://127.0.0.1:5548",
+  "http://localhost:4545",
+  "http://localhost:4546",
+  "http://localhost:4548",
+  "http://localhost:5545",
+  "http://localhost:5546",
+  "http://localhost:5548",
+]);
+function parseChronosLocalUrl(url) {
+  if (typeof url !== "string" || !url) return null;
+  try {
+    const parsed = new URL(url);
+    return CHRONOS_LOCAL_ORIGINS.has(parsed.origin.toLowerCase()) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+function isChronosLocalUrl(url) {
+  return parseChronosLocalUrl(url) !== null;
+}
+function isChronosBlockedPageUrl(url) {
+  const parsed = parseChronosLocalUrl(url);
+  if (parsed === null) return false;
+  const p = parsed.pathname.toLowerCase();
+  return p === "/blocked" || p === "/blocked.html";
+}
+const OWN_EXTENSION_PAGES = new Set(["/breath.html", "/classifier.html", "/popup.html"]);
+function isOwnExtensionPageUrl(urlStr) {
+  if (typeof urlStr !== "string" || !urlStr) return false;
+  try {
+    const parsed = new URL(urlStr);
+    const protocol = (parsed.protocol || "").toLowerCase();
+    if (
+      protocol !== "chrome-extension:" &&
+      protocol !== "moz-extension:" &&
+      protocol !== "edge-extension:"
+    ) {
+      return false;
+    }
+    const ownPrefix = getOwnExtensionPrefix();
+    const lower = urlStr.trim().toLowerCase();
+    const ownId =
+      typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id
+        ? String(chrome.runtime.id).toLowerCase()
+        : "";
+    const isOwn =
+      (ownPrefix && lower.startsWith(ownPrefix)) ||
+      (ownId && parsed.host.toLowerCase() === ownId);
+    if (!isOwn) return false;
+    return OWN_EXTENSION_PAGES.has((parsed.pathname || "").toLowerCase());
+  } catch (_) {
+    return false;
+  }
+}
+function isChronosOwnUrl(urlStr) {
+  return isChronosLocalUrl(urlStr) || isExtensionBreathUrl(urlStr) || isOwnExtensionPageUrl(urlStr);
+}
+const INTERNAL_BROWSER_PROTOCOLS = new Set([
+  "chrome:",
+  "edge:",
+  "brave:",
+  "opera:",
+  "vivaldi:",
+  "about:",
+  "view-source:",
+  "chrome-error:",
+  "chrome-search:",
+  "devtools:",
+]);
+function getOwnExtensionPrefix() {
+  try {
+    if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.getURL === "function") {
+      const u = chrome.runtime.getURL("");
+      if (u) return String(u).toLowerCase();
+    }
+  } catch (_) {}
+  try {
+    if (typeof browser !== "undefined" && browser.runtime && typeof browser.runtime.getURL === "function") {
+      const u = browser.runtime.getURL("");
+      if (u) return String(u).toLowerCase();
+    }
+  } catch (_) {}
+  return "";
+}
+function isInternalBrowserUrl(urlStr) {
+  if (typeof urlStr !== "string") return false;
+  const trimmed = urlStr.trim();
+  if (!trimmed) return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch (_) {
+    return false;
+  }
+  const protocol = (parsed.protocol || "").toLowerCase();
+  if (INTERNAL_BROWSER_PROTOCOLS.has(protocol)) return true;
+  if (protocol === "chrome-extension:" || protocol === "moz-extension:") {
+    const ownPrefix = getOwnExtensionPrefix();
+    const lower = trimmed.toLowerCase();
+    if (ownPrefix && lower.startsWith(ownPrefix)) return false;
+    const ownId =
+      typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id
+        ? String(chrome.runtime.id).toLowerCase()
+        : "";
+    if (ownId && parsed.host.toLowerCase() === ownId) return false;
+    return true;
+  }
+  if (protocol === "file:") {
+    return (parsed.pathname || "").toLowerCase().endsWith(".pdf");
+  }
+  if (protocol === "http:" || protocol === "https:") {
+    const host = (parsed.hostname || "").toLowerCase();
+    const path = (parsed.pathname || "").toLowerCase();
+    if (host === "chromewebstore.google.com" || host === "addons.mozilla.org") {
+      return true;
+    }
+    if (host === "microsoftedge.microsoft.com" && (path === "/addons" || path.startsWith("/addons/"))) {
+      return true;
+    }
+  }
+  return false;
+}
 const core = globalThis.ChronosFocusCore;
 
 const DEFAULT_FOCUS_FILTERS = {
@@ -33,12 +170,15 @@ const DEFAULT_FOCUS_FILTERS = {
 
 let cachedSites = [];
 let isConnected = false;
+let apiToken = "";
+let authRequired = false;
 let antiCheatActive = false;
 let antiCheatMode = "OFF";
 let cachedAdultFilter = null;
-let cachedFocusFilters = { ...DEFAULT_FOCUS_FILTERS };
+let cachedFocusFilters = null;
 let cachedTagDisplayMap = {};
 let cachedPrimaryLanguage = "pt-BR";
+let cachedQuotaNotice = null;
 let lastServerRevision = "";
 let filterRevision = 0;
 let isStorageHydrated = false;
@@ -59,14 +199,15 @@ const browserAction =
   chrome.action;
 
 function syncCssToTab(tab) {
-  if (!tab || !tab.id || !tab.url || !tab.url.startsWith("http") || !cachedFocusFilters || !core) {
+  const activeFilters = cachedFocusFilters || DEFAULT_FOCUS_FILTERS;
+  if (!tab || !tab.id || !tab.url || !tab.url.startsWith("http") || !activeFilters || !core) {
     return;
   }
   try {
     const parsed = new URL(tab.url);
     if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") return;
 
-    const nextCss = core.buildFocusCss(cachedFocusFilters, parsed.hostname, parsed.pathname);
+    const nextCss = core.buildFocusCss(activeFilters, parsed.hostname, parsed.pathname);
     const prevCss = injectedCssByTab.get(tab.id) || "";
     if (nextCss === prevCss) return;
 
@@ -120,6 +261,7 @@ function broadcastFocusFilters(filters) {
             antiCheatActive,
             antiCheatMode,
             revision: filterRevision,
+            quotaNotice: cachedQuotaNotice,
           });
           if (p && typeof p.catch === "function") p.catch(() => {});
         } catch (_) {}
@@ -128,11 +270,377 @@ function broadcastFocusFilters(filters) {
   } catch (_) {}
 }
 
+function setActiveServerUrl(nextUrl) {
+  if (!CHRONOS_SERVER_CANDIDATES.includes(nextUrl) || CHRONOS_SERVER_URL === nextUrl) return;
+  CHRONOS_SERVER_URL = nextUrl;
+  try {
+    chrome.storage.local.set({ chronosServerUrl: nextUrl });
+  } catch (_) {}
+}
+
+const NAV_TIMELINE_MAX_BUFFER = 200;
+const NAV_TIMELINE_BATCH_SIZE = 25;
+const NAV_TIMELINE_FLUSH_MS = 250;
+const NAV_TIMELINE_DEBUG_MAX = 100;
+const NAV_TIMELINE_DEBUG_WRITE_MS = 1000;
+let navTimelineSeq = 0;
+let navTimelineBuffer = [];
+let navTimelineFlushTimer = null;
+let navTimelineMicrotaskScheduled = false;
+let navTimelineFlushing = false;
+let navTimelineDisabledUntil = 0;
+let navTimelineDebugBuffer = [];
+let navTimelineDebugLastWriteAt = 0;
+let navTimelineDebugTimer = null;
+const activeNavByTab = new Map();
+
+function writeNavTimelineBoot() {
+  try {
+    const version =
+      typeof chrome !== "undefined" &&
+      chrome.runtime &&
+      typeof chrome.runtime.getManifest === "function"
+        ? chrome.runtime.getManifest().version
+        : null;
+    chrome.storage.local.set({
+      navTimelineBoot: {
+        ts: Date.now(),
+        version,
+        url: CHRONOS_SERVER_URL,
+      },
+    });
+  } catch (_) {}
+}
+
+function flushNavTimelineDebugToStorage() {
+  navTimelineDebugLastWriteAt = Date.now();
+  try {
+    chrome.storage.local.set({
+      navTimelineDebug: navTimelineDebugBuffer.slice(),
+    });
+  } catch (_) {}
+}
+
+function scheduleNavTimelineDebugWrite() {
+  const now = Date.now();
+  const elapsed = now - navTimelineDebugLastWriteAt;
+  if (elapsed >= NAV_TIMELINE_DEBUG_WRITE_MS) {
+    if (navTimelineDebugTimer) {
+      clearTimeout(navTimelineDebugTimer);
+      navTimelineDebugTimer = null;
+    }
+    flushNavTimelineDebugToStorage();
+    return;
+  }
+  if (!navTimelineDebugTimer) {
+    navTimelineDebugTimer = setTimeout(() => {
+      navTimelineDebugTimer = null;
+      flushNavTimelineDebugToStorage();
+    }, Math.max(1, NAV_TIMELINE_DEBUG_WRITE_MS - elapsed));
+  }
+}
+
+function portFromOriginOrUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    if (u.port) return Number(u.port);
+    return u.protocol === "https:" ? 443 : 80;
+  } catch (_) {
+    return null;
+  }
+}
+
+function beginNavContext(tabId, url, source) {
+  const t0 = Date.now();
+  navTimelineSeq += 1;
+  const navId = `${tabId}-${navTimelineSeq}`;
+  const ctx = { navId, t0, tabId, url: url || "", source: source || "unknown" };
+  if (typeof tabId === "number" && tabId >= 0) {
+    activeNavByTab.set(tabId, ctx);
+    if (activeNavByTab.size > 100) {
+      const oldestKey = activeNavByTab.keys().next().value;
+      if (oldestKey !== undefined) activeNavByTab.delete(oldestKey);
+    }
+  }
+  return ctx;
+}
+
+function getOrCreateNavContext(tabId, url, source) {
+  if (typeof tabId === "number" && tabId >= 0) {
+    const existing = activeNavByTab.get(tabId);
+    if (existing && (!url || existing.url === url) && Date.now() - existing.t0 < 15000) {
+      return existing;
+    }
+  }
+  return beginNavContext(tabId, url, source);
+}
+
+function scheduleNavTimelineFlush(deferTimerOnly = false) {
+  if (Date.now() < navTimelineDisabledUntil) return;
+  if (!deferTimerOnly && !navTimelineMicrotaskScheduled) {
+    navTimelineMicrotaskScheduled = true;
+    Promise.resolve().then(() => {
+      navTimelineMicrotaskScheduled = false;
+      flushNavTimeline();
+    });
+  }
+  if (!navTimelineFlushTimer) {
+    navTimelineFlushTimer = setTimeout(() => {
+      navTimelineFlushTimer = null;
+      flushNavTimeline();
+    }, NAV_TIMELINE_FLUSH_MS);
+  }
+}
+
+function recordNavTimelineEvent(eventName, navCtx, extra = {}) {
+  const now = Date.now();
+  if (now < navTimelineDisabledUntil) return;
+  const t0 = navCtx && typeof navCtx.t0 === "number" ? navCtx.t0 : now;
+  const entry = Object.assign(
+    {
+      ts: now,
+      navId: navCtx ? navCtx.navId : null,
+      t0,
+      dtMs: Math.max(0, now - t0),
+      tabId: navCtx && typeof navCtx.tabId === "number" ? navCtx.tabId : null,
+      url: (navCtx && navCtx.url) || null,
+      event: eventName,
+    },
+    extra
+  );
+  navTimelineBuffer.push(entry);
+  if (navTimelineBuffer.length > NAV_TIMELINE_MAX_BUFFER) {
+    navTimelineBuffer.splice(0, navTimelineBuffer.length - NAV_TIMELINE_MAX_BUFFER);
+  }
+  navTimelineDebugBuffer.push(entry);
+  if (navTimelineDebugBuffer.length > NAV_TIMELINE_DEBUG_MAX) {
+    navTimelineDebugBuffer.splice(0, navTimelineDebugBuffer.length - NAV_TIMELINE_DEBUG_MAX);
+  }
+  scheduleNavTimelineDebugWrite();
+  if (navTimelineBuffer.length >= NAV_TIMELINE_BATCH_SIZE) {
+    flushNavTimeline();
+  } else {
+    scheduleNavTimelineFlush();
+  }
+}
+
+async function flushNavTimeline() {
+  if (navTimelineFlushTimer) {
+    clearTimeout(navTimelineFlushTimer);
+    navTimelineFlushTimer = null;
+  }
+  if (navTimelineFlushing || navTimelineBuffer.length === 0) return;
+  if (Date.now() < navTimelineDisabledUntil) {
+    navTimelineBuffer.length = 0;
+    return;
+  }
+  navTimelineFlushing = true;
+  let hadError = false;
+  const batch = navTimelineBuffer.splice(0, navTimelineBuffer.length);
+  try {
+    const resp = await chronosFetch(`${CHRONOS_SERVER_URL}/api/debug/nav-timeline`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ events: batch }),
+      keepalive: true,
+      skipTimeline: true,
+    });
+    if (resp && resp.status === 404) {
+      navTimelineDisabledUntil = Date.now() + 60000;
+    }
+    try {
+      chrome.storage.local.set({
+        navTimelineLastFlush: {
+          ts: Date.now(),
+          status: resp ? resp.status : null,
+          n: batch.length,
+        },
+      });
+    } catch (_) {}
+  } catch (err) {
+    hadError = true;
+    try {
+      chrome.storage.local.set({
+        navTimelineLastFlush: {
+          ts: Date.now(),
+          erro: err && err.message ? String(err.message) : String(err || "unknown"),
+          n: batch.length,
+        },
+      });
+    } catch (_) {}
+    if (Date.now() >= navTimelineDisabledUntil && batch.length > 0) {
+      navTimelineBuffer = batch.concat(navTimelineBuffer).slice(-NAV_TIMELINE_MAX_BUFFER);
+    }
+  } finally {
+    navTimelineFlushing = false;
+    if (navTimelineBuffer.length > 0 && Date.now() >= navTimelineDisabledUntil) {
+      scheduleNavTimelineFlush(hadError);
+    }
+  }
+}
+
+function replaceServerOrigin(url, targetOrigin) {
+  if (typeof url !== "string") return url;
+  for (const origin of CHRONOS_SERVER_CANDIDATES) {
+    if (url.startsWith(origin)) {
+      return targetOrigin + url.slice(origin.length);
+    }
+  }
+  if (url.startsWith("/")) return targetOrigin + url;
+  return url;
+}
+
+async function chronosFetch(url, options = {}) {
+  if (!isStorageHydrated) {
+    await storageHydrated;
+  }
+  const headers = Object.assign({}, options.headers || {});
+  if (apiToken) {
+    headers.Authorization = `Bearer ${apiToken}`;
+  }
+  const fetchOpts = Object.assign({}, options, { headers });
+  delete fetchOpts.navCtx;
+  delete fetchOpts.skipTimeline;
+
+  const navCtx = options.navCtx || null;
+  const shouldLogTimeline =
+    !options.skipTimeline && (!!navCtx || String(url || "").includes("/api/check"));
+  const primaryOrigin = CHRONOS_SERVER_URL;
+  const primaryUrl = replaceServerOrigin(url, primaryOrigin);
+  const fetchStart = Date.now();
+  if (shouldLogTimeline) {
+    recordNavTimelineEvent("chronosFetch_start", navCtx, {
+      requestUrl: primaryUrl,
+      port: portFromOriginOrUrl(primaryOrigin),
+    });
+  }
+
+  let resp;
+  let finalErr = null;
+  const primaryAttemptStart = Date.now();
+  try {
+    resp = await fetch(primaryUrl, fetchOpts);
+    if (shouldLogTimeline) {
+      recordNavTimelineEvent("chronosFetch_attempt", navCtx, {
+        port: portFromOriginOrUrl(primaryOrigin),
+        ok: !!(resp && resp.ok),
+        status: resp ? resp.status : null,
+        durationMs: Date.now() - primaryAttemptStart,
+        error: null,
+      });
+    }
+  } catch (primaryErr) {
+    finalErr = primaryErr;
+    if (shouldLogTimeline || !options.skipTimeline) {
+      recordNavTimelineEvent("chronosFetch_attempt", navCtx, {
+        port: portFromOriginOrUrl(primaryOrigin),
+        ok: false,
+        status: null,
+        durationMs: Date.now() - primaryAttemptStart,
+        error: String((primaryErr && primaryErr.message) || primaryErr),
+      });
+    }
+    if (options.signal && options.signal.aborted) {
+      if (shouldLogTimeline) {
+        recordNavTimelineEvent("chronosFetch_end", navCtx, {
+          port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
+          ok: false,
+          status: null,
+          durationMs: Date.now() - fetchStart,
+          error: String((primaryErr && primaryErr.message) || primaryErr),
+        });
+      }
+      throw primaryErr;
+    }
+    const fallbacks = CHRONOS_SERVER_CANDIDATES.filter((c) => c !== primaryOrigin);
+    let lastErr = primaryErr;
+    for (const candidate of fallbacks) {
+      if (options.signal && options.signal.aborted) {
+        if (shouldLogTimeline) {
+          recordNavTimelineEvent("chronosFetch_end", navCtx, {
+            port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
+            ok: false,
+            status: null,
+            durationMs: Date.now() - fetchStart,
+            error: String((lastErr && lastErr.message) || lastErr),
+          });
+        }
+        throw lastErr;
+      }
+      const candStart = Date.now();
+      try {
+        resp = await fetch(replaceServerOrigin(url, candidate), fetchOpts);
+        if (shouldLogTimeline || !options.skipTimeline) {
+          recordNavTimelineEvent("chronosFetch_attempt", navCtx, {
+            port: portFromOriginOrUrl(candidate),
+            ok: !!(resp && resp.ok),
+            status: resp ? resp.status : null,
+            durationMs: Date.now() - candStart,
+            error: null,
+          });
+        }
+        setActiveServerUrl(candidate);
+        finalErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        finalErr = err;
+        if (shouldLogTimeline || !options.skipTimeline) {
+          recordNavTimelineEvent("chronosFetch_attempt", navCtx, {
+            port: portFromOriginOrUrl(candidate),
+            ok: false,
+            status: null,
+            durationMs: Date.now() - candStart,
+            error: String((err && err.message) || err),
+          });
+        }
+      }
+    }
+    if (!resp) {
+      if (shouldLogTimeline) {
+        recordNavTimelineEvent("chronosFetch_end", navCtx, {
+          port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
+          ok: false,
+          status: null,
+          durationMs: Date.now() - fetchStart,
+          error: String((lastErr && lastErr.message) || lastErr),
+        });
+      }
+      throw lastErr;
+    }
+  }
+
+  if (shouldLogTimeline) {
+    recordNavTimelineEvent("chronosFetch_end", navCtx, {
+      port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
+      ok: !!(resp && resp.ok),
+      status: resp ? resp.status : null,
+      durationMs: Date.now() - fetchStart,
+      error: finalErr ? String((finalErr && finalErr.message) || finalErr) : null,
+    });
+  }
+
+  if (resp && resp.status === 401) {
+    const changed = !authRequired || isConnected;
+    authRequired = true;
+    isConnected = false;
+    chrome.storage.local.set({ authRequired: true, isConnected: false });
+    if (changed) broadcastStatePush();
+  } else if (resp && resp.ok && authRequired) {
+    authRequired = false;
+    chrome.storage.local.set({ authRequired: false });
+  }
+  return resp;
+}
+
 function broadcastStatePush() {
   try {
     const p = chrome.runtime.sendMessage({
       type: "CHRONOS_STATE_PUSH",
       isConnected,
+      authRequired,
+      hasApiToken: !!apiToken,
+      apiToken,
       antiCheatActive,
       antiCheatMode,
       sites: cachedSites,
@@ -140,23 +648,46 @@ function broadcastStatePush() {
       tagDisplayMap: cachedTagDisplayMap,
       primaryLanguage: cachedPrimaryLanguage,
       revision: filterRevision,
+      quotaNotice: cachedQuotaNotice,
+      serverUrl: CHRONOS_SERVER_URL,
     });
     if (p && typeof p.catch === "function") p.catch(() => {});
   } catch (_) {}
 }
 
+writeNavTimelineBoot();
+
 chrome.storage.local.get(
   [
     "cachedSites",
     "isConnected",
+    "chronosApiToken",
+    "authRequired",
     "focusFilters",
     "tagDisplayMap",
     "primaryLanguage",
     "filterRevision",
     "antiCheatActive",
     "antiCheatMode",
+    "chronosServerUrl",
+    "navTimelineDebug",
   ],
   (result) => {
+    if (result && typeof result.chronosServerUrl === "string" && CHRONOS_SERVER_CANDIDATES.includes(result.chronosServerUrl)) {
+      CHRONOS_SERVER_URL = result.chronosServerUrl;
+      writeNavTimelineBoot();
+    }
+    if (result && Array.isArray(result.navTimelineDebug)) {
+      navTimelineDebugBuffer = result.navTimelineDebug
+        .concat(navTimelineDebugBuffer)
+        .slice(-NAV_TIMELINE_DEBUG_MAX);
+    }
+    if (result && typeof result.chronosApiToken === "string") {
+      apiToken = result.chronosApiToken.trim();
+    }
+    if (result && typeof result.authRequired === "boolean") {
+      authRequired = result.authRequired;
+    }
     if (result && Array.isArray(result.cachedSites)) {
       cachedSites = result.cachedSites;
       isConnected = !!result.isConnected;
@@ -179,7 +710,6 @@ chrome.storage.local.get(
     }
     isStorageHydrated = true;
     if (storageHydratedResolve) storageHydratedResolve();
-    syncWithChronos();
     startSseStream();
   }
 );
@@ -189,6 +719,9 @@ function getActiveTabInfo() {
     try {
       if (chrome.windows && chrome.windows.getLastFocused) {
         chrome.windows.getLastFocused({ populate: false }, (win) => {
+          if (chrome.runtime.lastError) {
+            // Ignora "No last-focused window" quando nenhuma janela está ativa.
+          }
           const isWindowFocused = !!(win && win.focused);
           chrome.tabs.query({}, (tabs) => {
             if (chrome.runtime.lastError || !tabs) {
@@ -200,7 +733,7 @@ function getActiveTabInfo() {
               : null;
             const audibleTab = tabs.find((t) => t.audible);
             resolve({
-              url: focusedActiveTab ? focusedActiveTab.url || "" : "",
+              url: focusedActiveTab ? focusedActiveTab.url || focusedActiveTab.pendingUrl || "" : "",
               title: focusedActiveTab ? focusedActiveTab.title || "" : "",
               audibleUrl: audibleTab ? audibleTab.url || "" : "",
               audibleTitle: audibleTab ? audibleTab.title || "" : "",
@@ -217,7 +750,7 @@ function getActiveTabInfo() {
           chrome.tabs.query({ audible: true }, (audibleTabs) => {
             const audibleTab = audibleTabs && audibleTabs.length > 0 ? audibleTabs[0] : null;
             resolve({
-              url: activeTab ? activeTab.url || "" : "",
+              url: activeTab ? activeTab.url || activeTab.pendingUrl || "" : "",
               title: activeTab ? activeTab.title || "" : "",
               audibleUrl: audibleTab ? audibleTab.url || "" : "",
               audibleTitle: audibleTab ? audibleTab.title || "" : "",
@@ -247,6 +780,25 @@ const KNOWN_APP_DOMAINS = {
   telegram: ["web.telegram.org"],
 };
 
+function knownDomainsForApp(appStr) {
+  const s = String(appStr || "").trim().toLowerCase();
+  if (!s) return [];
+  const base = s.split(/[\\/]/).pop() || s;
+  const baseNoExe = base.endsWith(".exe") ? base.slice(0, -4) : base;
+  const out = [];
+  for (const key of Object.keys(KNOWN_APP_DOMAINS)) {
+    const hit = key === "x"
+      ? (s === "x" || baseNoExe === "x")
+      : s.includes(key);
+    if (hit) {
+      for (const dom of KNOWN_APP_DOMAINS[key]) {
+        out.push(dom);
+      }
+    }
+  }
+  return out;
+}
+
 function extractSitePatterns(site) {
   const result = new Set();
   const raw = (site.pattern || "").trim();
@@ -260,17 +812,18 @@ function extractSitePatterns(site) {
           if (clean) result.add(clean);
         }
       }
+      if (parsed && Array.isArray(parsed.keywords)) {
+        for (const k of parsed.keywords) {
+          const clean = String(k).trim().toLowerCase();
+          if (clean) result.add(clean);
+        }
+      }
       if (parsed && Array.isArray(parsed.apps)) {
         for (const app of parsed.apps) {
-          const appName = String(app.name || "").trim().toLowerCase();
-          const appExec = String(app.exec || "").trim().toLowerCase();
-          for (const key of Object.keys(KNOWN_APP_DOMAINS)) {
-            if (appName.includes(key) || appExec.includes(key)) {
-              for (const dom of KNOWN_APP_DOMAINS[key]) {
-                result.add(dom);
-              }
-            }
-          }
+          const appName = typeof app === "string" ? app : String((app && app.name) || "");
+          const appExec = typeof app === "string" ? "" : String((app && app.exec) || "");
+          for (const dom of knownDomainsForApp(appName)) result.add(dom);
+          for (const dom of knownDomainsForApp(appExec)) result.add(dom);
         }
       }
       return Array.from(result);
@@ -281,13 +834,7 @@ function extractSitePatterns(site) {
 
   const type = (site.targetType || "SITE").toUpperCase();
   if (type === "APP") {
-    const lowerName = String(site.displayName || site.entityId || "").toLowerCase();
-    for (const key of Object.keys(KNOWN_APP_DOMAINS)) {
-      if (lowerName.includes(key)) {
-        return KNOWN_APP_DOMAINS[key];
-      }
-    }
-    return [];
+    return knownDomainsForApp(site.displayName || site.entityId || "");
   }
 
   const list = raw
@@ -353,7 +900,11 @@ function handleSseEventBlock(rawBlock) {
         }
         cachedFocusFilters = data.focusFilters;
       }
-      if (data.adultFilter !== undefined) cachedAdultFilter = data.adultFilter;
+      if (data.adultFilter !== undefined) {
+        cachedAdultFilter = data.adultFilter;
+        syncYoutubeRestrictRule(Boolean(cachedAdultFilter && cachedAdultFilter.safeSearch));
+      }
+      cachedQuotaNotice = data.quotaNotice || null;
       maybeUpdateFirefoxExtension(data.extensionUpdate);
       if (data.revision && data.revision !== lastServerRevision) {
         lastServerRevision = String(data.revision);
@@ -389,12 +940,17 @@ async function startSseStream() {
   }
   sseAbortController = new AbortController();
   try {
-    const resp = await fetch(`${CHRONOS_SERVER_URL}/api/events`, {
+    const resp = await chronosFetch(`${CHRONOS_SERVER_URL}/api/events`, {
       method: "GET",
       headers: { Accept: "text/event-stream" },
       cache: "no-store",
       signal: sseAbortController.signal,
     });
+    if (resp && resp.status === 401) {
+      sseRunning = false;
+      scheduleSseReconnect(10000);
+      return;
+    }
     if (!resp.ok || !resp.body || typeof resp.body.getReader !== "function") {
       throw new Error("SSE stream unavailable");
     }
@@ -472,14 +1028,44 @@ async function isIncognitoAllowed() {
   }
 }
 
-async function syncWithChronos() {
+function scheduleNextSyncTick() {
+  if (syncIntervalTimer) {
+    clearTimeout(syncIntervalTimer);
+  }
+  syncIntervalTimer = setTimeout(() => {
+    syncIntervalTimer = null;
+    syncWithChronos();
+  }, syncIntervalMs);
+}
+
+function syncWithChronos() {
+  if (syncInFlightPromise) {
+    syncPending = true;
+    return syncInFlightPromise;
+  }
+  syncInFlightPromise = (async () => {
+    try {
+      do {
+        syncPending = false;
+        await performSyncWithChronos();
+      } while (syncPending);
+    } finally {
+      syncInFlightPromise = null;
+      scheduleNextSyncTick();
+    }
+  })();
+  return syncInFlightPromise;
+}
+
+async function performSyncWithChronos() {
+  await storageHydrated;
   if (!sseRunning && !sseReconnectTimer) {
     startSseStream();
   }
   try {
     const activeTab = await getActiveTabInfo();
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 1200);
+    const timeoutId = setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
 
     const qs = new URLSearchParams();
     // Identifies this browser so another browser's "nothing playing" report cannot erase
@@ -492,11 +1078,12 @@ async function syncWithChronos() {
     // Browser + installed version: the app shows the real version per browser.
     qs.set("browser", detectBrowserName());
     qs.set("ver", chrome.runtime.getManifest().version);
-    if (activeTab.url && activeTab.url.startsWith("http") && !activeTab.url.includes("127.0.0.1:4545")) {
+    if (activeTab.url && activeTab.url.startsWith("http") && !isChronosLocalUrl(activeTab.url)) {
       qs.set("activeUrl", activeTab.url);
       qs.set("activeTitle", activeTab.title || "");
     }
-    if (activeTab.audibleUrl && activeTab.audibleUrl.startsWith("http") && !activeTab.audibleUrl.includes("127.0.0.1:4545")) {
+    qs.set("internalTab", isInternalBrowserUrl(activeTab.url) ? "1" : "0");
+    if (activeTab.audibleUrl && activeTab.audibleUrl.startsWith("http") && !isChronosLocalUrl(activeTab.audibleUrl)) {
       qs.set("audibleUrl", activeTab.audibleUrl);
       qs.set("audibleTitle", activeTab.audibleTitle || "");
     }
@@ -505,10 +1092,21 @@ async function syncWithChronos() {
       ? `${CHRONOS_SERVER_URL}/api/status?${qs.toString()}`
       : `${CHRONOS_SERVER_URL}/api/status`;
 
-    const resp = await fetch(statusUrl, {
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
+    let resp;
+    const syncStartMs = Date.now();
+    try {
+      resp = await chronosFetch(statusUrl, {
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+      const elapsedMs = Date.now() - syncStartMs;
+      if (elapsedMs > SYNC_BASE_INTERVAL_MS) {
+        syncIntervalMs = Math.min(SYNC_MAX_INTERVAL_MS, syncIntervalMs * 2);
+      } else {
+        syncIntervalMs = SYNC_BASE_INTERVAL_MS;
+      }
+    }
 
     if (resp.ok) {
       const data = await resp.json();
@@ -537,7 +1135,11 @@ async function syncWithChronos() {
         }
         cachedFocusFilters = data.focusFilters;
       }
-      if (data.adultFilter !== undefined) cachedAdultFilter = data.adultFilter;
+      if (data.adultFilter !== undefined) {
+        cachedAdultFilter = data.adultFilter;
+        syncYoutubeRestrictRule(Boolean(cachedAdultFilter && cachedAdultFilter.safeSearch));
+      }
+      cachedQuotaNotice = data.quotaNotice || null;
       maybeUpdateFirefoxExtension(data.extensionUpdate);
       isConnected = true;
       chrome.storage.local.set({
@@ -558,19 +1160,90 @@ async function syncWithChronos() {
     }
   } catch (err) {
     isConnected = false;
+    if (!cachedFocusFilters) {
+      cachedFocusFilters = { ...DEFAULT_FOCUS_FILTERS };
+    }
     chrome.storage.local.set({ isConnected: false });
     updateBadge();
   }
 }
 
+function cleanSiteOrKeywordItem(raw) {
+  let s = String(raw || "").trim().toLowerCase();
+  if (s.startsWith("https://")) s = s.slice(8);
+  else if (s.startsWith("http://")) s = s.slice(7);
+  else if (s.startsWith("webapp://")) s = s.slice(9);
+  while (s.startsWith("www.")) s = s.slice(4);
+  return s.replace(/\/+$/, "");
+}
+
+function normalizeDomainHost(rawHost) {
+  let h = String(rawHost || "").trim().toLowerCase();
+  while (h.startsWith("www.")) h = h.slice(4);
+  h = h.replace(/\.+$/, "");
+  if (!h) return "";
+  try {
+    const ascii = new URL("http://" + h).hostname.toLowerCase();
+    return ascii.replace(/^www\./, "").replace(/\.+$/, "");
+  } catch (_) {
+    return h;
+  }
+}
+
+function hostMatchesDomain(urlHost, targetDomain) {
+  const h = normalizeDomainHost(urlHost);
+  const d = normalizeDomainHost(targetDomain);
+  return !!h && !!d && (h === d || h.endsWith("." + d));
+}
+
+function isSiteDomainPattern(raw) {
+  const clean = cleanSiteOrKeywordItem(raw);
+  if (!clean || /\s/.test(clean)) return false;
+  const hostPart = clean.split(/[/?#]/)[0];
+  const atIdx = hostPart.lastIndexOf("@");
+  const noAuth = atIdx >= 0 ? hostPart.slice(atIdx + 1) : hostPart;
+  const host = noAuth.split(":")[0].replace(/\.+$/, "");
+  return host.includes(".") && !host.startsWith(".") && !host.endsWith(".");
+}
+
+function extractPatternHostAndPath(cleanPat) {
+  const slashIdx = cleanPat.indexOf("/");
+  const hostPort = slashIdx >= 0 ? cleanPat.slice(0, slashIdx) : cleanPat;
+  const rawPath = slashIdx >= 0 ? cleanPat.slice(slashIdx + 1) : "";
+  const beforeQueryHost = hostPort.split(/[?#]/)[0];
+  const atIdx = beforeQueryHost.lastIndexOf("@");
+  const noAuth = atIdx >= 0 ? beforeQueryHost.slice(atIdx + 1) : beforeQueryHost;
+  const targetHost = noAuth.split(":")[0].replace(/^www\./, "").replace(/\.+$/, "");
+  const targetPath = slashIdx >= 0
+    ? rawPath.split(/[?#]/)[0].replace(/^\/+|\/+$/g, "")
+    : "";
+  return { targetHost, targetPath, hasSlash: slashIdx >= 0 };
+}
+
+function matchesSiteOrKeyword(pat, parsedUrl, urlStr, titleStr = "") {
+  const clean = cleanSiteOrKeywordItem(pat);
+  if (!clean) return false;
+  const full = String(urlStr || "").trim().toLowerCase();
+  const titleLower = String(titleStr || "").toLowerCase();
+
+  if (isSiteDomainPattern(clean)) {
+    const urlHost = (parsedUrl.hostname || "").toLowerCase();
+    const { targetHost, targetPath, hasSlash } = extractPatternHostAndPath(clean);
+    if (!hostMatchesDomain(urlHost, targetHost)) return false;
+    if (!hasSlash || !targetPath) return true;
+    const urlPath = (parsedUrl.pathname || "").toLowerCase().replace(/^\/+|\/+$/g, "");
+    return urlPath === targetPath || urlPath.startsWith(targetPath + "/");
+  }
+
+  return (!!full && full.includes(clean)) || (!!titleLower && titleLower.includes(clean));
+}
+
 function matchAnyRule(urlStr, titleStr = "") {
-  if (!urlStr || !urlStr.startsWith("http")) return null;
+  if (!urlStr || !/^https?:/i.test(urlStr)) return null;
 
   try {
     const parsed = new URL(urlStr);
     const host = parsed.hostname.toLowerCase();
-    const full = urlStr.toLowerCase();
-    const titleLower = (titleStr || "").toLowerCase();
 
     if (host === "127.0.0.1" || host === "localhost") return null;
 
@@ -579,18 +1252,7 @@ function matchAnyRule(urlStr, titleStr = "") {
       if (patterns.length === 0) continue;
 
       for (const pat of patterns) {
-        const cleanPat = pat
-          .replace("https://", "")
-          .replace("http://", "")
-          .replace("www.", "")
-          .replace(/\/+$/, "");
-        if (!cleanPat) continue;
-
-        if (
-          host.includes(cleanPat) ||
-          full.includes(cleanPat) ||
-          (titleLower && titleLower.includes(cleanPat))
-        ) {
+        if (matchesSiteOrKeyword(pat, parsed, urlStr, titleStr)) {
           return site;
         }
       }
@@ -601,6 +1263,7 @@ function matchAnyRule(urlStr, titleStr = "") {
 }
 
 function matchBlockedRule(urlStr, titleStr = "") {
+  if (isChronosOwnUrl(urlStr)) return null;
   const matched = matchAnyRule(urlStr, titleStr);
   if (!matched) return null;
 
@@ -608,6 +1271,63 @@ function matchBlockedRule(urlStr, titleStr = "") {
     matched.isBlocked ||
     (matched.remainingSeconds !== undefined && matched.remainingSeconds <= 0);
   return isBlocked ? matched : null;
+}
+
+function isExtensionBreathUrl(urlStr) {
+  if (typeof urlStr !== "string" || !urlStr) return false;
+  const runtime =
+    typeof browser !== "undefined" && browser.runtime && typeof browser.runtime.getURL === "function"
+      ? browser.runtime
+      : typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.getURL === "function"
+        ? chrome.runtime
+        : null;
+  if (!runtime) return false;
+  return urlStr.startsWith(runtime.getURL("breath.html"));
+}
+
+function matchBreathRule(urlStr, titleStr = "") {
+  if (!urlStr || isChronosOwnUrl(urlStr)) return null;
+  const matched = matchAnyRule(urlStr, titleStr);
+  if (!matched) return null;
+  const isBlocked =
+    matched.isBlocked ||
+    (matched.remainingSeconds !== undefined && matched.remainingSeconds <= 0);
+  if (isBlocked) return null;
+  const secs = Number(matched.breathSeconds || 0);
+  if (secs <= 0 || !matched.requiresBreath) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (matched.breathGraceUntil && nowSec < Number(matched.breathGraceUntil)) {
+    return null;
+  }
+  return matched;
+}
+
+function buildBreathPageUrl(originalUrl, matchedRule) {
+  return (
+    chrome.runtime.getURL("breath.html") +
+    `?entity=${encodeURIComponent(matchedRule.entityId)}` +
+    `&name=${encodeURIComponent(matchedRule.displayName || matchedRule.entityId)}` +
+    `&secs=${encodeURIComponent(matchedRule.breathSeconds)}` +
+    `&url=${encodeURIComponent(originalUrl)}` +
+    `&lang=${encodeURIComponent(cachedPrimaryLanguage || "pt-BR")}`
+  );
+}
+
+function redirectToBreathPage(tabId, originalUrl, matchedRule, pathName = "unknown", navCtx = null) {
+  const breathUrl = buildBreathPageUrl(originalUrl, matchedRule);
+  recordNavTimelineEvent(
+    "redirectToBreathPage",
+    navCtx || getOrCreateNavContext(tabId, originalUrl, pathName),
+    {
+      path: pathName,
+      entityId: matchedRule ? matchedRule.entityId : null,
+      breathUrl,
+    }
+  );
+  try {
+    const p = chrome.tabs.update(tabId, { url: breathUrl });
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch (_) {}
 }
 
 function updateBadge() {
@@ -650,12 +1370,55 @@ function updateBadge() {
   });
 }
 
-function redirectToBlockPage(tabId, originalUrl, matchedRule) {
-  const blockUrl = `${CHRONOS_SERVER_URL}/blocked?entity=${encodeURIComponent(
-    matchedRule.entityId
-  )}&site=${encodeURIComponent(
-    matchedRule.displayName || matchedRule.entityId
-  )}&url=${encodeURIComponent(originalUrl)}`;
+const recentBlockRedirects = new Map();
+
+function extractSiteHost(urlStr, fallback) {
+  try {
+    const host = (new URL(urlStr).hostname || "").replace(/^www\./i, "").trim();
+    if (host) return host;
+  } catch (_) {}
+  return fallback || "";
+}
+
+function redirectToBlockPage(tabId, originalUrl, matchedRule, pathName = "unknown", navCtx = null) {
+  const ruleName = matchedRule.displayName || matchedRule.entityId || "";
+  const siteHost = extractSiteHost(originalUrl, ruleName);
+  const blockReason =
+    matchedRule && typeof matchedRule.blockReason === "string"
+      ? matchedRule.blockReason.trim()
+      : "";
+  const reasonQuery = blockReason ? `&reason=${encodeURIComponent(blockReason)}` : "";
+  const blockUrl =
+    `${CHRONOS_SERVER_URL}/blocked?entity=${encodeURIComponent(
+      matchedRule.entityId
+    )}&site=${encodeURIComponent(
+      siteHost
+    )}&rule=${encodeURIComponent(
+      ruleName
+    )}${reasonQuery}&url=${encodeURIComponent(originalUrl)}`;
+
+  const now = Date.now();
+  const prev = recentBlockRedirects.get(tabId);
+  const deduplicated = !!(prev && prev.url === blockUrl && now - prev.at < 500);
+  recordNavTimelineEvent(
+    "redirectToBlockPage",
+    navCtx || getOrCreateNavContext(tabId, originalUrl, pathName),
+    {
+      path: pathName,
+      entityId: matchedRule ? matchedRule.entityId : null,
+      blockUrl,
+      deduplicated,
+    }
+  );
+  if (deduplicated) {
+    return;
+  }
+  recentBlockRedirects.set(tabId, { url: blockUrl, at: now });
+  if (recentBlockRedirects.size > 50) {
+    for (const [k, v] of recentBlockRedirects) {
+      if (now - v.at > 2000) recentBlockRedirects.delete(k);
+    }
+  }
 
   chrome.tabs.update(tabId, { url: blockUrl });
 }
@@ -666,7 +1429,7 @@ let launcherTagMapLoaded = false;
 function ensureBackgroundTagMap() {
   if (launcherTagMapLoaded || !core || !core.launcherDomFilter) return;
   launcherTagMapLoaded = true;
-  fetch(`${CHRONOS_SERVER_URL}/api/launchers/tags`)
+  chronosFetch(`${CHRONOS_SERVER_URL}/api/launchers/tags`)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data && data.tagMap && typeof core.launcherDomFilter.setTagCatalogMap === "function") {
@@ -680,18 +1443,23 @@ function ensureBackgroundTagMap() {
     });
 }
 
-function redirectToLauncherBlockPage(tabId, origUrl, siteLabel, reason) {
+function redirectToLauncherBlockPage(tabId, origUrl, siteLabel, reason, pathName = "unknown", navCtx = null) {
   const targetUrl =
     `${CHRONOS_SERVER_URL}/blocked?entity=launcher_filter` +
     `&site=${encodeURIComponent(siteLabel || "Jogo")}` +
     `&reason=${encodeURIComponent(reason || "Conte\u00fado bloqueado por filtro de launcher")}` +
     `&url=${encodeURIComponent(origUrl)}`;
+  recordNavTimelineEvent(
+    "redirect",
+    navCtx || getOrCreateNavContext(tabId, origUrl, pathName),
+    { path: pathName, targetUrl }
+  );
   try {
     chrome.tabs.update(tabId, { url: targetUrl });
   } catch (_) {}
 }
 
-function checkLauncherNavigationRedirect(tabId, urlStr) {
+function checkLauncherNavigationRedirect(tabId, urlStr, pathPrefix = "unknown", navCtx = null) {
   if (!cachedFocusFilters || !core || !core.launcherDomFilter || !urlStr) return false;
   if (!cachedFocusFilters.launcherFilterEnabled) return false;
   const hasRules =
@@ -715,7 +1483,9 @@ function checkLauncherNavigationRedirect(tabId, urlStr) {
         tabId,
         urlStr,
         info.title || (info.siteTags && info.siteTags[0]) || host,
-        localHit.reason
+        localHit.reason,
+        `${pathPrefix}:launcher_filter`,
+        navCtx
       );
       return true;
     }
@@ -730,7 +1500,7 @@ function checkLauncherNavigationRedirect(tabId, urlStr) {
       const inflightKey = `${tabId}:${urlStr}`;
       if (launcherNavInflight.has(inflightKey)) return false;
       launcherNavInflight.add(inflightKey);
-      fetch(`${CHRONOS_SERVER_URL}/api/launchers/resolve`, {
+      chronosFetch(`${CHRONOS_SERVER_URL}/api/launchers/resolve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         keepalive: true,
@@ -757,7 +1527,9 @@ function checkLauncherNavigationRedirect(tabId, urlStr) {
               tabId,
               urlStr,
               hit.title || info.title || host,
-              hit.reason || "Filtro de launcher ativo"
+              hit.reason || "Filtro de launcher ativo",
+              `${pathPrefix}:launcher_filter_async`,
+              navCtx
             );
           }
         })
@@ -770,7 +1542,7 @@ function checkLauncherNavigationRedirect(tabId, urlStr) {
   return false;
 }
 
-function redirectIfFilteredRoute(tabId, urlStr) {
+function redirectIfFilteredRoute(tabId, urlStr, pathPrefix = "unknown", navCtx = null) {
   if (!cachedFocusFilters || !core || !urlStr) return false;
   try {
     const parsed = new URL(urlStr);
@@ -781,11 +1553,16 @@ function redirectIfFilteredRoute(tabId, urlStr) {
       parsed.origin
     );
     if (target && target !== urlStr) {
+      recordNavTimelineEvent(
+        "redirect",
+        navCtx || getOrCreateNavContext(tabId, urlStr, pathPrefix),
+        { path: `${pathPrefix}:focus_filter`, targetUrl: target }
+      );
       chrome.tabs.update(tabId, { url: target });
       return true;
     }
   } catch (_) {}
-  return checkLauncherNavigationRedirect(tabId, urlStr);
+  return checkLauncherNavigationRedirect(tabId, urlStr, pathPrefix, navCtx);
 }
 
 function checkOpenTabsAgainstBlockedRules() {
@@ -794,14 +1571,19 @@ function checkOpenTabsAgainstBlockedRules() {
 
     for (const tab of tabs) {
       if (!tab.url || !tab.id) continue;
-      if (tab.url.includes("127.0.0.1:4545/blocked")) continue;
+      if (isChronosOwnUrl(tab.url)) continue;
       if (maybeBlockProtectedBrowserPage(tab.id, tab.url)) continue;
 
       const matched = matchBlockedRule(tab.url, tab.title);
       if (matched) {
-        redirectToBlockPage(tab.id, tab.url, matched);
+        redirectToBlockPage(tab.id, tab.url, matched, "poll:cache");
       } else {
-        redirectIfFilteredRoute(tab.id, tab.url);
+        const breath = matchBreathRule(tab.url, tab.title);
+        if (breath) {
+          redirectToBreathPage(tab.id, tab.url, breath, "poll:cache_breath");
+        } else {
+          redirectIfFilteredRoute(tab.id, tab.url, "poll");
+        }
       }
     }
   });
@@ -827,7 +1609,7 @@ function refreshAntiCheatFromServer(timeoutMs = 350) {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-      const resp = await fetch(`${CHRONOS_SERVER_URL}/api/status`, {
+      const resp = await chronosFetch(`${CHRONOS_SERVER_URL}/api/status`, {
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -870,10 +1652,224 @@ async function ensureProtectedPageCheck(tabId, urlStr) {
 // Adult filter + SafeSearch are decided by the Chronos daemon (`/api/check`), so a
 // change in the app applies on the next navigation without waiting for browser policies.
 const serverNavCache = new Map();
+const inFlightServerChecks = new Map();
+const contentCheckUrlLastAt = new Map();
+const CONTENT_CHECK_URL_MIN_INTERVAL_MS = 5000;
 
-function applyServerVerdict(tabId, urlStr, data) {
+function getTabStateForCheck(tabId) {
+  if (!chrome.tabs || typeof chrome.tabs.get !== "function" || tabId === undefined || tabId === null || tabId < 0) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (tab) => {
+      if (settled) return;
+      settled = true;
+      resolve(tab || null);
+    };
+    try {
+      const maybePromise = chrome.tabs.get(tabId, (tab) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          finish(null);
+          return;
+        }
+        finish(tab);
+      });
+      if (maybePromise && typeof maybePromise.then === "function") {
+        maybePromise.then(finish, () => finish(null));
+      }
+    } catch (_) {
+      finish(null);
+    }
+  });
+}
+
+function normalizeVerdictTabUrl(raw) {
+  if (typeof raw !== "string" || !raw) return "";
+  try {
+    return new URL(raw).href;
+  } catch (_) {
+    return raw;
+  }
+}
+
+function withTabOnExpectedUrl(tabId, expectedUrl, onMatch, navCtx = null) {
+  const expectedNorm = normalizeVerdictTabUrl(expectedUrl);
+  if (!chrome.tabs || typeof chrome.tabs.get !== "function") {
+    recordNavTimelineEvent("withTabOnExpectedUrl", navCtx, {
+      tabId,
+      expectedUrl: expectedNorm,
+      actualUrl: null,
+      matched: true,
+      reason: "no_tabs_api",
+    });
+    onMatch();
+    return;
+  }
+  let settled = false;
+  const handleTab = (tab) => {
+    if (settled) return;
+    settled = true;
+    if (!tab) {
+      recordNavTimelineEvent("withTabOnExpectedUrl", navCtx, {
+        tabId,
+        expectedUrl: expectedNorm,
+        actualUrl: null,
+        matched: false,
+        reason: "no_tab",
+      });
+      return;
+    }
+    const currentUrl = tab.pendingUrl || tab.url || "";
+    const actualNorm = normalizeVerdictTabUrl(currentUrl);
+    if (!currentUrl) {
+      recordNavTimelineEvent("withTabOnExpectedUrl", navCtx, {
+        tabId,
+        expectedUrl: expectedNorm,
+        actualUrl: null,
+        matched: false,
+        reason: "empty_url",
+      });
+      return;
+    }
+    const matched = actualNorm === expectedNorm;
+    recordNavTimelineEvent("withTabOnExpectedUrl", navCtx, {
+      tabId,
+      expectedUrl: expectedNorm,
+      actualUrl: actualNorm,
+      matched,
+      reason: matched ? "ok" : "url_mismatch",
+    });
+    if (!matched) return;
+    onMatch();
+  };
+  try {
+    const maybePromise = chrome.tabs.get(tabId, (tab) => {
+      if (chrome.runtime && chrome.runtime.lastError) {
+        if (!settled) {
+          settled = true;
+          recordNavTimelineEvent("withTabOnExpectedUrl", navCtx, {
+            tabId,
+            expectedUrl: expectedNorm,
+            actualUrl: null,
+            matched: false,
+            reason: "lastError",
+          });
+        }
+        return;
+      }
+      handleTab(tab);
+    });
+    if (maybePromise && typeof maybePromise.then === "function") {
+      maybePromise.then(handleTab, () => {
+        if (!settled) {
+          settled = true;
+          recordNavTimelineEvent("withTabOnExpectedUrl", navCtx, {
+            tabId,
+            expectedUrl: expectedNorm,
+            actualUrl: null,
+            matched: false,
+            reason: "rejected",
+          });
+        }
+      });
+    }
+  } catch (_) {}
+}
+
+function buildRuleFromServerVerdict(urlStr, data) {
+  const host = extractSiteHost(urlStr, "");
+  return {
+    entityId: data.entityId || "",
+    displayName: data.displayName || data.entityId || "",
+    targetType: data.targetType || "SITE",
+    reason: data.reason || "",
+    blockReason: typeof data.blockReason === "string" ? data.blockReason : "",
+    pattern: data.pattern || host,
+    isBlocked: data.blocked === true,
+    remainingSeconds:
+      typeof data.remainingSeconds === "number" ? data.remainingSeconds : 0,
+    dailyQuotaSeconds:
+      typeof data.dailyQuotaSeconds === "number" ? data.dailyQuotaSeconds : 0,
+    emergencyTokensRemaining:
+      typeof data.emergencyTokensRemaining === "number"
+        ? data.emergencyTokensRemaining
+        : 0,
+    breathSeconds: Number(data.breathSeconds || 0),
+    requiresBreath: data.requiresBreath === true,
+    breathGraceUntil:
+      data.breathGraceUntil !== undefined ? data.breathGraceUntil : null,
+  };
+}
+
+function updateCachedSitesFromVerdict(urlStr, data) {
+  if (!data || !data.entityId) return;
+  const nextList = Array.isArray(cachedSites) ? cachedSites.slice() : [];
+  const idx = nextList.findIndex((s) => s && s.entityId === data.entityId);
+  if (idx >= 0) {
+    const existing = nextList[idx];
+    nextList[idx] = {
+      ...existing,
+      displayName: data.displayName || existing.displayName,
+      targetType: data.targetType || existing.targetType,
+      isBlocked: data.blocked === true,
+      blockReason:
+        data.blocked === true
+          ? typeof data.blockReason === "string"
+            ? data.blockReason
+            : ""
+          : "",
+      remainingSeconds:
+        typeof data.remainingSeconds === "number"
+          ? data.remainingSeconds
+          : data.blocked === true
+            ? 0
+            : existing.remainingSeconds,
+      dailyQuotaSeconds:
+        typeof data.dailyQuotaSeconds === "number"
+          ? data.dailyQuotaSeconds
+          : existing.dailyQuotaSeconds,
+      emergencyTokensRemaining:
+        typeof data.emergencyTokensRemaining === "number"
+          ? data.emergencyTokensRemaining
+          : existing.emergencyTokensRemaining,
+      breathSeconds:
+        data.breathSeconds !== undefined
+          ? Number(data.breathSeconds || 0)
+          : existing.breathSeconds,
+      requiresBreath:
+        data.requiresBreath !== undefined
+          ? data.requiresBreath === true
+          : existing.requiresBreath,
+      breathGraceUntil:
+        data.breathGraceUntil !== undefined
+          ? data.breathGraceUntil
+          : existing.breathGraceUntil,
+    };
+  } else if (data.blocked === true || data.requiresBreath === true) {
+    const entry = buildRuleFromServerVerdict(urlStr, data);
+    if (!entry.pattern) return;
+    nextList.push(entry);
+  } else {
+    return;
+  }
+  cachedSites = nextList;
+  try {
+    chrome.storage.local.set({ cachedSites });
+  } catch (_) {}
+}
+
+function applyServerVerdict(tabId, urlStr, data, source = "verdict", navCtx = null) {
   if (!data || typeof tabId !== "number" || tabId < 0) return false;
-  if (data.blocked && data.targetType === "ADULT") {
+  if (!urlStr || isChronosOwnUrl(urlStr)) {
+    return false;
+  }
+  if (data.whitelisted === true) return false;
+
+  const ctx = navCtx || getOrCreateNavContext(tabId, urlStr, source);
+  const verdictPrefix = source ? `${source}:verdict` : "verdict";
+
+  if (data.blocked === true && data.targetType === "ADULT") {
     let host = "";
     try {
       host = new URL(urlStr).hostname;
@@ -883,69 +1879,382 @@ function applyServerVerdict(tabId, urlStr, data) {
       `&site=${encodeURIComponent(host || "Site")}` +
       `&reason=${encodeURIComponent(data.reason || "Conte\u00fado adulto bloqueado")}` +
       `&url=${encodeURIComponent(urlStr)}`;
-    try {
-      const p = chrome.tabs.update(tabId, { url: targetUrl });
-      if (p && typeof p.catch === "function") p.catch(() => {});
-    } catch (_) {}
+    withTabOnExpectedUrl(tabId, urlStr, () => {
+      recordNavTimelineEvent("redirect", ctx, {
+        path: `${verdictPrefix}:adult`,
+        targetUrl,
+      });
+      try {
+        const p = chrome.tabs.update(tabId, { url: targetUrl });
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (_) {}
+    }, ctx);
     return true;
   }
-  if (typeof data.safeSearchRedirect === "string" && data.safeSearchRedirect && data.safeSearchRedirect !== urlStr) {
-    try {
-      const p = chrome.tabs.update(tabId, { url: data.safeSearchRedirect });
-      if (p && typeof p.catch === "function") p.catch(() => {});
-    } catch (_) {}
+
+  if (data.blocked === true) {
+    const rule = buildRuleFromServerVerdict(urlStr, data);
+    updateCachedSitesFromVerdict(urlStr, data);
+    withTabOnExpectedUrl(tabId, urlStr, () => {
+      redirectToBlockPage(tabId, urlStr, rule, `${verdictPrefix}:rule`, ctx);
+    }, ctx);
     return true;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const inBreathGrace =
+    data.breathGraceUntil !== undefined &&
+    data.breathGraceUntil !== null &&
+    nowSec < Number(data.breathGraceUntil);
+  if (data.requiresBreath === true && Number(data.breathSeconds || 0) > 0 && !inBreathGrace) {
+    const rule = buildRuleFromServerVerdict(urlStr, data);
+    updateCachedSitesFromVerdict(urlStr, data);
+    withTabOnExpectedUrl(tabId, urlStr, () => {
+      redirectToBreathPage(tabId, urlStr, rule, `${verdictPrefix}:breath`, ctx);
+    }, ctx);
+    return true;
+  }
+
+  if (
+    typeof data.safeSearchRedirect === "string" &&
+    data.safeSearchRedirect &&
+    data.safeSearchRedirect !== urlStr
+  ) {
+    if (!canSafeSearchRedirect(tabId, urlStr, ctx, `${verdictPrefix}:safeSearch`)) {
+      if (data.entityId) {
+        updateCachedSitesFromVerdict(urlStr, data);
+      }
+      return false;
+    }
+    withTabOnExpectedUrl(tabId, urlStr, () => {
+      recordNavTimelineEvent("redirect", ctx, {
+        path: `${verdictPrefix}:safeSearch`,
+        targetUrl: data.safeSearchRedirect,
+      });
+      try {
+        const p = chrome.tabs.update(tabId, { url: data.safeSearchRedirect });
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (_) {}
+    }, ctx);
+    return true;
+  }
+
+  if (data.entityId) {
+    updateCachedSitesFromVerdict(urlStr, data);
   }
   return false;
 }
 
-function checkServerNavigation(tabId, urlStr) {
-  if (!urlStr || !/^https?:/i.test(urlStr) || urlStr.includes("127.0.0.1:4545")) return;
+const YOUTUBE_RESTRICT_RULE_ID = 1001;
+const YOUTUBE_RESTRICT_DOMAINS = [
+  "youtube.com",
+  "m.youtube.com",
+  "youtubei.googleapis.com",
+  "youtube-nocookie.com",
+];
+let lastYoutubeRestrictEnabled = null;
+
+function syncYoutubeRestrictRule(enabled) {
+  const nextEnabled = Boolean(enabled);
+  if (lastYoutubeRestrictEnabled === nextEnabled) return;
+  const dnr =
+    (typeof chrome !== "undefined" && chrome.declarativeNetRequest) ||
+    (typeof browser !== "undefined" && browser.declarativeNetRequest);
+  if (!dnr || typeof dnr.updateDynamicRules !== "function") return;
+  lastYoutubeRestrictEnabled = nextEnabled;
+  const addRules = nextEnabled
+    ? [
+        {
+          id: YOUTUBE_RESTRICT_RULE_ID,
+          priority: 1,
+          action: {
+            type: "modifyHeaders",
+            requestHeaders: [
+              {
+                header: "YouTube-Restrict",
+                operation: "set",
+                value: "Strict",
+              },
+            ],
+          },
+          condition: {
+            requestDomains: YOUTUBE_RESTRICT_DOMAINS,
+            resourceTypes: ["main_frame", "sub_frame", "xmlhttprequest", "other"],
+          },
+        },
+      ]
+    : [];
+  try {
+    const p = dnr.updateDynamicRules({
+      removeRuleIds: [YOUTUBE_RESTRICT_RULE_ID],
+      addRules,
+    });
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch (_) {}
+}
+
+const SAFE_SEARCH_LOOP_WINDOW_MS = 10000;
+const SAFE_SEARCH_LOOP_MAX = 2;
+const safeSearchRedirectHistory = new Map();
+
+function getSafeSearchBaseUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    u.searchParams.delete("safe");
+    u.searchParams.delete("adlt");
+    u.searchParams.delete("kp");
+    u.searchParams.delete("vm");
+    return u.toString();
+  } catch (_) {
+    return String(urlStr || "");
+  }
+}
+
+function canSafeSearchRedirect(tabId, urlStr, ctx, source) {
+  const now = Date.now();
+  const baseUrl = getSafeSearchBaseUrl(urlStr);
+  const key = `${tabId}|${baseUrl}`;
+  const prev = safeSearchRedirectHistory.get(key) || [];
+  const recent = prev.filter((ts) => now - ts < SAFE_SEARCH_LOOP_WINDOW_MS);
+  if (recent.length >= SAFE_SEARCH_LOOP_MAX) {
+    safeSearchRedirectHistory.set(key, recent);
+    recordNavTimelineEvent("safe_search_loop_guard", ctx, {
+      path: `${source}:safeSearchLoopGuard`,
+      baseUrl,
+      count: recent.length,
+    });
+    return false;
+  }
+  recent.push(now);
+  safeSearchRedirectHistory.set(key, recent);
+  if (safeSearchRedirectHistory.size > 200) {
+    for (const [k, list] of safeSearchRedirectHistory) {
+      if (!list.length || now - list[list.length - 1] >= SAFE_SEARCH_LOOP_WINDOW_MS) {
+        safeSearchRedirectHistory.delete(k);
+      }
+    }
+  }
+  return true;
+}
+
+function computeSafeSearchRedirect(urlStr) {
+  let u;
+  try {
+    u = new URL(urlStr);
+  } catch (_) {
+    return null;
+  }
+  const host = (u.hostname || "").toLowerCase().replace(/^www\./, "");
+  let param = "";
+  let val = "";
+  if ((host.startsWith("google.") || host.includes(".google.")) && u.pathname.includes("/search")) {
+    param = "safe";
+    val = "active";
+  } else if (host.endsWith("bing.com") && u.pathname.includes("/search")) {
+    param = "adlt";
+    val = "strict";
+  } else if (host.endsWith("duckduckgo.com") && (u.search.includes("q=") || u.pathname.includes("/html"))) {
+    param = "kp";
+    val = "1";
+  } else if (host.endsWith("yahoo.com") && u.pathname.includes("/search")) {
+    param = "vm";
+    val = "r";
+  } else {
+    return null;
+  }
+
+  if (u.searchParams.get(param) === val) {
+    return null;
+  }
+  u.searchParams.set(param, val);
+  return u.toString();
+}
+
+function getChronosPageTargetUrl(pageUrl) {
+  if (!isChronosBlockedPageUrl(pageUrl) && !isExtensionBreathUrl(pageUrl)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(pageUrl);
+    return parsed.searchParams.get("url") || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function shouldSkipCheckForChronosTab(tabUrl, checkedUrl, source) {
+  if (source === "onBeforeNavigate") return false;
+  if (!tabUrl || !checkedUrl) return false;
+  const targetUrl = getChronosPageTargetUrl(tabUrl);
+  return targetUrl !== null && targetUrl === checkedUrl;
+}
+
+function requestServerCheck(tabId, urlStr, options = {}) {
+  if (!urlStr || !/^https?:/i.test(urlStr) || isChronosOwnUrl(urlStr)) {
+    return Promise.resolve(null);
+  }
+  const source = options.source || "nav";
+  const senderTab = options.senderTab || null;
+  const requireActiveTab = !!options.requireActiveTab;
+
+  if (senderTab) {
+    if (requireActiveTab && senderTab.active === false) {
+      return Promise.resolve(null);
+    }
+    const senderTabUrl = senderTab.pendingUrl || senderTab.url || "";
+    if (shouldSkipCheckForChronosTab(senderTabUrl, urlStr, source)) {
+      return Promise.resolve(null);
+    }
+  }
+
   const key = `${tabId}|${urlStr}`;
+  if (inFlightServerChecks.has(key)) {
+    return inFlightServerChecks.get(key);
+  }
+
+  if (source === "content_check_url") {
+    const now = Date.now();
+    const last = contentCheckUrlLastAt.get(tabId);
+    if (last && now - last < CONTENT_CHECK_URL_MIN_INTERVAL_MS) {
+      return Promise.resolve(null);
+    }
+  }
+
+  const ctx = options.navCtx || getOrCreateNavContext(tabId, urlStr, source);
+  const promise = (async () => {
+    const tab = await getTabStateForCheck(tabId);
+    if (tab) {
+      const tabCurrentUrl = tab.pendingUrl || tab.url || "";
+      if (shouldSkipCheckForChronosTab(tabCurrentUrl, urlStr, source)) {
+        return null;
+      }
+      if (requireActiveTab && tab.active === false) {
+        return null;
+      }
+    }
+    if (source === "content_check_url") {
+      const checkNow = Date.now();
+      const last = contentCheckUrlLastAt.get(tabId);
+      if (last && checkNow - last < CONTENT_CHECK_URL_MIN_INTERVAL_MS) {
+        return null;
+      }
+      contentCheckUrlLastAt.set(tabId, checkNow);
+    }
+    const checkUrl = `${CHRONOS_SERVER_URL}/api/check?url=${encodeURIComponent(
+      urlStr
+    )}&title=${encodeURIComponent(options.title || "")}&focused=${options.focused ? 1 : 0}`;
+    const r = await chronosFetch(checkUrl, { navCtx: ctx });
+    const data = r && r.ok ? await r.json() : null;
+    recordNavTimelineEvent("verdict_received", ctx, {
+      source,
+      blocked: !!(data && data.blocked),
+      requiresBreath: !!(data && data.requiresBreath),
+      whitelisted: !!(data && data.whitelisted),
+      targetType: (data && data.targetType) || null,
+      entityId: (data && data.entityId) || null,
+      safeSearchRedirect: !!(data && data.safeSearchRedirect),
+    });
+    applyServerVerdict(tabId, urlStr, data, source, ctx);
+    return data;
+  })()
+    .catch(() => null)
+    .finally(() => {
+      if (inFlightServerChecks.get(key) === promise) {
+        inFlightServerChecks.delete(key);
+      }
+    });
+  inFlightServerChecks.set(key, promise);
+  return promise;
+}
+
+function checkServerNavigation(tabId, urlStr, source = "nav", navCtx = null) {
+  if (!urlStr || !/^https?:/i.test(urlStr) || isChronosOwnUrl(urlStr)) return Promise.resolve(null);
+  const key = `${tabId}|${urlStr}`;
+  if (inFlightServerChecks.has(key)) {
+    return inFlightServerChecks.get(key);
+  }
   const now = Date.now();
   const last = serverNavCache.get(key);
-  if (last && now - last < 2000) return;
+  if (last && now - last < 2000) return Promise.resolve(null);
   serverNavCache.set(key, now);
   if (serverNavCache.size > 200) {
     for (const [k, t] of serverNavCache) if (now - t > 2000) serverNavCache.delete(k);
   }
-  fetch(`${CHRONOS_SERVER_URL}/api/check?url=${encodeURIComponent(urlStr)}&title=&focused=0`)
-    .then((r) => (r.ok ? r.json() : null))
-    .then((data) => applyServerVerdict(tabId, urlStr, data))
-    .catch(() => {});
+  return requestServerCheck(tabId, urlStr, {
+    title: "",
+    focused: false,
+    source,
+    navCtx,
+  });
+}
+
+function runNavigationEnforcement(tabId, urlStr, titleStr, onAllowed, source = "unknown", navCtx = null) {
+  if (isChronosOwnUrl(urlStr)) {
+    if (typeof onAllowed === "function") onAllowed();
+    return;
+  }
+  const ctx = navCtx || getOrCreateNavContext(tabId, urlStr, source);
+  if (source !== "onBeforeNavigate") {
+    recordNavTimelineEvent(source, ctx, { path: source });
+  }
+  if (cachedAdultFilter && cachedAdultFilter.safeSearch) {
+    const safeUrl = computeSafeSearchRedirect(urlStr);
+    if (safeUrl && safeUrl !== urlStr && canSafeSearchRedirect(tabId, urlStr, ctx, source)) {
+      recordNavTimelineEvent("redirect", ctx, { path: `${source}:safeSearch`, targetUrl: safeUrl });
+      try {
+        const p = chrome.tabs.update(tabId, { url: safeUrl });
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (_) {}
+      return;
+    }
+  }
+
+  checkServerNavigation(tabId, urlStr, source, ctx);
+  const matched = matchBlockedRule(urlStr, titleStr);
+  if (matched) {
+    redirectToBlockPage(tabId, urlStr, matched, `${source}:cache`, ctx);
+    return;
+  }
+  const breath = matchBreathRule(urlStr, titleStr);
+  if (breath) {
+    redirectToBreathPage(tabId, urlStr, breath, `${source}:cache_breath`, ctx);
+    return;
+  }
+  const filtered = redirectIfFilteredRoute(tabId, urlStr, source, ctx);
+  if (!filtered && typeof onAllowed === "function") {
+    onAllowed();
+  }
 }
 
 chrome.webNavigation.onBeforeNavigate.addListener((details) => {
   if (details.frameId !== 0) return;
-  if (details.url.includes("127.0.0.1:4545/blocked")) return;
+  injectedCssByTab.delete(details.tabId);
+  if (isChronosOwnUrl(details.url)) return;
 
   if (isExtensionOrSettingsUrl(details.url)) {
     ensureProtectedPageCheck(details.tabId, details.url);
     return;
   }
 
-  checkServerNavigation(details.tabId, details.url);
-  const matched = matchBlockedRule(details.url);
-  if (matched) {
-    redirectToBlockPage(details.tabId, details.url, matched);
+  const navCtx = beginNavContext(details.tabId, details.url, "onBeforeNavigate");
+  recordNavTimelineEvent("onBeforeNavigate", navCtx);
+
+  if (!isStorageHydrated) {
+    storageHydrated.then(() =>
+      runNavigationEnforcement(details.tabId, details.url, "", undefined, "onBeforeNavigate", navCtx)
+    );
     return;
   }
-  redirectIfFilteredRoute(details.tabId, details.url);
+  runNavigationEnforcement(details.tabId, details.url, "", undefined, "onBeforeNavigate", navCtx);
 });
 
 if (chrome.webNavigation.onHistoryStateUpdated) {
   chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
     if (details.frameId !== 0) return;
-    if (details.url.includes("127.0.0.1:4545/blocked")) return;
+    if (isChronosOwnUrl(details.url)) return;
 
     syncWithChronos();
-    checkServerNavigation(details.tabId, details.url);
-    const matched = matchBlockedRule(details.url);
-    if (matched) {
-      redirectToBlockPage(details.tabId, details.url, matched);
-      return;
-    }
-    if (!redirectIfFilteredRoute(details.tabId, details.url)) {
+    const afterAllowed = () => {
       try {
         const p = chrome.tabs.sendMessage(details.tabId, {
           type: "FOCUS_ROUTE_CHANGED",
@@ -953,28 +2262,50 @@ if (chrome.webNavigation.onHistoryStateUpdated) {
         });
         if (p && typeof p.catch === "function") p.catch(() => {});
       } catch (_) {}
+    };
+    const navCtx = beginNavContext(details.tabId, details.url, "onHistoryStateUpdated");
+    if (!isStorageHydrated) {
+      storageHydrated.then(() => {
+        runNavigationEnforcement(details.tabId, details.url, "", afterAllowed, "onHistoryStateUpdated", navCtx);
+        updateBadge();
+      });
+      return;
     }
+    runNavigationEnforcement(details.tabId, details.url, "", afterAllowed, "onHistoryStateUpdated", navCtx);
     updateBadge();
   });
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.url && !changeInfo.url.includes("127.0.0.1:4545/blocked")) {
+  if (
+    changeInfo.url &&
+    !isChronosOwnUrl(changeInfo.url)
+  ) {
     if (isExtensionOrSettingsUrl(changeInfo.url)) {
       ensureProtectedPageCheck(tabId, changeInfo.url);
+      syncWithChronos();
       updateBadge();
       return;
     }
     syncWithChronos();
-    checkServerNavigation(tabId, changeInfo.url);
-    const matched = matchBlockedRule(changeInfo.url, tab.title);
-    if (matched) {
-      redirectToBlockPage(tabId, changeInfo.url, matched);
+    const afterAllowed = () => syncCssToTab(tab);
+    const navCtx = getOrCreateNavContext(tabId, changeInfo.url, "onUpdated");
+    if (!isStorageHydrated) {
+      storageHydrated.then(() => {
+        runNavigationEnforcement(tabId, changeInfo.url, tab.title, afterAllowed, "onUpdated", navCtx);
+        updateBadge();
+      });
       return;
     }
-    redirectIfFilteredRoute(tabId, changeInfo.url);
-    syncCssToTab(tab);
-  } else if (changeInfo.status === "loading" && tab && tab.url) {
+    runNavigationEnforcement(tabId, changeInfo.url, tab.title, afterAllowed, "onUpdated", navCtx);
+  } else if (changeInfo.url) {
+    if (!tab || tab.active) {
+      syncWithChronos();
+    }
+  } else if (changeInfo.status === "loading" && tab && (tab.url || tab.pendingUrl)) {
+    if (tab.active && isInternalBrowserUrl(tab.url || tab.pendingUrl)) {
+      syncWithChronos();
+    }
     syncCssToTab(tab);
   }
   updateBadge();
@@ -985,17 +2316,25 @@ chrome.tabs.onActivated.addListener(() => {
   updateBadge();
 });
 
+if (chrome.windows && chrome.windows.onFocusChanged) {
+  chrome.windows.onFocusChanged.addListener(() => {
+    syncWithChronos();
+    updateBadge();
+  });
+}
+
 if (chrome.tabs.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
     injectedCssByTab.delete(tabId);
-    fetch(`${CHRONOS_SERVER_URL}/api/tab_closed?tabId=${tabId}`).catch(() => {});
+    contentCheckUrlLastAt.delete(tabId);
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/tab_closed?tabId=${tabId}`).catch(() => {});
     setTimeout(syncWithChronos, 100);
   });
 }
 
 if (chrome.windows && chrome.windows.onRemoved) {
   chrome.windows.onRemoved.addListener((windowId) => {
-    fetch(`${CHRONOS_SERVER_URL}/api/tab_closed?windowId=${windowId}`).catch(() => {});
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/tab_closed?windowId=${windowId}`).catch(() => {});
     setTimeout(syncWithChronos, 100);
   });
 }
@@ -1077,7 +2416,7 @@ function nsfwDiag(force) {
   nsfwDiagAt = now;
   getReporterId()
     .then((rep) =>
-      fetch(
+      chronosFetch(
         `${CHRONOS_SERVER_URL}/api/ext/diag?reporter=${encodeURIComponent(rep)}&msg=${encodeURIComponent(
           "image-ai " + (chrome.offscreen ? "chrome" : "firefox") + " v" + chrome.runtime.getManifest().version + " " + JSON.stringify(nsfwStats)
         )}`
@@ -1141,10 +2480,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "BLOCK_ADULT_PAGE") {
     const tabId = sender && sender.tab ? sender.tab.id : -1;
     if (msg.url && /^https?:/i.test(msg.url)) {
-      fetch(
-        `${CHRONOS_SERVER_URL}/api/adult/log?url=${encodeURIComponent(msg.url)}&kind=${encodeURIComponent(msg.kind || "")}`
+      const ctx = getOrCreateNavContext(tabId, msg.url, "content_adult");
+      chronosFetch(
+        `${CHRONOS_SERVER_URL}/api/adult/log?url=${encodeURIComponent(msg.url)}&kind=${encodeURIComponent(msg.kind || "")}`,
+        { navCtx: ctx }
       ).catch(() => {});
-      applyServerVerdict(tabId, msg.url, { blocked: true, targetType: "ADULT", reason: msg.reason || "" });
+      applyServerVerdict(tabId, msg.url, { blocked: true, targetType: "ADULT", reason: msg.reason || "" }, "content_adult", ctx);
     }
     return false;
   }
@@ -1158,99 +2499,193 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "CHECK_URL") {
-    if (msg.url && msg.url.startsWith("http") && !msg.url.includes("127.0.0.1:4545")) {
+    if (msg.url && msg.url.startsWith("http") && !isChronosLocalUrl(msg.url)) {
       const senderTabId = sender && sender.tab ? sender.tab.id : -1;
-      fetch(
-        `${CHRONOS_SERVER_URL}/api/check?url=${encodeURIComponent(
-          msg.url
-        )}&title=${encodeURIComponent(msg.title || "")}&focused=${msg.focused === false ? 0 : 1}`
-      )
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => applyServerVerdict(senderTabId, msg.url, data))
-        .catch(() => {});
+      requestServerCheck(senderTabId, msg.url, {
+        title: msg.title || "",
+        focused: msg.focused !== false,
+        source: "content_check_url",
+        senderTab: sender && sender.tab ? sender.tab : null,
+        requireActiveTab: true,
+      });
     }
-    const anyRule = matchAnyRule(msg.url, msg.title);
-    const blockedRule = matchBlockedRule(msg.url, msg.title);
-    sendResponse({
-      blocked: !!blockedRule,
-      rule: blockedRule || anyRule,
-      matched: !!anyRule,
-      focusFilters: cachedFocusFilters,
-      tagDisplayMap: cachedTagDisplayMap,
-      primaryLanguage: cachedPrimaryLanguage,
-      revision: filterRevision,
-      adultFilter: cachedAdultFilter,
-    });
-  } else if (msg.type === "GET_STATUS") {
-    sendResponse({
-      isConnected,
-        primaryLanguage: cachedPrimaryLanguage,
-      antiCheatActive,
-      antiCheatMode,
-      sites: cachedSites,
-      focusFilters: cachedFocusFilters,
-      tagDisplayMap: cachedTagDisplayMap,
-      primaryLanguage: cachedPrimaryLanguage,
-      revision: filterRevision,
-      serverUrl: CHRONOS_SERVER_URL,
-    });
-  } else if (msg.type === "GET_FOCUS_FILTERS") {
-    if (cachedFocusFilters) {
+    storageHydrated.then(() => {
+      const anyRule = matchAnyRule(msg.url, msg.title);
+      const blockedRule = matchBlockedRule(msg.url, msg.title);
+      const breathRule = !blockedRule ? matchBreathRule(msg.url, msg.title) : null;
       sendResponse({
-        filters: cachedFocusFilters,
+        blocked: !!blockedRule,
+        requiresBreath: !!breathRule,
+        breathUrl: breathRule ? buildBreathPageUrl(msg.url, breathRule) : null,
+        rule: blockedRule || anyRule,
+        matched: !!anyRule,
+        focusFilters: cachedFocusFilters || DEFAULT_FOCUS_FILTERS,
         tagDisplayMap: cachedTagDisplayMap,
+        primaryLanguage: cachedPrimaryLanguage,
+        serverUrl: CHRONOS_SERVER_URL,
+        revision: filterRevision,
+        adultFilter: cachedAdultFilter,
+        quotaNotice: cachedQuotaNotice,
+      });
+    });
+    return true;
+  } else if (msg.type === "CHRONOS_BREATH_START") {
+    const entityId = String(msg.entityId || "").trim();
+    const entity = String(msg.entity || entityId).trim();
+    if (!entityId) {
+      sendResponse({ success: false });
+      return false;
+    }
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/breath/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entityId, entity }),
+    })
+      .then((r) => (r.ok ? r.json() : { success: false }))
+      .then((data) => sendResponse({ success: !!(data && data.success) }))
+      .catch(() => sendResponse({ success: false }));
+    return true;
+  } else if (msg.type === "CHRONOS_BREATH_COMPLETE") {
+    const entityId = String(msg.entityId || "").trim();
+    const entity = String(msg.entity || entityId).trim();
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/breath/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entityId, entity }),
+    })
+      .then((r) => (r.ok ? r.json() : { success: false }))
+      .then((data) => {
+        if (!data || !data.success || !data.graceUntil) {
+          sendResponse({ success: false, message: (data && data.message) || "" });
+          return;
+        }
+        const graceUntil = Number(data.graceUntil);
+        cachedSites = (cachedSites || []).map((s) =>
+          s.entityId === entityId
+            ? Object.assign({}, s, { breathGraceUntil: graceUntil })
+            : s
+        );
+        chrome.storage.local.set({ cachedSites });
+        sendResponse({ success: true, graceUntil });
+      })
+      .catch(() => sendResponse({ success: false }));
+    return true;
+  } else if (msg.type === "CHRONOS_BREATH_GIVE_UP") {
+    const entityId = String(msg.entityId || "").trim();
+    const entity = String(msg.entity || entityId).trim();
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/breath/give-up`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entityId, entity }),
+    })
+      .then(() => sendResponse({ success: true }))
+      .catch(() => sendResponse({ success: false }));
+    return true;
+  } else if (msg.type === "GET_STATUS") {
+    const respond = () => {
+      sendResponse({
+        isConnected,
+        authRequired,
+        hasApiToken: !!apiToken,
+        apiToken,
         primaryLanguage: cachedPrimaryLanguage,
         antiCheatActive,
         antiCheatMode,
+        sites: cachedSites,
+        focusFilters: cachedFocusFilters || DEFAULT_FOCUS_FILTERS,
+        tagDisplayMap: cachedTagDisplayMap,
         revision: filterRevision,
+        quotaNotice: cachedQuotaNotice,
+        serverUrl: CHRONOS_SERVER_URL,
       });
-      return true;
+    };
+    if (isStorageHydrated) {
+      respond();
+      return false;
     }
-    fetch(`${CHRONOS_SERVER_URL}/api/focus-filters`)
-      .then((r) => r.json())
-      .then((resData) => {
-        if (resData && typeof resData.antiCheatActive === "boolean") {
-          antiCheatActive = resData.antiCheatActive;
-        }
-        if (resData && typeof resData.antiCheatMode === "string" && resData.antiCheatMode) {
-          antiCheatMode = resData.antiCheatMode;
-        }
-        if (resData && resData.focusFilters) {
-          cachedFocusFilters = resData.focusFilters;
-          if (resData.tagDisplayMap) cachedTagDisplayMap = resData.tagDisplayMap;
-          if (resData.primaryLanguage) cachedPrimaryLanguage = resData.primaryLanguage;
-          filterRevision += 1;
-          chrome.storage.local.set({
-            antiCheatActive,
-            antiCheatMode,
-            focusFilters: cachedFocusFilters,
+    storageHydrated.then(respond);
+    return true;
+  } else if (msg.type === "SET_API_TOKEN") {
+    const nextToken = String(msg.token || "").trim();
+    apiToken = nextToken;
+    authRequired = false;
+    chrome.storage.local.set({ chronosApiToken: nextToken, authRequired: false }, () => {
+      if (sseAbortController) {
+        try {
+          sseAbortController.abort();
+        } catch (_) {}
+      }
+      sseRunning = false;
+      syncWithChronos().then(() => {
+        startSseStream();
+        sendResponse({
+          success: isConnected && !authRequired,
+          isConnected,
+          authRequired,
+          hasApiToken: !!apiToken,
+        });
+      });
+    });
+    return true;
+  } else if (msg.type === "GET_FOCUS_FILTERS") {
+    storageHydrated.then(() => {
+      if (cachedFocusFilters) {
+        sendResponse({
+          filters: cachedFocusFilters,
+          tagDisplayMap: cachedTagDisplayMap,
+          primaryLanguage: cachedPrimaryLanguage,
+          antiCheatActive,
+          antiCheatMode,
+          revision: filterRevision,
+        });
+        return;
+      }
+      chronosFetch(`${CHRONOS_SERVER_URL}/api/focus-filters`)
+        .then((r) => r.json())
+        .then((resData) => {
+          if (resData && typeof resData.antiCheatActive === "boolean") {
+            antiCheatActive = resData.antiCheatActive;
+          }
+          if (resData && typeof resData.antiCheatMode === "string" && resData.antiCheatMode) {
+            antiCheatMode = resData.antiCheatMode;
+          }
+          if (resData && resData.focusFilters) {
+            cachedFocusFilters = resData.focusFilters;
+            if (resData.tagDisplayMap) cachedTagDisplayMap = resData.tagDisplayMap;
+            if (resData.primaryLanguage) cachedPrimaryLanguage = resData.primaryLanguage;
+            filterRevision += 1;
+            chrome.storage.local.set({
+              antiCheatActive,
+              antiCheatMode,
+              focusFilters: cachedFocusFilters,
+              tagDisplayMap: cachedTagDisplayMap,
+              primaryLanguage: cachedPrimaryLanguage,
+              filterRevision,
+            });
+          }
+          sendResponse({
+            filters: cachedFocusFilters || DEFAULT_FOCUS_FILTERS,
             tagDisplayMap: cachedTagDisplayMap,
             primaryLanguage: cachedPrimaryLanguage,
-            filterRevision,
+            antiCheatActive,
+            antiCheatMode,
+            revision: filterRevision,
           });
-        }
-        sendResponse({
-          filters: cachedFocusFilters,
-          tagDisplayMap: cachedTagDisplayMap,
-          primaryLanguage: cachedPrimaryLanguage,
-          antiCheatActive,
-          antiCheatMode,
-          revision: filterRevision,
+        })
+        .catch(() => {
+          sendResponse({
+            filters: cachedFocusFilters || DEFAULT_FOCUS_FILTERS,
+            tagDisplayMap: cachedTagDisplayMap,
+            primaryLanguage: cachedPrimaryLanguage,
+            antiCheatActive,
+            antiCheatMode,
+            revision: filterRevision,
+          });
         });
-      })
-      .catch(() => {
-        sendResponse({
-          filters: cachedFocusFilters,
-          tagDisplayMap: cachedTagDisplayMap,
-          primaryLanguage: cachedPrimaryLanguage,
-          antiCheatActive,
-          antiCheatMode,
-          revision: filterRevision,
-        });
-      });
+    });
     return true;
   } else if (msg.type === "SET_FOCUS_FILTERS") {
-    fetch(`${CHRONOS_SERVER_URL}/api/focus-filters`, {
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/focus-filters`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(msg.filters || {}),
@@ -1290,6 +2725,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           });
           broadcastFocusFilters(cachedFocusFilters);
           broadcastStatePush();
+          checkOpenTabsAgainstBlockedRules();
         } else if (prevAcActive !== antiCheatActive) {
           chrome.storage.local.set({ antiCheatActive, antiCheatMode });
           broadcastFocusFilters(cachedFocusFilters || DEFAULT_FOCUS_FILTERS);
@@ -1312,7 +2748,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
     return true;
   } else if (msg.type === "RESOLVE_LAUNCHER_ITEMS") {
-    fetch(`${CHRONOS_SERVER_URL}/api/launchers/resolve`, {
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/launchers/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       keepalive: !!msg.keepalive,
@@ -1323,13 +2759,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch(() => sendResponse({ success: false, results: [] }));
     return true;
   } else if (msg.type === "GET_YT_TYPES") {
-    fetch(`${CHRONOS_SERVER_URL}/api/youtube/types`)
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/youtube/types`)
       .then((r) => (r.ok ? r.json() : { success: false, types: [], whitelistTypes: [] }))
       .then((resData) => sendResponse(resData))
       .catch(() => sendResponse({ success: false, types: [], whitelistTypes: [] }));
     return true;
   } else if (msg.type === "CLASSIFY_YT_VIDEOS") {
-    fetch(`${CHRONOS_SERVER_URL}/api/youtube/classify`, {
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/youtube/classify`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ items: Array.isArray(msg.items) ? msg.items : [] }),
@@ -1340,7 +2776,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   } else if (msg.type === "GET_POPULAR_STEAM_TAGS") {
     const langParam = msg.lang ? `?lang=${encodeURIComponent(msg.lang)}` : "";
-    fetch(`${CHRONOS_SERVER_URL}/api/launchers/tags${langParam}`)
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/launchers/tags${langParam}`)
       .then((r) => r.json())
       .then((resData) => sendResponse(resData || { tags: [] }))
       .catch(() => sendResponse({ tags: [] }));
@@ -1349,13 +2785,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const kind = msg.kind === "game" ? "game" : "tag";
     const q = encodeURIComponent(msg.query || "");
     const lang = msg.lang ? `&lang=${encodeURIComponent(msg.lang)}` : "";
-    fetch(`${CHRONOS_SERVER_URL}/api/launchers/autocomplete?kind=${kind}&q=${q}${lang}`)
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/launchers/autocomplete?kind=${kind}&q=${q}${lang}`)
       .then((r) => r.json())
       .then((resData) => sendResponse(resData || { success: false, results: [] }))
       .catch(() => sendResponse({ success: false, results: [] }));
     return true;
   } else if (msg.type === "SET_PRIMARY_LANGUAGE") {
-    fetch(`${CHRONOS_SERVER_URL}/api/language`, {
+    chronosFetch(`${CHRONOS_SERVER_URL}/api/language`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ primaryLanguage: msg.lang || "pt-BR" }),
@@ -1378,6 +2814,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     syncWithChronos().then(() => {
       sendResponse({
         isConnected,
+        authRequired,
+        hasApiToken: !!apiToken,
+        apiToken,
         antiCheatActive,
         antiCheatMode,
         sites: cachedSites,
@@ -1398,7 +2837,6 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
-setInterval(syncWithChronos, 1500);
 setInterval(updateBadge, 1000);
 syncWithChronos();
 
@@ -1439,7 +2877,7 @@ function maybeUpdateFirefoxExtension(info) {
       const status = (res && res.status) || res || "unknown";
       getReporterId()
         .then((rep) =>
-          fetch(
+          chronosFetch(
             `${CHRONOS_SERVER_URL}/api/ext/diag?reporter=${encodeURIComponent(rep)}&msg=${encodeURIComponent(
               `firefox update-check v${current} -> ${latest}: ${status}`
             )}`

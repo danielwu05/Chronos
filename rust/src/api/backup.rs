@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::db::{self, BackupRuleRecord, BackupWhitelistRecord};
+use crate::db::{self, BackupOpenAttemptRecord, BackupRuleRecord, BackupWhitelistRecord};
 
 pub const BACKUP_FORMAT: &str = "chronos-backup";
 pub const BACKUP_VERSION: u32 = 1;
@@ -20,7 +20,6 @@ pub const BACKUP_VERSION: u32 = 1;
 pub const CONFIG_ALLOWLIST: &[&str] = &[
     "theme_mode",
     "ui_style",
-    "primary_language",
     "focus_filters",
     "grayscale_config",
     "yt_custom_rules",
@@ -33,12 +32,16 @@ pub const CONFIG_ALLOWLIST: &[&str] = &[
     "holiday_quotas",
     "desktop_pill_enabled",
     "desktop_pill_autohide",
+    "desktop_pill_hide_when_app_open",
     "desktop_pill_pos",
     "ext_auto_update",
     "tamper_reaction",
     "pomodoro_focus_secs",
     "pomodoro_break_secs",
     "pomodoro_cycles",
+    "global_breath_seconds",
+    "quota_reminder_config",
+    "dnd_during_focus",
 ];
 
 #[derive(Debug, Clone)]
@@ -59,6 +62,13 @@ pub struct BackupFileDto {
     pub size_bytes: i64,
 }
 
+#[derive(Debug, Clone)]
+pub struct BackupPathsDto {
+    pub export_dir: String,
+    pub search_dirs: Vec<String>,
+    pub example_path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct BackupPayload {
     format: String,
@@ -70,6 +80,8 @@ struct BackupPayload {
     whitelist_groups: Vec<BackupWhitelistRecord>,
     #[serde(default)]
     config: BTreeMap<String, String>,
+    #[serde(default)]
+    open_attempts: Vec<BackupOpenAttemptRecord>,
 }
 
 fn err_result(path: &str, msg: &str) -> BackupResult {
@@ -83,20 +95,24 @@ fn err_result(path: &str, msg: &str) -> BackupResult {
     }
 }
 
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-}
-
 fn default_export_dir() -> PathBuf {
-    home_dir().join("Documents")
+    crate::profile::export_dir()
 }
 
 fn default_search_dirs() -> Vec<PathBuf> {
-    let home = home_dir();
-    vec![home.join("Documents"), home.join("Downloads")]
+    crate::profile::backup_search_dirs()
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_backup_paths() -> BackupPathsDto {
+    let export = default_export_dir();
+    let search = default_search_dirs();
+    let example = export.join("chronos-backup-20261120-1200.json");
+    BackupPathsDto {
+        export_dir: export.to_string_lossy().into_owned(),
+        search_dirs: search.into_iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        example_path: example.to_string_lossy().into_owned(),
+    }
 }
 
 fn now_utc_secs() -> i64 {
@@ -137,6 +153,7 @@ fn build_backup_payload() -> BackupPayload {
         })
         .collect();
     let config = db::get_config_entries_by_allowlist(CONFIG_ALLOWLIST);
+    let open_attempts = db::get_open_attempts_for_backup();
     BackupPayload {
         format: BACKUP_FORMAT.to_string(),
         version: BACKUP_VERSION,
@@ -144,6 +161,7 @@ fn build_backup_payload() -> BackupPayload {
         rules,
         whitelist_groups,
         config,
+        open_attempts,
     }
 }
 
@@ -254,13 +272,20 @@ fn sanitize_config_entry(key: &str, value: &str) -> Option<String> {
         return None;
     }
     match key {
-        "primary_language" => Some(db::normalize_primary_language(value).to_string()),
         "focus_filters" => {
             let mut filters: db::FocusFilters = serde_json::from_str(value).ok()?;
             filters.normalize_legacy();
             filters.launcher_blocked_tags =
                 crate::steam_api::canonicalize_tags_to_english(&filters.launcher_blocked_tags);
             serde_json::to_string(&filters).ok()
+        }
+        "global_breath_seconds" => {
+            let n = value.trim().parse::<i64>().ok()?;
+            Some(crate::attempts::normalize_breath_seconds(n).to_string())
+        }
+        "quota_reminder_config" => {
+            let cfg: crate::reminders::QuotaReminderConfig = serde_json::from_str(value).ok()?;
+            serde_json::to_string(&cfg.normalized()).ok()
         }
         _ => Some(value.to_string()),
     }
@@ -339,15 +364,33 @@ pub fn import_settings_from_file(path: String) -> BackupResult {
         .filter_map(|(k, v)| sanitize_config_entry(k, v).map(|clean| (k.clone(), clean)))
         .collect();
 
-    match db::apply_backup_import(&payload.rules, &payload.whitelist_groups, &allowed_config) {
+    let ignored_self_block = payload.rules.iter().any(|r| {
+        crate::self_guard::rule_targets_chronos(
+            &r.entity_id,
+            &r.target_type,
+            &r.pattern,
+        )
+    });
+
+    match db::apply_backup_import_with_attempts(
+        &payload.rules,
+        &payload.whitelist_groups,
+        &allowed_config,
+        &payload.open_attempts,
+    ) {
         Ok((rules_count, whitelist_groups_count, config_count)) => {
             trigger_daemon_nudge();
+            let mut message = crate::i18n::tr_msg(&format!(
+                "Backup importado: {} regra(s), {} grupo(s), {} preferência(s).",
+                rules_count, whitelist_groups_count, config_count
+            ));
+            if ignored_self_block {
+                message.push(' ');
+                message.push_str(&crate::i18n::tr_msg("O Chronos não pode bloquear a si mesmo."));
+            }
             BackupResult {
                 success: true,
-                message: crate::i18n::tr_msg(&format!(
-                    "Backup importado: {} regra(s), {} grupo(s), {} preferência(s).",
-                    rules_count, whitelist_groups_count, config_count
-                )),
+                message,
                 path: trimmed.to_string(),
                 rules_count: rules_count as i64,
                 whitelist_groups_count: whitelist_groups_count as i64,
@@ -404,7 +447,7 @@ mod tests {
         db::save_whitelist_group("wl_study", "Estudos", "docs.google.com").unwrap();
         assert!(db::set_theme_mode("light"));
         assert!(db::set_ui_style("aurora"));
-        db::set_primary_language("en-US").unwrap();
+        db::set_primary_language("pt-BR").unwrap();
         let mut ff = db::FocusFilters::default();
         ff.yt_block_sidebar = true;
         ff.hud_alpha = 0.75;
@@ -435,6 +478,7 @@ mod tests {
         assert!(!exported_json.config.contains_key("anti_cheat_nuke_until_utc"));
         assert!(!exported_json.config.contains_key("device_id"));
         assert!(!exported_json.config.contains_key("is_onboarded"));
+        assert!(!exported_json.config.contains_key("primary_language"));
 
         let listed = list_backup_files_in_dirs(&[export_dir.clone()]);
         assert_eq!(listed.len(), 1);
@@ -454,6 +498,7 @@ mod tests {
         )
         .unwrap();
         db::set_config("device_id", "DEV-NEW").unwrap();
+        db::set_primary_language("zh-Hant").unwrap();
 
         let imp = import_settings_from_file(exp.path.clone());
         assert!(imp.success, "import failed: {}", imp.message);
@@ -475,7 +520,7 @@ mod tests {
 
         assert_eq!(db::get_theme_mode(), "light");
         assert_eq!(db::get_ui_style(), "aurora");
-        assert_eq!(db::get_primary_language(), "en-US");
+        assert_eq!(db::get_primary_language(), "zh-Hant");
         assert!(db::get_focus_filters().yt_block_sidebar);
         assert_eq!(
             crate::holidays::custom_holidays().get("2026-12-31").map(String::as_str),
@@ -680,5 +725,85 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_file(db);
+    }
+
+    #[test]
+    fn old_backup_primary_language_is_ignored_and_local_choice_persists() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_path = init_temp_db("lang_ignore");
+        let dir = temp_dir("lang_ignore");
+
+        db::set_primary_language("en-US").unwrap();
+        let file = dir.join("chronos-backup-old-lang.json");
+        let raw = serde_json::json!({
+            "format": "chronos-backup",
+            "version": 1,
+            "exported_at_utc": 1700000000,
+            "rules": [],
+            "whitelist_groups": [],
+            "config": {
+                "theme_mode": "light",
+                "primary_language": "pt-BR"
+            }
+        });
+        std::fs::write(&file, raw.to_string()).unwrap();
+
+        let res = import_settings_from_file(file.to_string_lossy().into_owned());
+        assert!(res.success, "{}", res.message);
+        assert_eq!(res.config_count, 1, "only theme_mode imported, not primary_language");
+        assert_eq!(db::get_primary_language(), "en-US");
+
+        // Chosen language (zh-Hant) survives import and DB reopen
+        db::set_primary_language("zh-Hant").unwrap();
+        let res2 = import_settings_from_file(file.to_string_lossy().into_owned());
+        assert!(res2.success, "{}", res2.message);
+        assert_eq!(db::get_primary_language(), "zh-Hant");
+
+        db::init_db(db_path.to_str().unwrap()).unwrap();
+        assert_eq!(db::get_primary_language(), "zh-Hant");
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn self_block_backup_import_succeeds_with_warning_and_rule_has_no_effect() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_path = init_temp_db("self_block_bk");
+        let dir = temp_dir("self_block_bk");
+        let file = dir.join("chronos-backup-self.json");
+        let raw = serde_json::json!({
+            "format": "chronos-backup",
+            "version": 1,
+            "exported_at_utc": 1700000000,
+            "rules": [
+                {
+                    "entity_id": "bk_chronos",
+                    "display_name": "Chronos",
+                    "daily_quota_seconds": 0,
+                    "is_blocked_completely": true,
+                    "mode": "SELF_CONTROL",
+                    "target_type": "GROUP",
+                    "pattern": "{\"apps\":[{\"name\":\"Chronos\",\"exec\":\"chronos_app\"}],\"sites\":[\"127.0.0.1\"]}"
+                }
+            ],
+            "whitelist_groups": [],
+            "config": {}
+        });
+        std::fs::write(&file, raw.to_string()).unwrap();
+
+        let res = import_settings_from_file(file.to_string_lossy().into_owned());
+        assert!(res.success, "backup deve importar sem erro: {}", res.message);
+        assert!(
+            res.message.contains("não pode bloquear a si mesmo") || res.message.contains("Chronos"),
+            "importação deve trazer aviso quando há regra mirando o Chronos: {}",
+            res.message
+        );
+        let now = crate::trusted_time::now_secs();
+        assert!(!crate::engine::evaluate_foreground("chronos_app", now).is_blocked);
+        assert!(!crate::engine::evaluate_foreground("127.0.0.1", now).is_blocked);
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_file(db_path);
     }
 }

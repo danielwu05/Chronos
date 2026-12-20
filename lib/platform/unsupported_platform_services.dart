@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'platform_services.dart';
@@ -16,6 +17,9 @@ class UnsupportedPlatformServices extends PlatformServices {
     String urgency = 'normal',
     int expireTimeMs = 5000,
     String appName = 'Chronos Focus',
+    String? tag,
+    String? actionLabel,
+    FutureOr<void> Function()? onAction,
   }) async =>
       false;
 
@@ -62,4 +66,7 @@ class UnsupportedPlatformServices extends PlatformServices {
 
   @override
   Future<bool> disableAutostart({String? homeOverride}) async => false;
+
+  @override
+  Future<bool> setDnsAdultListPath(String? path) async => false;
 }

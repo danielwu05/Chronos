@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/chronos_guard_service.dart';
 import 'package:chronos_app/services/notification_service.dart';
@@ -10,6 +11,7 @@ import 'package:chronos_app/widgets/add_block_dialog.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => appLocale.value = const Locale('pt'));
 
   group('Verificação dos 5 Bugs e 4 Novas Funcionalidades', () {
     test('Bug 1 & 4: Instalação no Chrome e Chromium não altera Preferences e cria External Extensions', () async {
@@ -502,6 +504,7 @@ void main() {
         }),
         weekendQuotaSeconds: null,
         scheduleJson: null,
+        breathSeconds: 0,
       );
 
       final fakeApps = <InstalledAppDto>[

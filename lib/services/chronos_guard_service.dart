@@ -1,7 +1,10 @@
 import 'package:flutter/foundation.dart';
+import 'package:chronos_app/platform/platform_services.dart';
+import 'package:chronos_app/platform/windows_platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart';
 import 'dart:io';
 
+import 'package:chronos_app/services/browser_extension_guard.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/extension_packager.dart';
 import 'package:path_provider/path_provider.dart';
@@ -24,6 +27,12 @@ class ChronosGuardStatus {
   final bool isOperaProtected;
   final bool isGuardOutdated;
   final String installedVersion;
+  final bool hostsActive;
+  final int hostsDomainsCount;
+  final List<String> firefoxPoliciesApplied;
+  final bool contractActive;
+  final String? contractMode;
+  final int? pendingLogoffSeconds;
 
   const ChronosGuardStatus({
     required this.isInstalled,
@@ -38,6 +47,12 @@ class ChronosGuardStatus {
     this.isOperaProtected = false,
     this.isGuardOutdated = false,
     this.installedVersion = '',
+    this.hostsActive = false,
+    this.hostsDomainsCount = 0,
+    this.firefoxPoliciesApplied = const [],
+    this.contractActive = false,
+    this.contractMode,
+    this.pendingLogoffSeconds,
   });
 
   bool get isFullyActive =>
@@ -51,6 +66,16 @@ class ChronosGuardStatus {
           isOperaProtected ||
           isFirefoxProtected ||
           isRunning);
+}
+
+class AdminContractApplyResult {
+  final ActionFeedback feedback;
+  final int? pendingLogoffSeconds;
+
+  const AdminContractApplyResult({
+    required this.feedback,
+    this.pendingLogoffSeconds,
+  });
 }
 
 class UnifiedBrowserSetupResult {
@@ -74,8 +99,46 @@ class UnifiedBrowserSetupResult {
 class ChronosGuardService {
   static const String stagingDir = '/tmp/chronos_guard_staging';
   static const String guardBinary = '/usr/local/lib/chronos/chronos-guard';
+  static const String guardBundleDir = '/usr/local/lib/chronos/bundle';
+  static Future<void> Function()? onLinuxGuardInstalled;
   static const String extensionId = ExtensionPackager.defaultChromeExtensionId;
   static const String chromiumExtensionUpdateUrl = 'http://127.0.0.1:4545/extension/update.xml';
+
+  @visibleForTesting
+  static bool? isWindowsOverride;
+
+  @visibleForTesting
+  static WindowsPlatformServices? windowsServicesOverride;
+
+  static bool get isWindows => isWindowsOverride ?? Platform.isWindows;
+  static bool get _isWindows => isWindows;
+  static bool get isContractPlatformSupported => _isWindows || Platform.isLinux;
+
+  static WindowsPlatformServices resolveWindowsServices([
+    WindowsPlatformServices? override,
+  ]) {
+    if (override != null) return override;
+    if (windowsServicesOverride != null) return windowsServicesOverride!;
+    final current = PlatformServices.current;
+    if (current is WindowsPlatformServices) return current;
+    return WindowsPlatformServices();
+  }
+
+  static WindowsPlatformServices _resolveWindowsServices([
+    WindowsPlatformServices? override,
+  ]) => resolveWindowsServices(override);
+
+  static bool _isWindowsGuardInstalledOnDisk() {
+    try {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      final guardExe = File('$exeDir\\chronos_guard_win.exe');
+      if (guardExe.existsSync()) return true;
+      final programData = Platform.environment['ProgramData'] ?? r'C:\ProgramData';
+      return File('$programData\\Chronos\\guard.conf').existsSync();
+    } catch (_) {
+      return false;
+    }
+  }
 
   static bool _hasChromiumPolicy(String path) {
     final file = File(path);
@@ -89,7 +152,40 @@ class ChronosGuardService {
   }
 
   /// Checks system-level anti-tamper guard installation, browser policies, and Firefox Proxy/CA setup.
-  static Future<ChronosGuardStatus> checkStatus() async {
+  static Future<ChronosGuardStatus> checkStatus({
+    WindowsPlatformServices? windowsServices,
+    bool? isWindowsOverride,
+  }) async {
+    final effectiveIsWindows = isWindowsOverride ?? (windowsServices != null) || _isWindows;
+    if (effectiveIsWindows) {
+      final st = await _resolveWindowsServices(windowsServices).getGuardStatus();
+      if (!st.ok) {
+        return ChronosGuardStatus(
+          isInstalled: _isWindowsGuardInstalledOnDisk(),
+          isRunning: false,
+          isChromeProtected: false,
+          isChromiumProtected: false,
+          isFirefoxProtected: false,
+        );
+      }
+      return ChronosGuardStatus(
+        isInstalled: true,
+        isRunning: st.running,
+        isChromeProtected: st.chromeStorePolicyApplied,
+        isChromiumProtected: false,
+        isFirefoxProtected: st.firefoxPoliciesApplied.isNotEmpty,
+        isFirefoxProxyProtected: false,
+        isEdgeProtected: st.edgeStorePolicyApplied,
+        isGuardOutdated: false,
+        installedVersion: st.version,
+        hostsActive: st.hostsActive,
+        hostsDomainsCount: st.hostsDomainsCount,
+        firefoxPoliciesApplied: st.firefoxPoliciesApplied,
+        contractActive: st.contractActive,
+        contractMode: st.contractMode,
+        pendingLogoffSeconds: st.pendingLogoffSeconds,
+      );
+    }
     bool isInstalled = File(guardBinary).existsSync();
     bool isRunning = false;
     bool isChromeProtected = _hasChromiumPolicy('/etc/opt/chrome/policies/managed/chronos-focus.json');
@@ -146,6 +242,8 @@ class ChronosGuardService {
             !guardScriptSupportsCurrentContract(binContent) ||
             (!binContent.contains('vault_sync') && findVaultBinary() != null) ||
             _vaultBinaryOutdated() ||
+            !File('$guardBundleDir/chronos_app').existsSync() ||
+            !File('$guardBundleDir/chronos_proxy').existsSync() ||
             _guardScriptDiffersFromBundled(binContent)) {
           isGuardOutdated = true;
         }
@@ -256,10 +354,33 @@ class ChronosGuardService {
     }
   }
 
+  static String? findBundleDir({
+    String? homeOverride,
+    String? bundleDirOverride,
+  }) {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final home = homeOverride ?? Platform.environment['HOME'] ?? '/tmp';
+    for (final dir in [
+      if (bundleDirOverride != null && bundleDirOverride.isNotEmpty) bundleDirOverride,
+      exeDir,
+      '$home/.local/share/chronos/app/current',
+      guardBundleDir,
+    ]) {
+      if (File('$dir/chronos_app').existsSync() &&
+          File('$dir/chronos_proxy').existsSync() &&
+          Directory('$dir/lib').existsSync() &&
+          Directory('$dir/data').existsSync()) {
+        return dir;
+      }
+    }
+    return null;
+  }
+
   static Future<String> prepareStaging({
     String? stagingDirOverride,
     String? homeOverride,
     String? projectRootOverride,
+    String? bundleDirOverride,
   }) async {
     final targetStaging = stagingDirOverride ?? stagingDir;
     final pkg = await ExtensionPackager.packageAll(
@@ -342,6 +463,14 @@ DB_PATH="$dbPath"
       await Process.run('chmod', ['0644', '$targetStaging/proxy.pac']);
     }
 
+    final bundleSrc = findBundleDir(
+      homeOverride: homeOverride,
+      bundleDirOverride: bundleDirOverride,
+    );
+    if (bundleSrc != null) {
+      await File('$targetStaging/bundle.path').writeAsString('$bundleSrc\n', flush: true);
+    }
+
     return targetStaging;
   }
 
@@ -366,6 +495,7 @@ DB_PATH="$dbPath"
 
   /// Family DNS currently applied by the guard: (provider or 'off', safeSearch).
   static ({String provider, bool safeSearch}) appliedFamilyDns() {
+    if (_isWindows) return (provider: 'off', safeSearch: false);
     try {
       final text = File(familyDnsConf).readAsStringSync();
       final provider = RegExp(r'DNS_PROVIDER="?([a-z]+)"?').firstMatch(text)?.group(1) ?? 'off';
@@ -435,9 +565,17 @@ DB_PATH="$dbPath"
   /// Applies the incognito/private browsing block in all browsers through the root guard.
   /// Turning it on is passwordless; turning it off asks for the admin password and is
   /// refused by the guard while anti-cheat is active. Returns null on success.
-  static Future<String?> applyPrivateBrowsingBlock(bool blocked) async {
+  static Future<String?> applyPrivateBrowsingBlock(
+    bool blocked, {
+    WindowsPlatformServices? windowsServices,
+  }) async {
     final override = applyPrivateBrowsingBlockOverride;
     if (override != null) return override(blocked);
+    if (_isWindows) {
+      if (!ChronosProfile.shouldDevApplyPolicies()) return ChronosProfile.devUnavailableMessage;
+      final res = await _resolveWindowsServices(windowsServices).setIncognito(blocked);
+      return res.success ? null : res.message;
+    }
     return _applyGuardFlag(
       blocked: blocked,
       currentApplied: appliedPrivateBrowsingBlock(),
@@ -449,9 +587,17 @@ DB_PATH="$dbPath"
   /// Applies the guest mode + new profile block in Chromium browsers through the root guard.
   /// Turning it on is passwordless; turning it off asks for the admin password and is
   /// refused by the guard while anti-cheat is active. Returns null on success.
-  static Future<String?> applyGuestModeBlock(bool blocked) async {
+  static Future<String?> applyGuestModeBlock(
+    bool blocked, {
+    WindowsPlatformServices? windowsServices,
+  }) async {
     final override = applyGuestModeBlockOverride;
     if (override != null) return override(blocked);
+    if (_isWindows) {
+      if (!ChronosProfile.shouldDevApplyPolicies()) return ChronosProfile.devUnavailableMessage;
+      final res = await _resolveWindowsServices(windowsServices).setGuest(blocked);
+      return res.success ? null : res.message;
+    }
     return _applyGuardFlag(
       blocked: blocked,
       currentApplied: appliedGuestModeBlock(),
@@ -460,9 +606,47 @@ DB_PATH="$dbPath"
     );
   }
 
+  /// Syncs the current `block_private_browsing` and `block_guest_mode` DB settings
+  /// to the Windows `chronos-guard` service over the named pipe.
+  static Future<({bool success, String message})> syncWindowsPrivacyPolicies({
+    WindowsPlatformServices? windowsServices,
+    @visibleForTesting bool? isDevOverride,
+    @visibleForTesting Map<String, String>? envOverride,
+    @visibleForTesting bool? isWindowsOverride,
+  }) async {
+    final effectiveIsWindows = isWindowsOverride ?? (windowsServices != null) || _isWindows;
+    if (!effectiveIsWindows) {
+      return (success: true, message: '');
+    }
+    if (!ChronosProfile.shouldDevApplyPolicies(
+      isDevOverride: isDevOverride,
+      env: envOverride,
+    )) {
+      return (success: false, message: ChronosProfile.devUnavailableMessage);
+    }
+    var blockPrivate = true;
+    var blockGuest = true;
+    try {
+      blockPrivate = getPrivateBrowsingBlock();
+    } catch (_) {}
+    try {
+      blockGuest = getGuestModeBlock();
+    } catch (_) {}
+    final win = _resolveWindowsServices(windowsServices);
+    final incRes = await win.setIncognito(blockPrivate);
+    final guestRes = await win.setGuest(blockGuest);
+    if (!incRes.success) return incRes;
+    if (!guestRes.success) return guestRes;
+    return (success: true, message: tr.politicasPrivacidadeSincronizadas);
+  }
+
   /// Parental mode: whether this account is an administrator (wheel/sudo/admin) and
   /// whether the guard already protects it (admin groups removed).
   static ({bool isAdmin, bool isProtected, String user}) accountProtectionStatus() {
+    if (_isWindows) {
+      final user = Platform.environment['USERNAME'] ?? Platform.environment['USER'] ?? '';
+      return (isAdmin: false, isProtected: false, user: user);
+    }
     final user = Platform.environment['USER'] ?? '';
     var isAdmin = false;
     try {
@@ -476,6 +660,9 @@ DB_PATH="$dbPath"
   /// Protects (or releases) this account through the guard; asks for an administrator's
   /// password (the guardian's). Returns null on success or an error message.
   static Future<String?> setAccountProtection(bool protect) async {
+    if (_isWindows) {
+      return tr.winContratoParentalAtivoDesc;
+    }
     if (ChronosProfile.isDev) return ChronosProfile.devUnavailableMessage;
     if (!File(guardBinary).existsSync()) return tr.guardNaoInstaladoAtiveAProtecao;
     final user = Platform.environment['USER'] ?? '';
@@ -498,6 +685,139 @@ DB_PATH="$dbPath"
     }
   }
 
+  /// Checks whether the platform Admin Contract guard is installed/running.
+  static Future<bool> isContractGuardAvailable({
+    WindowsPlatformServices? windowsServices,
+  }) async {
+    if (ChronosProfile.isDev) return false;
+    if (_isWindows) {
+      final st = await checkStatus(windowsServices: windowsServices);
+      return st.isRunning;
+    }
+    if (Platform.isLinux) {
+      return File(guardBinary).existsSync();
+    }
+    return false;
+  }
+
+  /// Applies (or clears, when [domains] is empty) the Windows `hosts` block via the
+  /// `chronos-guard` named pipe. On Linux this is a no-op (handled by local proxy).
+  static Future<ActionFeedback> applyHosts(
+    List<String> domains, {
+    WindowsPlatformServices? windowsServices,
+    bool? isWindowsOverride,
+  }) async {
+    final effectiveIsWindows = isWindowsOverride ?? (windowsServices != null) || _isWindows;
+    if (effectiveIsWindows) {
+      if (ChronosProfile.isDev) {
+        return const ActionFeedback(
+          success: false,
+          message: ChronosProfile.devUnavailableMessage,
+        );
+      }
+      final res = await _resolveWindowsServices(windowsServices).applyHosts(domains);
+      return ActionFeedback(success: res.success, message: res.message);
+    }
+    return const ActionFeedback(success: true, message: '');
+  }
+
+  /// Applies or removes Firefox Enterprise `policies.json` via the Windows `chronos-guard`
+  /// named pipe.
+  static Future<ActionFeedback> applyFirefoxPolicy({
+    List<String> installDirs = const [],
+    String? xpiPath,
+    bool blockPrivateBrowsing = true,
+    String? dohProviderUrl,
+    String? caCertPath,
+    String? pacFileUrl,
+    bool remove = false,
+    WindowsPlatformServices? windowsServices,
+    bool? isWindowsOverride,
+  }) async {
+    final effectiveIsWindows = isWindowsOverride ?? (windowsServices != null) || _isWindows;
+    if (effectiveIsWindows) {
+      if (ChronosProfile.isDev) {
+        return const ActionFeedback(
+          success: false,
+          message: ChronosProfile.devUnavailableMessage,
+        );
+      }
+      final res = await _resolveWindowsServices(windowsServices).applyFirefoxPolicy(
+        installDirs: installDirs,
+        xpiPath: xpiPath,
+        blockPrivateBrowsing: blockPrivateBrowsing,
+        dohProviderUrl: dohProviderUrl,
+        caCertPath: caCertPath,
+        pacFileUrl: pacFileUrl,
+        remove: remove,
+      );
+      return ActionFeedback(success: res.success, message: res.message);
+    }
+    return ActionFeedback(
+      success: false,
+      message: tr.firefoxPolicyPipeSoWindows,
+    );
+  }
+
+  /// Applies or removes Chrome/Edge store `ExtensionInstallForcelist` policies via the
+  /// Windows `chronos-guard` named pipe.
+  static Future<ActionFeedback> applyStoreExtensions({
+    bool chrome = true,
+    bool edge = true,
+    bool remove = false,
+    WindowsPlatformServices? windowsServices,
+    bool? isWindowsOverride,
+  }) async {
+    final effectiveIsWindows = isWindowsOverride ?? (windowsServices != null) || _isWindows;
+    if (effectiveIsWindows) {
+      if (ChronosProfile.isDev) {
+        return const ActionFeedback(
+          success: false,
+          message: ChronosProfile.devUnavailableMessage,
+        );
+      }
+      final res = await _resolveWindowsServices(windowsServices).applyStoreExtensions(
+        chrome: chrome,
+        edge: edge,
+        remove: remove,
+      );
+      return ActionFeedback(success: res.success, message: res.message);
+    }
+    return ActionFeedback(
+      success: false,
+      message: tr.politicasLojasSoWindows,
+    );
+  }
+
+  /// Runs a verified silent Inno Setup update through the Windows `chronos-guard` service.
+  static Future<ActionFeedback> runSilentUpdate({
+    required String installerPath,
+    required String manifestJson,
+    required String signatureB64,
+    WindowsPlatformServices? windowsServices,
+    bool? isWindowsOverride,
+  }) async {
+    final effectiveIsWindows = isWindowsOverride ?? (windowsServices != null) || _isWindows;
+    if (effectiveIsWindows) {
+      if (ChronosProfile.isDev) {
+        return const ActionFeedback(
+          success: false,
+          message: ChronosProfile.devUnavailableMessage,
+        );
+      }
+      final res = await _resolveWindowsServices(windowsServices).runSilentUpdateViaGuard(
+        installerPath: installerPath,
+        manifestJson: manifestJson,
+        signatureB64: signatureB64,
+      );
+      return ActionFeedback(success: res.success, message: res.message);
+    }
+    return ActionFeedback(
+      success: false,
+      message: tr.atualizacaoServicoSoWindows,
+    );
+  }
+
   /// Tests replace the root-guard contract calls (they invoke `pkexec`).
   @visibleForTesting
   static Future<ActionFeedback> Function({required String mode, int? untilUtc})?
@@ -507,14 +827,35 @@ DB_PATH="$dbPath"
   static Future<ActionFeedback> Function({required String authorization})?
       releaseAdminContractOverride;
 
-  /// Reads the admin contract status from `chronos-guard contract-status` (no elevation).
+  /// Reads the admin contract status from `chronos-guard` (Windows pipe or Linux CLI).
   static Future<({bool active, bool expired, String mode, int untilUtc, int remainingSeconds})>
       contractStatus({
     String? userOverride,
     Future<ProcessResult> Function(String exe, List<String> args)? processRunner,
     bool? guardInstalledOverride,
+    WindowsPlatformServices? windowsServices,
   }) async {
     const empty = (active: false, expired: false, mode: '', untilUtc: 0, remainingSeconds: 0);
+    if (_isWindows) {
+      if (ChronosProfile.isDev && windowsServices == null) {
+        return empty;
+      }
+      final st = await _resolveWindowsServices(windowsServices)
+          .getAdminContractStatus(user: userOverride);
+      final mode = st.mode ?? '';
+      final untilUtc = st.untilUtc ?? 0;
+      final expired = !st.active &&
+          mode.toUpperCase() == 'SELF_CONTROL' &&
+          untilUtc > 0 &&
+          st.remainingSeconds <= 0;
+      return (
+        active: st.active,
+        expired: expired,
+        mode: mode,
+        untilUtc: untilUtc,
+        remainingSeconds: st.remainingSeconds,
+      );
+    }
     if (!Platform.isLinux) return empty;
     final installed = guardInstalledOverride ?? File(guardBinary).existsSync();
     if (!installed) return empty;
@@ -541,33 +882,78 @@ DB_PATH="$dbPath"
     }
   }
 
-  /// Applies the Linux admin contract via `pkexec chronos-guard contract-apply`.
-  /// Should ONLY be called after the user explicitly confirms in the Anti-Burla activation flow.
-  static Future<ActionFeedback> applyAdminContract({
+  /// Applies the admin contract (Windows named pipe or Linux `pkexec chronos-guard contract-apply`)
+  /// and also returns any pending forced-logoff countdown seconds on Windows.
+  static Future<AdminContractApplyResult> applyAdminContractWithDetails({
     required String mode,
     int? untilUtc,
     String? userOverride,
+    String? guardianToken,
     Future<ProcessResult> Function(String exe, List<String> args)? processRunner,
     bool? guardInstalledOverride,
     bool? guardSupportsContractOverride,
     String? installedGuardScriptOverride,
     Future<ActionFeedback> Function()? upgradeGuardOverride,
+    WindowsPlatformServices? windowsServices,
   }) async {
     final override = applyAdminContractOverride;
-    if (override != null) return override(mode: mode, untilUtc: untilUtc);
+    if (override != null) {
+      final fb = await override(mode: mode, untilUtc: untilUtc);
+      return AdminContractApplyResult(
+        feedback: fb,
+        pendingLogoffSeconds:
+            _isWindows && fb.success ? WindowsPlatformServices.contractLogoffDelaySeconds : null,
+      );
+    }
+    if (_isWindows) {
+      if (ChronosProfile.isDev) {
+        return const AdminContractApplyResult(
+          feedback: ActionFeedback(success: false, message: ChronosProfile.devUnavailableMessage),
+        );
+      }
+      final normalizedMode = mode.toUpperCase() == 'PARENTAL' ? 'PARENTAL' : 'SELF_CONTROL';
+      final cleanUntil = (untilUtc != null && untilUtc > 0) ? untilUtc : null;
+      final cleanToken = guardianToken?.trim();
+      if (normalizedMode == 'PARENTAL' && (cleanToken == null || cleanToken.isEmpty)) {
+        return AdminContractApplyResult(
+          feedback: ActionFeedback(success: false, message: tr.winTokenResponsavelObrigatorio),
+        );
+      }
+      final res = await _resolveWindowsServices(windowsServices).applyAdminContract(
+        mode: normalizedMode,
+        untilUtc: cleanUntil,
+        user: userOverride,
+        guardianToken: (cleanToken != null && cleanToken.isNotEmpty) ? cleanToken : null,
+      );
+      return AdminContractApplyResult(
+        feedback: ActionFeedback(success: res.success, message: res.message),
+        pendingLogoffSeconds: res.pendingLogoffSeconds,
+      );
+    }
     if (!Platform.isLinux) {
-      return const ActionFeedback(success: false, message: 'Contrato de administrador disponível apenas no Linux.');
+      return AdminContractApplyResult(
+        feedback: ActionFeedback(
+          success: false,
+          message: tr.contratoAdminSoLinuxWindows,
+        ),
+      );
     }
     if (ChronosProfile.isDev) {
-      return const ActionFeedback(success: false, message: ChronosProfile.devUnavailableMessage);
+      return const AdminContractApplyResult(
+        feedback: ActionFeedback(success: false, message: ChronosProfile.devUnavailableMessage),
+      );
     }
     final installed = guardInstalledOverride ?? File(guardBinary).existsSync();
     if (!installed) {
-      return ActionFeedback(success: false, message: tr.guardNaoInstaladoAtiveAProtecao);
+      return AdminContractApplyResult(
+        feedback: ActionFeedback(success: false, message: tr.guardNaoInstaladoAtiveAProtecao),
+      );
     }
     final user = userOverride ?? Platform.environment['USER'] ?? '';
     if (user.isEmpty) {
-      return const ActionFeedback(success: false, message: 'USER?');
+      return const AdminContractApplyResult(
+        feedback: ActionFeedback(success: false, message: 'USER?'),
+      );
     }
     final normalizedMode = mode.toUpperCase() == 'PARENTAL' ? 'PARENTAL' : 'SELF_CONTROL';
     final untilArg = (untilUtc != null && untilUtc > 0) ? '$untilUtc' : '0';
@@ -589,7 +975,7 @@ DB_PATH="$dbPath"
       final up = upgradeGuardOverride != null
           ? await upgradeGuardOverride()
           : await installViaPkexec(processRunner: processRunner);
-      if (!up.success) return up;
+      if (!up.success) return AdminContractApplyResult(feedback: up);
     }
 
     final runner = processRunner ?? Process.run;
@@ -602,35 +988,91 @@ DB_PATH="$dbPath"
         untilArg,
       ]);
       if (res.exitCode == 0) {
-        return ActionFeedback(
-          success: true,
-          message: tr.contratoAdminAplicado,
+        return AdminContractApplyResult(
+          feedback: ActionFeedback(
+            success: true,
+            message: tr.contratoAdminAplicado,
+          ),
         );
       }
       if (res.exitCode == 126 || res.exitCode == 127) {
-        return ActionFeedback(success: false, message: tr.autorizacaoCancelada);
+        return AdminContractApplyResult(
+          feedback: ActionFeedback(success: false, message: tr.autorizacaoCancelada),
+        );
       }
       final err = res.stderr.toString().trim().replaceFirst('chronos-guard: ', '');
-      return ActionFeedback(
-        success: false,
-        message: err.isEmpty ? 'exit ${res.exitCode}' : err,
+      return AdminContractApplyResult(
+        feedback: ActionFeedback(
+          success: false,
+          message: err.isEmpty ? 'exit ${res.exitCode}' : err,
+        ),
       );
     } catch (e) {
-      return ActionFeedback(success: false, message: '$e');
+      return AdminContractApplyResult(
+        feedback: ActionFeedback(success: false, message: '$e'),
+      );
     }
   }
 
-  /// Releases the Linux admin contract via `pkexec chronos-guard contract-release`.
+  /// Applies the admin contract (Windows named pipe or Linux `pkexec chronos-guard contract-apply`).
+  /// Should ONLY be called after the user explicitly confirms in the Anti-Burla activation flow.
+  static Future<ActionFeedback> applyAdminContract({
+    required String mode,
+    int? untilUtc,
+    String? userOverride,
+    String? guardianToken,
+    Future<ProcessResult> Function(String exe, List<String> args)? processRunner,
+    bool? guardInstalledOverride,
+    bool? guardSupportsContractOverride,
+    String? installedGuardScriptOverride,
+    Future<ActionFeedback> Function()? upgradeGuardOverride,
+    WindowsPlatformServices? windowsServices,
+  }) async {
+    final res = await applyAdminContractWithDetails(
+      mode: mode,
+      untilUtc: untilUtc,
+      userOverride: userOverride,
+      guardianToken: guardianToken,
+      processRunner: processRunner,
+      guardInstalledOverride: guardInstalledOverride,
+      guardSupportsContractOverride: guardSupportsContractOverride,
+      installedGuardScriptOverride: installedGuardScriptOverride,
+      upgradeGuardOverride: upgradeGuardOverride,
+      windowsServices: windowsServices,
+    );
+    return res.feedback;
+  }
+
+  /// Releases the admin contract (Windows named pipe or Linux `pkexec chronos-guard contract-release`).
   static Future<ActionFeedback> releaseAdminContract({
     required String authorization,
     String? userOverride,
+    String? guardianToken,
     Future<ProcessResult> Function(String exe, List<String> args)? processRunner,
     bool? guardInstalledOverride,
+    WindowsPlatformServices? windowsServices,
   }) async {
     final override = releaseAdminContractOverride;
     if (override != null) return override(authorization: authorization);
+    if (_isWindows) {
+      if (ChronosProfile.isDev) {
+        return const ActionFeedback(success: false, message: ChronosProfile.devUnavailableMessage);
+      }
+      final cleanToken = guardianToken?.trim();
+      final effectiveAuth = (cleanToken != null && cleanToken.isNotEmpty)
+          ? 'guardian:$cleanToken'
+          : authorization;
+      final res = await _resolveWindowsServices(windowsServices).releaseAdminContract(
+        authorization: effectiveAuth,
+        user: userOverride,
+      );
+      return ActionFeedback(success: res.success, message: res.message);
+    }
     if (!Platform.isLinux) {
-      return const ActionFeedback(success: false, message: 'Contrato de administrador disponível apenas no Linux.');
+      return ActionFeedback(
+        success: false,
+        message: tr.contratoAdminSoLinuxWindows,
+      );
     }
     if (ChronosProfile.isDev) {
       return const ActionFeedback(success: false, message: ChronosProfile.devUnavailableMessage);
@@ -681,6 +1123,7 @@ DB_PATH="$dbPath"
   static Future<String?> applyFamilyDns({required String provider, required bool safeSearch}) async {
     final override = applyFamilyDnsOverride;
     if (override != null) return override(provider: provider, safeSearch: safeSearch);
+    if (_isWindows) return null;
     if (ChronosProfile.isDev) return ChronosProfile.devUnavailableMessage;
     if (!File(guardBinary).existsSync()) {
       return tr.guardNaoInstaladoAtiveAProtecao;
@@ -703,6 +1146,7 @@ DB_PATH="$dbPath"
   /// A newly Mozilla-signed XPI (scripts/sign-firefox.sh) is published to Firefox
   /// through the guard. One attempt per new file, so a failure never loops.
   static Future<void> syncNewSignedFirefoxXpi() async {
+    if (_isWindows) return;
     if (ChronosProfile.isDev || !File(guardBinary).existsSync()) return;
     final home = Platform.environment['HOME'] ?? '';
     final signed = File('$home/.local/share/chronos/chronos-signed.xpi');
@@ -717,6 +1161,7 @@ DB_PATH="$dbPath"
 
   /// Passwordlessly upgrades `/usr/local/share/chronos/chronos.crx` when permitted by polkit.
   static Future<bool> trySilentCrxUpdate() async {
+    if (_isWindows) return false;
     if (ChronosProfile.isDev) return false;
     if (Platform.environment.containsKey('FLUTTER_TEST')) return false;
     if (!File(guardBinary).existsSync()) return false;
@@ -746,6 +1191,7 @@ DB_PATH="$dbPath"
     }
 
     if (!crxUpToDate) {
+      BrowserExtensionGuard.markInstallStarted();
       final code = await _runPkexecWithTimeout([
         guardBinary,
         'update-crx',
@@ -777,6 +1223,37 @@ DB_PATH="$dbPath"
     } catch (_) {}
 
     return true;
+  }
+
+  /// Rewrites user-local PAC files on Linux when Anti-Cheat is turned on or off.
+  /// System PAC and browser policies are updated within <= 5 s by `chronos-guard watch` (root)
+  /// without triggering a `pkexec` admin prompt.
+  static Future<void> syncPacAndPoliciesOnAntiCheatChange({
+    required bool antiCheatActive,
+    String? homeOverride,
+    bool? guardInstalledOverride,
+    bool? isDevOverride,
+    Future<ProcessResult> Function(String exe, List<String> args)? processRunner,
+  }) async {
+    if (_isWindows || Platform.isAndroid) return;
+    final isDev = isDevOverride ?? ChronosProfile.isDev;
+    if (isDev) return;
+    final inTestWithoutOverrides = Platform.environment.containsKey('FLUTTER_TEST') &&
+        homeOverride == null &&
+        processRunner == null;
+    if (inTestWithoutOverrides) return;
+
+    if (!Platform.environment.containsKey('FLUTTER_TEST') || homeOverride != null) {
+      try {
+        await ExtensionPackager.ensureProxyCaAndPac(
+          homeDirOverride: homeOverride,
+          antiCheatActiveOverride: antiCheatActive,
+        );
+      } catch (_) {}
+    }
+    // Intentionally do not invoke `pkexec chronos-guard apply` here:
+    // `org.chronos.guard.run` uses `auth_admin_keep` and opens an admin password dialog.
+    // `chronos-guard watch` (root) runs `cmd_apply` every 5 s.
   }
 
   /// Verifies Firefox Selective Proxy runtime health: CA cert sync, valid PAC target,
@@ -836,12 +1313,13 @@ DB_PATH="$dbPath"
   }
 
   static String getInstallCliCommand() {
+    if (_isWindows) return '';
     final user = Platform.environment['USER'] ?? 'dwu';
     return 'sudo $stagingDir/install-guard.sh $user $stagingDir';
   }
 
   static Future<bool> launchInstallerInTerminal() async {
-    if (ChronosProfile.isDev) return false;
+    if (_isWindows || ChronosProfile.isDev) return false;
     await prepareStaging();
     final user = Platform.environment['USER'] ?? 'dwu';
     final shellCmd = '''
@@ -893,18 +1371,210 @@ read -rp "Pressione ENTER para fechar..."
     return false;
   }
 
-  static Future<bool> applyPoliciesIfInstalled() async {
-    if (ChronosProfile.isDev) return false;
-    if (!File(guardBinary).existsSync()) return false;
+  @visibleForTesting
+  static String? lastPolicyError;
+
+  /// Searches for the Mozilla-signed Firefox XPI on Windows:
+  /// 1. Guard data directory (`%ProgramData%\Chronos\chronos-signed.xpi` / `chronos.xpi`)
+  /// 2. App bundle directory (`<app>\data\chronos_assets\chronos_extension_firefox\signed.xpi`,
+  ///    `<app>\data\flutter_assets\chronos_extension_firefox\signed.xpi`, or
+  ///    `<app>\chronos_extension_firefox\signed.xpi`).
+  static String? resolveSignedFirefoxXpiPath({
+    String? guardDataDirOverride,
+    String? appDirOverride,
+    String? executablePathOverride,
+  }) {
+    final envProgramData = Platform.environment['CHRONOS_PROGRAM_DATA_DIR']?.trim();
+    final guardDir = (guardDataDirOverride != null && guardDataDirOverride.isNotEmpty)
+        ? guardDataDirOverride
+        : ((envProgramData != null && envProgramData.isNotEmpty)
+            ? envProgramData
+            : WindowsPlatformServices.joinPath(
+                Platform.environment['ProgramData'] ?? r'C:\ProgramData',
+                'Chronos',
+              ));
+    final exeDir = (appDirOverride != null && appDirOverride.isNotEmpty)
+        ? appDirOverride
+        : File(executablePathOverride ?? Platform.resolvedExecutable).parent.path;
+
+    final candidates = <String>[
+      WindowsPlatformServices.joinPath(guardDir, 'chronos-signed.xpi'),
+      WindowsPlatformServices.joinPath(guardDir, 'chronos.xpi'),
+      WindowsPlatformServices.joinPath(
+        WindowsPlatformServices.joinPath(
+          WindowsPlatformServices.joinPath(exeDir, 'data'),
+          'chronos_assets',
+        ),
+        WindowsPlatformServices.joinPath('chronos_extension_firefox', 'signed.xpi'),
+      ),
+      WindowsPlatformServices.joinPath(
+        WindowsPlatformServices.joinPath(
+          WindowsPlatformServices.joinPath(exeDir, 'data'),
+          'flutter_assets',
+        ),
+        WindowsPlatformServices.joinPath('chronos_extension_firefox', 'signed.xpi'),
+      ),
+      WindowsPlatformServices.joinPath(
+        exeDir,
+        WindowsPlatformServices.joinPath('chronos_extension_firefox', 'signed.xpi'),
+      ),
+    ];
+
+    if (appDirOverride == null || appDirOverride.isEmpty) {
+      final root = ExtensionPackager.findProjectRoot(
+        executablePathOverride: executablePathOverride,
+      );
+      if (root != null && root.isNotEmpty) {
+        candidates.add(
+          WindowsPlatformServices.joinPath(
+            root,
+            WindowsPlatformServices.joinPath('chronos_extension_firefox', 'signed.xpi'),
+          ),
+        );
+      }
+    }
+
+    for (final path in candidates) {
+      if (File(path).existsSync()) {
+        return path;
+      }
+    }
+    return null;
+  }
+
+  static Future<ActionFeedback> applyPoliciesIfInstalledWithResult({
+    WindowsPlatformServices? windowsServices,
+    @visibleForTesting String? guardDataDirOverride,
+    @visibleForTesting String? appDirOverride,
+    @visibleForTesting bool? isDevOverride,
+    @visibleForTesting Map<String, String>? envOverride,
+    @visibleForTesting bool? isWindowsOverride,
+  }) async {
+    if (!ChronosProfile.shouldDevApplyPolicies(
+      isDevOverride: isDevOverride,
+      env: envOverride,
+    )) {
+      lastPolicyError = ChronosProfile.devUnavailableMessage;
+      return const ActionFeedback(
+        success: false,
+        message: ChronosProfile.devUnavailableMessage,
+      );
+    }
+    final effectiveIsWindows = isWindowsOverride ?? (windowsServices != null) || _isWindows;
+    if (effectiveIsWindows) {
+      final win = _resolveWindowsServices(windowsServices);
+      // W-STORE-FORCELIST (decisão do usuário 03/12 e 18/12): a extensão não está nas lojas; a política de loja tomava o ID e a
+      // cópia sem pacote não carregava. Só APAGA a nossa entrada antiga (terceiros ficam).
+      final storeRes = await win.applyStoreExtensions(
+        chrome: true,
+        edge: true,
+        remove: true,
+      );
+      final browsers = await win.detectInstalledBrowsers();
+      final ffDirs = browsers
+          .where((b) => b.family == 'firefox')
+          .map((b) => b.executable)
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (ffDirs.isNotEmpty) {
+        final xpiPath = resolveSignedFirefoxXpiPath(
+          guardDataDirOverride: guardDataDirOverride,
+          appDirOverride: appDirOverride,
+        );
+        if (xpiPath == null) {
+          final msg = tr.winFirefoxExtensaoAssinadaAusente;
+          lastPolicyError = msg;
+          return ActionFeedback(success: false, message: msg);
+        }
+        var blockPrivate = true;
+        try {
+          blockPrivate = getPrivateBrowsingBlock();
+        } catch (_) {}
+        final ffRes = await win.applyFirefoxPolicy(
+          installDirs: ffDirs,
+          xpiPath: xpiPath,
+          blockPrivateBrowsing: blockPrivate,
+        );
+        if (!ffRes.success) {
+          lastPolicyError = ffRes.message;
+          return ActionFeedback(success: false, message: ffRes.message);
+        }
+      }
+      var blockPrivate = true;
+      var blockGuest = true;
+      try {
+        blockPrivate = getPrivateBrowsingBlock();
+      } catch (_) {}
+      try {
+        blockGuest = getGuestModeBlock();
+      } catch (_) {}
+      final incRes = await win.setIncognito(blockPrivate);
+      final guestRes = await win.setGuest(blockGuest);
+      if (!storeRes.success) {
+        lastPolicyError = storeRes.message;
+        return ActionFeedback(success: false, message: storeRes.message);
+      }
+      if (!incRes.success) {
+        lastPolicyError = incRes.message;
+        return ActionFeedback(success: false, message: incRes.message);
+      }
+      if (!guestRes.success) {
+        lastPolicyError = guestRes.message;
+        return ActionFeedback(success: false, message: guestRes.message);
+      }
+      lastPolicyError = null;
+      return ActionFeedback(
+        success: true,
+        message: tr.winNavegadoresConfiguradosGuard,
+      );
+    }
+    if (!File(guardBinary).existsSync()) {
+      lastPolicyError = tr.guardNaoInstaladoAtiveAProtecao;
+      return ActionFeedback(
+        success: false,
+        message: tr.guardNaoInstaladoAtiveAProtecao,
+      );
+    }
     try {
       await trySilentCrxUpdate();
       final res = await Process.run('pkexec', ['--disable-internal-agent', guardBinary, 'apply']);
-      if (res.exitCode == 0) return true;
+      if (res.exitCode == 0) {
+        lastPolicyError = null;
+        return ActionFeedback(success: true, message: tr.guardInstaladoPoliticas);
+      }
       final fallback = await Process.run('pkexec', [guardBinary, 'apply']);
-      return fallback.exitCode == 0;
-    } catch (_) {
-      return false;
+      if (fallback.exitCode == 0) {
+        lastPolicyError = null;
+        return ActionFeedback(success: true, message: tr.guardInstaladoPoliticas);
+      }
+      final err = fallback.stderr.toString().trim();
+      final msg = err.isNotEmpty ? err : tr.falhaAoReAplicarPoliticas;
+      lastPolicyError = msg;
+      return ActionFeedback(success: false, message: msg);
+    } catch (e) {
+      final msg = tr.erroIniciarPkexec('$e');
+      lastPolicyError = msg;
+      return ActionFeedback(success: false, message: msg);
     }
+  }
+
+  static Future<bool> applyPoliciesIfInstalled({
+    WindowsPlatformServices? windowsServices,
+    @visibleForTesting String? guardDataDirOverride,
+    @visibleForTesting String? appDirOverride,
+    @visibleForTesting bool? isDevOverride,
+    @visibleForTesting Map<String, String>? envOverride,
+    @visibleForTesting bool? isWindowsOverride,
+  }) async {
+    final res = await applyPoliciesIfInstalledWithResult(
+      windowsServices: windowsServices,
+      guardDataDirOverride: guardDataDirOverride,
+      appDirOverride: appDirOverride,
+      isDevOverride: isDevOverride,
+      envOverride: envOverride,
+      isWindowsOverride: isWindowsOverride,
+    );
+    return res.success;
   }
 
   /// Stages Guard artifacts and requests 1-click graphical elevation (`pkexec`)
@@ -915,7 +1585,18 @@ read -rp "Pressione ENTER para fechar..."
     String? homeOverride,
     String? projectRootOverride,
     bool skipPrepareForTest = false,
+    WindowsPlatformServices? windowsServices,
+    bool? isWindowsOverride,
   }) async {
+    final effectiveIsWindows = isWindowsOverride ?? (windowsServices != null) || _isWindows;
+    if (effectiveIsWindows) {
+      final res = await applyPoliciesIfInstalledWithResult(windowsServices: windowsServices);
+      if (res.success) return res;
+      return ActionFeedback(
+        success: false,
+        message: res.message.isNotEmpty ? res.message : tr.winContratoAdminGuardAusente,
+      );
+    }
     if (ChronosProfile.isDev) return const ActionFeedback(success: false, message: ChronosProfile.devUnavailableMessage);
     final targetStaging = skipPrepareForTest
         ? (stagingDirOverride ?? stagingDir)
@@ -943,6 +1624,11 @@ read -rp "Pressione ENTER para fechar..."
         targetStaging,
       ]);
       if (res.exitCode == 0) {
+        if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+          try {
+            await onLinuxGuardInstalled?.call();
+          } catch (_) {}
+        }
         return ActionFeedback(
           success: true,
           message:
@@ -978,15 +1664,123 @@ read -rp "Pressione ENTER para fechar..."
   }
 
   /// Unified 1-click flow:
-  /// 1. Packages bundled extensions/CA/PAC and prepares browser descriptors.
-  /// 2. Ensures Chronos Guard policies are applied cleanly (silent update/apply when
-  ///    already up-to-date, or 1-click Polkit elevation via `installViaPkexec` otherwise).
+  /// 1. Packages bundled extensions/CA/PAC and prepares browser descriptors (Linux) or
+  ///    applies Chrome/Edge store policies + Firefox policy via named pipe (Windows).
+  /// 2. Ensures Chronos Guard policies are applied cleanly.
   /// 3. Reports any open Chromium-family browsers still awaiting user-confirmed restart.
   static Future<UnifiedBrowserSetupResult> installAndProtectAllBrowsers({
     bool isAntiCheatActive = false,
     String? homeOverride,
     Future<ProcessResult> Function(String exe, List<String> args)? pkexecRunner,
+    WindowsPlatformServices? windowsServices,
+    bool? isWindowsOverride,
   }) async {
+    final effectiveIsWindows = isWindowsOverride ?? (windowsServices != null) || _isWindows;
+    if (effectiveIsWindows) {
+      final win = _resolveWindowsServices(windowsServices);
+      final browsers = await win.detectInstalledBrowsers(
+        homeOverride: homeOverride,
+        skipBinaryCheckForTest: homeOverride != null,
+      );
+
+      var unpackedPath = '';
+      if (Platform.isWindows || homeOverride != null) {
+        try {
+          final res = await ExtensionPackager.prepareUnpackedExtension(
+            homeDirOverride: homeOverride,
+            isWindowsOverride: true,
+          );
+          if (res.success) unpackedPath = res.unpackedDir;
+        } catch (_) {}
+      }
+
+      if (!ChronosProfile.shouldDevApplyPolicies()) {
+        final emptyGuard = await checkStatus(windowsServices: win);
+        return UnifiedBrowserSetupResult(
+          success: false,
+          message: tr.winModoDevInstaleManualmente,
+          installReport: BrowserInstallResult(
+            success: false,
+            browsers: browsers,
+            extensionPath: unpackedPath,
+            extensionId: WindowsPlatformServices.chromeStoreExtensionId,
+            message: tr.winModoDevInstaleManualmente,
+          ),
+          guardStatus: emptyGuard,
+          polkitUnavailableOrCancelled: false,
+        );
+      }
+      // W-STORE-FORCELIST (decisão do usuário 03/12 e 18/12): a extensão não está nas lojas; a política de loja tomava o ID e a
+      // cópia sem pacote não carregava. Só APAGA a nossa entrada antiga (terceiros ficam).
+      final storeRes = await win.applyStoreExtensions(
+        chrome: true,
+        edge: true,
+        remove: true,
+      );
+      final ffDirs = browsers
+          .where((b) => b.family == 'firefox')
+          .map((b) => b.executable)
+          .where((e) => e.isNotEmpty)
+          .toList();
+      var ffOk = true;
+      var ffMsg = '';
+      if (ffDirs.isNotEmpty) {
+        var blockPrivate = true;
+        try {
+          blockPrivate = getPrivateBrowsingBlock();
+        } catch (_) {}
+        final xpiPath = resolveSignedFirefoxXpiPath();
+        final ffRes = await win.applyFirefoxPolicy(
+          installDirs: ffDirs,
+          xpiPath: xpiPath,
+          blockPrivateBrowsing: blockPrivate,
+        );
+        ffOk = ffRes.success;
+        if (!ffOk) {
+          ffMsg = ffRes.message.contains('missing signed Firefox XPI')
+              ? tr.winFirefoxExtensaoAssinadaAusente
+              : ffRes.message;
+        }
+      }
+
+      var blockPrivate = true;
+      var blockGuest = true;
+      try {
+        blockPrivate = getPrivateBrowsingBlock();
+      } catch (_) {}
+      try {
+        blockGuest = getGuestModeBlock();
+      } catch (_) {}
+      final incRes = await win.setIncognito(blockPrivate);
+      final guestRes = await win.setGuest(blockGuest);
+
+      final guard = await checkStatus(windowsServices: win);
+      final ok = storeRes.success && ffOk && incRes.success && guestRes.success;
+      final errDetail = !storeRes.success
+          ? storeRes.message
+          : (!ffOk
+              ? ffMsg
+              : (!incRes.success ? incRes.message : guestRes.message));
+      final summary = ok
+          ? tr.winNavegadoresConfiguradosGuard
+          : tr.winFalhaComunicacaoServico(errDetail);
+
+      return UnifiedBrowserSetupResult(
+        success: ok,
+        message: summary,
+        installReport: BrowserInstallResult(
+          success: ok,
+          browsers: browsers,
+          extensionPath: unpackedPath,
+          extensionId: WindowsPlatformServices.chromeStoreExtensionId,
+          message: summary,
+        ),
+        guardStatus: guard,
+        openPendingChromiumBrowsers: const [],
+        polkitUnavailableOrCancelled: false,
+      );
+    }
+
     final installReport = await BrowserExtensionInstaller.installAll(
       isAntiCheatActive: isAntiCheatActive,
       forceMandatory: true,
@@ -1050,13 +1844,15 @@ read -rp "Pressione ENTER para fechar..."
     );
   }
 
-  /// Verifies Anti-Burla is inactive before removing system-level browser policies via `chronos-guard uninstall`
+  /// Verifies Anti-Burla is inactive before removing system-level browser policies via
+  /// `chronos-guard` (Windows named pipe or Linux `pkexec chronos-guard uninstall`)
   /// and cleaning user-level browser extension descriptors/profiles.
   static Future<ActionFeedback> verifyAntiCheatAndUninstall({
     Future<AntiCheatStateDto> Function()? antiCheatProvider,
     Future<ProcessResult> Function(String exe, List<String> args)? processRunner,
     bool? guardInstalledOverride,
     String? homeOverride,
+    WindowsPlatformServices? windowsServices,
   }) async {
     if (ChronosProfile.isDev) return const ActionFeedback(success: true, message: ChronosProfile.devUnavailableMessage);
     final ac = await (antiCheatProvider ?? getAntiCheatState)();
@@ -1066,6 +1862,38 @@ read -rp "Pressione ENTER para fechar..."
         message: ac.mode == 'NUKE'
             ? tr.remocaoBloqueadaNuke
             : tr.remocaoBloqueadaAntiBurla,
+      );
+    }
+
+    if (_isWindows) {
+      final win = _resolveWindowsServices(windowsServices);
+      final hostsRes = await win.applyHosts(const []);
+      if (!hostsRes.success) {
+        return ActionFeedback(success: false, message: hostsRes.message);
+      }
+      final ffRes = await win.applyFirefoxPolicy(remove: true);
+      if (!ffRes.success) {
+        return ActionFeedback(success: false, message: ffRes.message);
+      }
+      final storeRes = await win.applyStoreExtensions(
+        chrome: true,
+        edge: true,
+        remove: true,
+      );
+      if (!storeRes.success) {
+        return ActionFeedback(success: false, message: storeRes.message);
+      }
+      final incRes = await win.setIncognito(false);
+      if (!incRes.success) {
+        return ActionFeedback(success: false, message: incRes.message);
+      }
+      final guestRes = await win.setGuest(false);
+      if (!guestRes.success) {
+        return ActionFeedback(success: false, message: guestRes.message);
+      }
+      return ActionFeedback(
+        success: true,
+        message: tr.guardRemovido,
       );
     }
 

@@ -41,6 +41,13 @@ Future<List<YtExemptTotalDto>> getYoutubeExemptTotals({
   required PlatformInt64 days,
 }) => RustLib.instance.api.crateApiYoutubeGetYoutubeExemptTotals(days: days);
 
+/// Non-blocking YouTube video classification: returns cached types if available,
+/// otherwise schedules a background lookup and returns `None`.
+List<String>? classifyYoutubeCachedOrSpawn({required String videoId}) => RustLib
+    .instance
+    .api
+    .crateApiYoutubeClassifyYoutubeCachedOrSpawn(videoId: videoId);
+
 class ExtensionUpdateStatusDto {
   final bool autoUpdate;
 

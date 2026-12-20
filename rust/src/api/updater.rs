@@ -134,29 +134,25 @@ pub fn sha256_file(path: String) -> Result<String, String> {
         .collect())
 }
 
-fn version_key(v: &str) -> Vec<u64> {
-    v.trim()
-        .trim_start_matches('v')
-        .split(['-', '+'])
-        .next()
-        .unwrap_or("")
-        .split('.')
-        .map(|n| n.trim().parse::<u64>().unwrap_or(0))
-        .collect()
-}
-
 /// Semantic-ish version compare: -1 if a < b, 0 if equal, 1 if a > b.
-/// Pre-release/build suffixes (`-dev`, `+3`) are ignored for ordering.
+/// Pre-release `-rc.N` sorts below final (`1.3.1-rc.1 < 1.3.1`), while `-dev`/`+build` are ignored
+/// and invalid formats/suffixes sort below valid versions.
 #[flutter_rust_bridge::frb(sync)]
 pub fn compare_versions(a: String, b: String) -> i32 {
-    let (mut ka, mut kb) = (version_key(&a), version_key(&b));
-    let len = ka.len().max(kb.len());
-    ka.resize(len, 0);
-    kb.resize(len, 0);
-    match ka.cmp(&kb) {
-        std::cmp::Ordering::Less => -1,
-        std::cmp::Ordering::Equal => 0,
-        std::cmp::Ordering::Greater => 1,
+    use std::cmp::Ordering;
+    let ord = match (
+        crate::sync::versions::parse_version(&a, true),
+        crate::sync::versions::parse_version(&b, true),
+    ) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => Ordering::Equal,
+    };
+    match ord {
+        Ordering::Less => -1,
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
     }
 }
 
@@ -226,5 +222,20 @@ mod tests {
         assert_eq!(compare_versions("v1.2".into(), "1.2.0".into()), 0);
         assert_eq!(compare_versions("0.0.0-dev".into(), "1.0.0".into()), -1);
         assert_eq!(compare_versions("1.2.3+4".into(), "1.2.4".into()), -1);
+        assert_eq!(compare_versions("1.3.1-rc.1".into(), "1.3.0".into()), 1);
+        assert_eq!(compare_versions("1.3.1-rc.1".into(), "1.3.1".into()), -1);
+        assert_eq!(compare_versions("1.3.1".into(), "1.3.1-rc.1".into()), 1);
+        assert_eq!(compare_versions("1.3.1-rc.1".into(), "1.3.1-rc.2".into()), -1);
+        assert_eq!(compare_versions("1.3.1-rc.2".into(), "1.3.1-rc.10".into()), -1);
+        assert_eq!(compare_versions("1.3.1-rc.1".into(), "1.3.1-rc.1".into()), 0);
+        assert_eq!(compare_versions("1.3.1-rc.1".into(), "1.3.10".into()), -1);
+        assert_eq!(compare_versions("v1.3.1-rc.1".into(), "1.3.1".into()), -1);
+        assert_eq!(compare_versions("1.3.1-beta".into(), "1.3.0".into()), -1);
+        assert_eq!(compare_versions("1.3.1-beta".into(), "1.3.1".into()), -1);
+        assert_eq!(compare_versions("1.3.1-rc".into(), "1.3.1".into()), -1);
+        assert_eq!(compare_versions("1.3.1-rc.abc".into(), "1.3.1".into()), -1);
+        assert_eq!(compare_versions("".into(), "1.3.1".into()), -1);
+        assert_eq!(compare_versions("".into(), "0.0.0".into()), -1);
+        assert_eq!(compare_versions("".into(), "".into()), 0);
     }
 }

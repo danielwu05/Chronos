@@ -13,6 +13,9 @@ import '../theme/theme_context.dart';
 import 'package:flutter/services.dart';
 
 import '../src/rust/api/simple.dart';
+import '../platform/android_platform_services.dart';
+import '../platform/windows_logoff_countdown.dart';
+import '../platform/windows_platform_services.dart';
 import '../services/browser_extension_installer.dart';
 import '../services/app_profile.dart';
 import '../services/chronos_guard_service.dart';
@@ -41,6 +44,10 @@ class AntiCheatDialog extends StatefulWidget {
   final Future<ActionFeedback> Function({required String verificationToken})?
       disableAntiCheatOverride;
   @visibleForTesting
+  final Future<bool> Function()? antiCheatRequiresGuardianOverride;
+  @visibleForTesting
+  final Future<ActionFeedback> Function({required String password})? disableAntiCheatWithGuardianOverride;
+  @visibleForTesting
   final Future<void> Function({required bool isAntiCheatActive})?
       installExtensionsOverride;
   @visibleForTesting
@@ -53,6 +60,36 @@ class AntiCheatDialog extends StatefulWidget {
   final bool? contractGuardAvailableOverride;
   @visibleForTesting
   final Future<String?> Function(bool blocked)? applyGuestModeBlockOverride;
+  @visibleForTesting
+  final bool? isWindowsOverride;
+  @visibleForTesting
+  final WindowsPlatformServices? windowsServicesOverride;
+  @visibleForTesting
+  final Future<({bool active, bool expired, String mode, int untilUtc, int remainingSeconds})>
+      Function()? contractStatusOverride;
+  @visibleForTesting
+  final Future<AdminContractApplyResult> Function({
+    required String mode,
+    int? untilUtc,
+    String? guardianToken,
+  })? applyWindowsAdminContractOverride;
+  @visibleForTesting
+  final Future<ActionFeedback> Function({
+    required String authorization,
+    String? guardianToken,
+  })? releaseWindowsAdminContractOverride;
+  @visibleForTesting
+  final bool? isAndroidOverride;
+  @visibleForTesting
+  final Future<bool> Function()? isAndroidDeviceAdminActiveOverride;
+  @visibleForTesting
+  final Future<bool> Function()? requestAndroidDeviceAdminOverride;
+  @visibleForTesting
+  final Future<bool> Function()? deactivateAndroidDeviceAdminOverride;
+  @visibleForTesting
+  final DateTime Function()? challengeClockOverride;
+  @visibleForTesting
+  final Future<ActionFeedback> Function()? debugDisableAntiCheatOverride;
 
   const AntiCheatDialog({
     super.key,
@@ -61,11 +98,24 @@ class AntiCheatDialog extends StatefulWidget {
     this.getOnboardingStateOverride,
     this.enableAntiCheatOverride,
     this.disableAntiCheatOverride,
+    this.antiCheatRequiresGuardianOverride,
+    this.disableAntiCheatWithGuardianOverride,
     this.installExtensionsOverride,
     this.applyAdminContractOverride,
     this.releaseAdminContractOverride,
     this.contractGuardAvailableOverride,
     this.applyGuestModeBlockOverride,
+    this.isWindowsOverride,
+    this.windowsServicesOverride,
+    this.contractStatusOverride,
+    this.applyWindowsAdminContractOverride,
+    this.releaseWindowsAdminContractOverride,
+    this.isAndroidOverride,
+    this.isAndroidDeviceAdminActiveOverride,
+    this.requestAndroidDeviceAdminOverride,
+    this.deactivateAndroidDeviceAdminOverride,
+    this.challengeClockOverride,
+    this.debugDisableAntiCheatOverride,
   });
 
   /// Opens the Anti-Burla dialog and resolves `true` once Anti-Burla is inactive (`OFF`).
@@ -102,9 +152,28 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
   // Variáveis para o Desafio de Digitação StayFocusd
   final TextEditingController _challengeController = TextEditingController();
   String _challengeError = '';
+  // PGJ-2: filho no controle parental — o Anti-Burla é do responsável (senha em vez do desafio).
+  bool _requiresGuardian = false;
+  bool _guardianBusy = false;
+  String _guardianError = '';
+  final TextEditingController _guardianPasswordController = TextEditingController();
   int _challengeProgress = 0;
   int _challengeResets = 0;
+  DateTime? _lastChallengeCharAt;
+  int _fastBurstCount = 0;
   final FocusNode _challengeFocus = FocusNode();
+
+  // Windows Parental Contract release state
+  ({bool active, bool expired, String mode, int untilUtc, int remainingSeconds})?
+      _contractStatus;
+  final TextEditingController _parentalReleaseTokenController = TextEditingController();
+  String _parentalReleaseError = '';
+  bool _parentalReleaseBusy = false;
+
+  bool get _isWindows =>
+      widget.isWindowsOverride ?? ChronosGuardService.isWindows;
+  bool get _isAndroid =>
+      widget.isAndroidOverride ?? (!_isWindows && Platform.isAndroid);
 
   @override
   void initState() {
@@ -132,6 +201,7 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
     // Every time the challenge is closed, the next one uses another text from the pool.
     if (_state?.isActive == true &&
         _state?.mode == 'CHALLENGE' &&
+        !_requiresGuardian &&
         widget.disableAntiCheatOverride == null) {
       try {
         redrawChallengeText().catchError(
@@ -142,6 +212,8 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
     _countdownTimer?.cancel();
     _challengeController.dispose();
     _challengeFocus.dispose();
+    _parentalReleaseTokenController.dispose();
+    _guardianPasswordController.dispose();
     super.dispose();
   }
 
@@ -149,12 +221,29 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
     setState(() => _loading = true);
     try {
       final s = await (widget.getAntiCheatStateOverride ?? getAntiCheatState)();
+      ({bool active, bool expired, String mode, int untilUtc, int remainingSeconds})?
+          contractSt;
+      if (_isWindows) {
+        try {
+          contractSt = await (widget.contractStatusOverride ??
+              () => ChronosGuardService.contractStatus(
+                    windowsServices: widget.windowsServicesOverride,
+                  ))();
+        } catch (_) {}
+      }
+      var requiresGuardian = false;
+      try {
+        requiresGuardian = await (widget.antiCheatRequiresGuardianOverride ?? antiCheatRequiresGuardian)();
+      } catch (_) {}
+      if (!mounted) return;
       setState(() {
         _state = s;
+        _requiresGuardian = requiresGuardian;
+        _contractStatus = contractSt;
         _loading = false;
       });
     } catch (e) {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -174,11 +263,28 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
     return false;
   }
 
+  void _resetChallengeWithError(String error) {
+    HapticFeedback.heavyImpact();
+    _challengeController.clear();
+    _challengeResets++;
+    _lastChallengeCharAt = null;
+    _fastBurstCount = 0;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _challengeFocus.requestFocus();
+    });
+    setState(() {
+      _challengeError = error;
+      _challengeProgress = 0;
+    });
+  }
+
   void _onChallengeTextChanged(String text) {
     if (_state == null) return;
     final expected = _state!.challengeText;
 
     if (text.isEmpty) {
+      _lastChallengeCharAt = null;
+      _fastBurstCount = 0;
       setState(() {
         _challengeError = '';
         _challengeProgress = 0;
@@ -186,18 +292,11 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
       return;
     }
 
-    // Any other paste (middle-click / primary selection, drag and drop) shows up as
-    // several characters at once: treat it like a typo and reset.
-    if (text.length - _challengeProgress > 3) {
-      _challengeController.clear();
-      _challengeResets++;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _challengeFocus.requestFocus();
-      });
-      setState(() {
-        _challengeError = tr.colarNaoEPermitidoDigiteO;
-        _challengeProgress = 0;
-      });
+    // Any paste (clipboard, primary selection, drag & drop) inserts multiple
+    // characters in a single edit: block and reset immediately like StayFocusd.
+    final addedChars = text.length - _challengeProgress;
+    if (addedChars > 2 || (addedChars > 1 && expected.length > 3)) {
+      _resetChallengeWithError(tr.colarNaoEPermitidoDigiteO);
       return;
     }
 
@@ -209,18 +308,30 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
 
     // Validação estrita caractere por caractere
     if (!expected.startsWith(text)) {
-      // Errou! Reseta imediatamente como no StayFocusd
-      HapticFeedback.heavyImpact();
-      _challengeController.clear();
-      _challengeResets++;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _challengeFocus.requestFocus();
-      });
-      setState(() {
-        _challengeError = tr.erroDetectadoNoModoStayfocusdQualquer;
-        _challengeProgress = 0;
-      });
+      _resetChallengeWithError(tr.erroDetectadoNoModoStayfocusdQualquer);
       return;
+    }
+
+    // Burst / macro / `adb input text` protection: 6+ consecutive characters
+    // arriving faster than 25 ms each cannot be natural human typing.
+    if (addedChars >= 1) {
+      final now = (widget.challengeClockOverride ?? DateTime.now)();
+      if (_lastChallengeCharAt != null) {
+        final elapsedMs = now.difference(_lastChallengeCharAt!).inMilliseconds;
+        if (elapsedMs < 25) {
+          _fastBurstCount++;
+        } else {
+          _fastBurstCount = 0;
+        }
+      }
+      _lastChallengeCharAt = now;
+      if (_fastBurstCount >= 5 && expected.length > 6) {
+        _resetChallengeWithError(tr.colarNaoEPermitidoDigiteO);
+        return;
+      }
+    } else {
+      _lastChallengeCharAt = null;
+      _fastBurstCount = 0;
     }
 
     setState(() {
@@ -257,12 +368,21 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
 
       final isParental = appMode.toUpperCase() == 'PARENTAL';
       final guardAvailable = widget.contractGuardAvailableOverride ??
-          (Platform.isLinux &&
-              !ChronosProfile.isDev &&
-              File(ChronosGuardService.guardBinary).existsSync());
+          (_isAndroid
+              ? false
+              : (_isWindows
+                  ? await ChronosGuardService.isContractGuardAvailable(
+                      windowsServices: widget.windowsServicesOverride,
+                    )
+                  : (Platform.isLinux &&
+                      !ChronosProfile.isDev &&
+                      File(ChronosGuardService.guardBinary).existsSync())));
+      if (!mounted) return;
       var applyContract = guardAvailable;
+      var guardianToken = '';
+      var tokenError = '';
 
-      // Clear explanation + confirmation BEFORE asking for the admin password (pkexec).
+      // Clear explanation + confirmation BEFORE applying contract or asking for elevation.
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => StatefulBuilder(
@@ -276,13 +396,20 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      tr.enquantoOAntiBurlaEstiverAtivo(
-                        _selectedMode == 'NUKE'
-                            ? tr.noModoNukeIssoSoAcaba
-                            : tr.paraDesativarSeraPrecisoCompletarO,
-                      ),
+                      _isAndroid
+                          ? tr.enquantoOAntiBurlaEstiverAtivoAndroid(
+                              _selectedMode == 'NUKE'
+                                  ? tr.noModoNukeIssoSoAcaba
+                                  : tr.paraDesativarSeraPrecisoCompletarO,
+                            )
+                          : tr.enquantoOAntiBurlaEstiverAtivo(
+                              _selectedMode == 'NUKE'
+                                  ? tr.noModoNukeIssoSoAcaba
+                                  : tr.paraDesativarSeraPrecisoCompletarO,
+                            ),
                     ),
-                    if (Platform.isLinux || widget.contractGuardAvailableOverride == true) ...[
+                    if ((!_isAndroid && (Platform.isLinux || _isWindows)) ||
+                        widget.contractGuardAvailableOverride == true) ...[
                       const SizedBox(height: 14),
                       Material(
                         color: context.tokens.mutedBg,
@@ -319,8 +446,12 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                             const SizedBox(height: 6),
                             Text(
                               isParental
-                                  ? tr.contratoAdminDescricaoParental
-                                  : tr.contratoAdminDescricaoSelfControl,
+                                  ? (_isWindows
+                                      ? tr.winContratoAdminDescricaoParental
+                                      : tr.contratoAdminDescricaoParental)
+                                  : (_isWindows
+                                      ? tr.winContratoAdminDescricaoSelfControl
+                                      : tr.contratoAdminDescricaoSelfControl),
                               style: context.text.bodySmall?.copyWith(
                                 color: context.tokens.mutedText,
                                 height: 1.35,
@@ -343,14 +474,38 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                               ),
                               if (applyContract)
                                 Text(
-                                  tr.contratoAdminAvisoSenha,
+                                  _isWindows
+                                      ? tr.winContratoAdminAvisoLogoff
+                                      : tr.contratoAdminAvisoSenha,
                                   style: context.text.labelSmall?.copyWith(
                                     color: context.tokens.warning,
                                   ),
                                 ),
+                              if (_isWindows && isParental && applyContract) ...[
+                                const SizedBox(height: 10),
+                                TextField(
+                                  key: const ValueKey('parental_apply_token_field'),
+                                  obscureText: true,
+                                  onChanged: (v) {
+                                    guardianToken = v;
+                                    if (tokenError.isNotEmpty) {
+                                      setDialogState(() => tokenError = '');
+                                    }
+                                  },
+                                  decoration: InputDecoration(
+                                    labelText: tr.winTokenResponsavelLabel,
+                                    hintText: tr.winTokenResponsavelHint,
+                                    errorText: tokenError.isEmpty ? null : tokenError,
+                                    isDense: true,
+                                    border: const OutlineInputBorder(),
+                                  ),
+                                ),
+                              ],
                             ] else
                               Text(
-                                tr.contratoAdminGuardAusente,
+                                _isWindows
+                                    ? tr.winContratoAdminGuardAusente
+                                    : tr.contratoAdminGuardAusente,
                                 style: context.text.labelSmall?.copyWith(
                                   color: context.tokens.mutedText,
                                 ),
@@ -373,7 +528,17 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                 style: FilledButton.styleFrom(
                   backgroundColor: context.tokens.danger,
                 ),
-                onPressed: () => Navigator.pop(ctx, true),
+                onPressed: () {
+                  if (_isWindows &&
+                      isParental &&
+                      guardAvailable &&
+                      applyContract &&
+                      guardianToken.trim().isEmpty) {
+                    setDialogState(() => tokenError = tr.winTokenResponsavelObrigatorio);
+                    return;
+                  }
+                  Navigator.pop(ctx, true);
+                },
                 child: Text(tr.entendiAtivar),
               ),
             ],
@@ -387,42 +552,94 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
         nukeSeconds: totalNukeSeconds,
       );
 
+      if (_isAndroid) {
+        final adminActive = await (widget.isAndroidDeviceAdminActiveOverride ??
+            AndroidPlatformServices().isDeviceAdminActive)();
+        if (!adminActive) {
+          await (widget.requestAndroidDeviceAdminOverride ??
+              AndroidPlatformServices().requestDeviceAdmin)();
+        }
+      }
+
       // Protege extensões nos navegadores detectados
       if (widget.installExtensionsOverride != null) {
         await widget.installExtensionsOverride!(isAntiCheatActive: true);
-      } else {
+      } else if (_isWindows) {
+        await ChronosGuardService.installAndProtectAllBrowsers(
+          isAntiCheatActive: true,
+          windowsServices: widget.windowsServicesOverride,
+        );
+      } else if (!_isAndroid) {
         await BrowserExtensionInstaller.installAll(isAntiCheatActive: true);
       }
 
       // Bloqueio de modo convidado é ligado automaticamente com o Anti-Burla
       if (widget.applyGuestModeBlockOverride != null) {
         await widget.applyGuestModeBlockOverride!(true);
-      } else {
+      } else if (!_isAndroid) {
         try {
           await ChronosGuardService.applyGuestModeBlock(true);
         } catch (_) {}
       }
 
+      if (!_isAndroid && !_isWindows) {
+        try {
+          await ChronosGuardService.syncPacAndPoliciesOnAntiCheatChange(
+            antiCheatActive: true,
+          );
+        } catch (_) {}
+      }
+
       String? contractNote;
+      int? pendingLogoffSeconds;
       if (applyContract && guardAvailable) {
         final contractMode = isParental ? 'PARENTAL' : 'SELF_CONTROL';
         final untilUtc = (!isParental && _selectedMode == 'NUKE' && totalNukeSeconds != null)
             ? (DateTime.now().millisecondsSinceEpoch ~/ 1000) + totalNukeSeconds
             : null;
-        final contractRes = widget.applyAdminContractOverride != null
-            ? await widget.applyAdminContractOverride!(
-                mode: contractMode,
-                untilUtc: untilUtc,
-              )
-            : await ChronosGuardService.applyAdminContract(
-                mode: contractMode,
-                untilUtc: untilUtc,
-              );
+        final AdminContractApplyResult detailedRes;
+        if (widget.applyWindowsAdminContractOverride != null) {
+          detailedRes = await widget.applyWindowsAdminContractOverride!(
+            mode: contractMode,
+            untilUtc: untilUtc,
+            guardianToken: (_isWindows && isParental) ? guardianToken.trim() : null,
+          );
+        } else if (widget.applyAdminContractOverride != null) {
+          final fb = await widget.applyAdminContractOverride!(
+            mode: contractMode,
+            untilUtc: untilUtc,
+          );
+          detailedRes = AdminContractApplyResult(
+            feedback: fb,
+            pendingLogoffSeconds:
+                _isWindows && fb.success ? WindowsPlatformServices.contractLogoffDelaySeconds : null,
+          );
+        } else {
+          detailedRes = await ChronosGuardService.applyAdminContractWithDetails(
+            mode: contractMode,
+            untilUtc: untilUtc,
+            guardianToken: (_isWindows && isParental) ? guardianToken.trim() : null,
+            windowsServices: widget.windowsServicesOverride,
+          );
+        }
+        final contractRes = detailedRes.feedback;
+        pendingLogoffSeconds = detailedRes.pendingLogoffSeconds;
         contractNote = contractRes.success
             ? tr.contratoAdminAplicado
             : (contractRes.message == tr.autorizacaoCancelada
                   ? tr.contratoAdminCancelado
-                  : 'Não foi possível aplicar o contrato de administrador: ${contractRes.message}');
+                  : tr.contratoAdminFalha(contractRes.message));
+
+        if (_isWindows &&
+            contractRes.success &&
+            pendingLogoffSeconds != null &&
+            pendingLogoffSeconds > 0 &&
+            mounted) {
+          await WindowsContractLogoffDialog.show(
+            context,
+            initialSeconds: pendingLogoffSeconds,
+          );
+        }
       }
 
       notifyAntiCheatStateChanged();
@@ -456,13 +673,139 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
     }
   }
 
+  Future<void> _deactivateAndroidDeviceAdminIfAllowed() async {
+    if (!_isAndroid) return;
+    var appMode = 'SELF_CONTROL';
+    try {
+      final ob = await (widget.getOnboardingStateOverride ?? getOnboardingState)();
+      appMode = ob.appMode;
+    } catch (_) {}
+    if (appMode.toUpperCase() == 'PARENTAL') return;
+    try {
+      await (widget.deactivateAndroidDeviceAdminOverride ??
+          AndroidPlatformServices().deactivateDeviceAdmin)();
+    } catch (_) {}
+  }
+
+  Future<void> _disableWithGuardian() async {
+    final pw = _guardianPasswordController.text;
+    if (pw.isEmpty || _guardianBusy) return;
+    setState(() {
+      _guardianBusy = true;
+      _guardianError = '';
+    });
+    try {
+      final fb = await (widget.disableAntiCheatWithGuardianOverride ?? disableAntiCheatWithGuardian)(
+        password: pw,
+      );
+      if (!mounted) return;
+      if (!fb.success) {
+        setState(() {
+          _guardianBusy = false;
+          _guardianError = fb.message;
+        });
+        return;
+      }
+      _guardianPasswordController.clear();
+      if (!_isAndroid && !_isWindows) {
+        try {
+          await ChronosGuardService.syncPacAndPoliciesOnAntiCheatChange(antiCheatActive: false);
+        } catch (_) {}
+      }
+      notifyAntiCheatStateChanged();
+      widget.onStateChanged();
+      await _loadState();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(tr.antiCheatDesativadoComSucessoModificacoes),
+            backgroundColor: context.tokens.info,
+          ),
+        );
+        Navigator.of(context).pop(true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _guardianBusy = false;
+          _guardianError = tr.erroP0(e);
+        });
+      }
+    }
+  }
+
+  Widget _buildGuardianUnlockCard(BuildContext context) {
+    final tokens = context.tokens;
+    return Container(
+      key: const Key('ab_guardian_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: tokens.info.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(tokens.radiusMd),
+        border: Border.all(color: tokens.info.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.family_restroom, color: tokens.info, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  tr.antiBurlaDoResponsavel,
+                  style: TextStyle(color: tokens.info, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            tr.antiBurlaDoResponsavelExplicacao,
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('ab_guardian_password'),
+            controller: _guardianPasswordController,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (_) => setState(() => _guardianError = ''),
+            onSubmitted: (_) => _disableWithGuardian(),
+            decoration: InputDecoration(
+              labelText: tr.senhaDoResponsavel,
+              filled: true,
+              fillColor: tokens.mutedBg,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(tokens.radiusSm)),
+            ),
+          ),
+          if (_guardianError.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              _guardianError,
+              style: context.text.bodySmall?.copyWith(color: tokens.danger, fontWeight: FontWeight.w600),
+            ),
+          ],
+          const SizedBox(height: 12),
+          FilledButton(
+            key: const Key('ab_guardian_unlock'),
+            onPressed: _guardianPasswordController.text.isEmpty || _guardianBusy ? null : _disableWithGuardian,
+            child: Text(tr.desligarComSenhaDoResponsavel),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _disableWithChallenge() async {
     try {
       final text = _challengeController.text;
       await (widget.disableAntiCheatOverride ?? disableAntiCheat)(
         verificationToken: text,
       );
-      if (Platform.isLinux && !ChronosProfile.isDev) {
+      await _deactivateAndroidDeviceAdminIfAllowed();
+      if (!_isAndroid && (Platform.isLinux || _isWindows) && !ChronosProfile.isDev) {
         String appMode = 'SELF_CONTROL';
         try {
           final ob = await (widget.getOnboardingStateOverride ?? getOnboardingState)();
@@ -471,10 +814,22 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
         if (appMode.toUpperCase() != 'PARENTAL') {
           if (widget.releaseAdminContractOverride != null) {
             await widget.releaseAdminContractOverride!(authorization: 'anti-cheat');
+          } else if (_isWindows) {
+            await ChronosGuardService.releaseAdminContract(
+              authorization: 'anti-cheat',
+              windowsServices: widget.windowsServicesOverride,
+            );
           } else if (File(ChronosGuardService.guardBinary).existsSync()) {
             await ChronosGuardService.releaseAdminContract(authorization: 'anti-cheat');
           }
         }
+      }
+      if (!_isAndroid && !_isWindows) {
+        try {
+          await ChronosGuardService.syncPacAndPoliciesOnAntiCheatChange(
+            antiCheatActive: false,
+          );
+        } catch (_) {}
       }
       notifyAntiCheatStateChanged();
       widget.onStateChanged();
@@ -493,6 +848,109 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
         _challengeError = tr.erroP0(e);
       });
     }
+  }
+
+  Future<void> _releaseWindowsParentalContract() async {
+    final token = _parentalReleaseTokenController.text.trim();
+    if (token.isEmpty) {
+      setState(() => _parentalReleaseError = tr.winTokenResponsavelObrigatorio);
+      return;
+    }
+    setState(() {
+      _parentalReleaseBusy = true;
+      _parentalReleaseError = '';
+    });
+    final res = widget.releaseWindowsAdminContractOverride != null
+        ? await widget.releaseWindowsAdminContractOverride!(
+            authorization: 'guardian:$token',
+            guardianToken: token,
+          )
+        : await ChronosGuardService.releaseAdminContract(
+            authorization: 'guardian:$token',
+            guardianToken: token,
+            windowsServices: widget.windowsServicesOverride,
+          );
+    if (!mounted) return;
+    if (res.success) {
+      _parentalReleaseTokenController.clear();
+      setState(() => _parentalReleaseBusy = false);
+      notifyAntiCheatStateChanged();
+      widget.onStateChanged();
+      await _loadState();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(tr.winContratoAdminLiberado),
+            backgroundColor: context.tokens.success,
+          ),
+        );
+      }
+    } else {
+      setState(() {
+        _parentalReleaseBusy = false;
+        _parentalReleaseError = res.message;
+      });
+    }
+  }
+
+  Widget _buildWindowsParentalContractCard(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: context.tokens.mutedBg,
+        borderRadius: BorderRadius.circular(context.tokens.radiusMd),
+        border: Border.all(
+          color: context.tokens.warning.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.admin_panel_settings, color: context.tokens.warning, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  tr.winContratoParentalAtivoTitulo,
+                  style: context.text.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: context.tokens.text,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            tr.winContratoParentalAtivoDesc,
+            style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const ValueKey('parental_release_token_field'),
+            controller: _parentalReleaseTokenController,
+            obscureText: true,
+            enabled: !_parentalReleaseBusy,
+            decoration: InputDecoration(
+              labelText: tr.winTokenResponsavelLabel,
+              hintText: tr.winTokenResponsavelHint,
+              errorText: _parentalReleaseError.isEmpty ? null : _parentalReleaseError,
+              isDense: true,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          ElevatedButton.icon(
+            key: const ValueKey('parental_release_button'),
+            onPressed: _parentalReleaseBusy ? null : _releaseWindowsParentalContract,
+            icon: const Icon(Icons.lock_open, size: 18),
+            label: Text(tr.winLiberarContratoAdmin),
+          ),
+        ],
+      ),
+    );
   }
 
   String _formatDuration(int totalSeconds) {
@@ -824,6 +1282,8 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                   ],
                 ),
               ),
+            ] else if (_requiresGuardian) ...[
+              _buildGuardianUnlockCard(context),
             ] else ...[
               // Modo Desafio StayFocusd Ativo
               Container(
@@ -927,8 +1387,11 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                       },
                       child: TextField(
                         key: ValueKey('challenge_$_challengeResets'),
-                        // No right-click menu (it offered "Paste").
+                        // No right-click menu (it offered "Paste") or selection toolbar.
                         contextMenuBuilder: null,
+                        enableInteractiveSelection: false,
+                        autocorrect: false,
+                        enableSuggestions: false,
                         focusNode: _challengeFocus,
                         controller: _challengeController,
                         onChanged: _onChallengeTextChanged,
@@ -996,7 +1459,8 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                 icon: const Icon(Icons.bug_report, size: 20),
                 label: Text(tr.debugDesativarAntiCheatImediatamente),
                 onPressed: () async {
-                  await debugDisableAntiCheat();
+                  await (widget.debugDisableAntiCheatOverride ?? debugDisableAntiCheat)();
+                  await _deactivateAndroidDeviceAdminIfAllowed();
                   notifyAntiCheatStateChanged();
                   widget.onStateChanged();
                   await _loadState();
@@ -1014,6 +1478,16 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
           ],
 
           const SizedBox(height: 16),
+          if (_isWindows &&
+              _contractStatus != null &&
+              _contractStatus!.active &&
+              _contractStatus!.mode.toUpperCase() == 'PARENTAL')
+            _buildWindowsParentalContractCard(context),
+          if (_isWindows &&
+              _contractStatus != null &&
+              _contractStatus!.active &&
+              _contractStatus!.mode.toUpperCase() == 'PARENTAL')
+            const SizedBox(height: 16),
           OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
               foregroundColor: context.tokens.info,
@@ -1025,9 +1499,19 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
             icon: const Icon(Icons.extension_rounded),
             label: Text(tr.instalarAtualizarExtensaoEmTodosNavegadores),
             onPressed: () async {
-              final res = await BrowserExtensionInstaller.installAll(
-                isAntiCheatActive: _state?.isActive ?? false,
-              );
+              final ({bool success, String message}) res;
+              if (_isWindows) {
+                final r = await ChronosGuardService.installAndProtectAllBrowsers(
+                  isAntiCheatActive: _state?.isActive ?? false,
+                  windowsServices: widget.windowsServicesOverride,
+                );
+                res = (success: r.success, message: r.message);
+              } else {
+                final r = await BrowserExtensionInstaller.installAll(
+                  isAntiCheatActive: _state?.isActive ?? false,
+                );
+                res = (success: r.success, message: r.message);
+              }
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(

@@ -1,6 +1,7 @@
 //! Hyprland whole-screen grayscale via `decoration:screen_shader`.
 
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
 
 use crate::platform::ScreenShader;
@@ -141,74 +142,13 @@ fn default_shader_dir() -> PathBuf {
     crate::profile::data_dir().join("shaders")
 }
 
-fn resolve_xdg_runtime_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        if !dir.is_empty() {
-            return Some(PathBuf::from(dir));
-        }
-    }
-    #[cfg(unix)]
-    {
-        let uid = unsafe { libc::geteuid() };
-        let candidate = PathBuf::from(format!("/run/user/{uid}"));
-        if candidate.is_dir() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 /// Parses `hyprctl instances -j` output and returns the most recent instance signature.
 pub fn parse_hyprland_instance_from_json(bytes: &[u8]) -> Option<String> {
-    let arr = serde_json::from_slice::<Vec<serde_json::Value>>(bytes).ok()?;
-    arr.into_iter()
-        .max_by_key(|v| v.get("time").and_then(|t| t.as_i64()).unwrap_or(0))
-        .and_then(|v| {
-            v.get("instance")
-                .and_then(|s| s.as_str())
-                .map(|s| s.trim().to_string())
-        })
-        .filter(|s| !s.is_empty())
-}
-
-/// Returns `HYPRLAND_INSTANCE_SIGNATURE` from the process env or discovers an active
-/// Hyprland instance from `$XDG_RUNTIME_DIR/hypr` (needed when `chronos_proxy` starts
-/// at `default.target` before Hyprland imports its env into `systemd --user`).
-fn resolve_hyprland_instance() -> Option<String> {
-    if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
-        let trimmed = sig.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    let runtime = resolve_xdg_runtime_dir()?;
-    if !runtime.join("hypr").is_dir() {
-        return None;
-    }
-    let out = Command::new("hyprctl")
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .args(["instances", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_hyprland_instance_from_json(&out.stdout)
+    super::parse_hyprland_instance_from_json(bytes)
 }
 
 fn run_real_hyprctl(args: &[&str]) -> Result<(), String> {
-    let mut cmd = Command::new("hyprctl");
-    if let Some(runtime) = resolve_xdg_runtime_dir() {
-        cmd.env("XDG_RUNTIME_DIR", runtime);
-    }
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")
-        .is_none_or(|v| v.is_empty())
-    {
-        if let Some(sig) = resolve_hyprland_instance() {
-            cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
-        }
-    }
-    let out = cmd
+    let out = super::hyprctl_command()
         .args(args)
         .output()
         .map_err(|e| format!("hyprctl falhou: {e}"))?;
@@ -227,7 +167,7 @@ fn run_real_hyprctl(args: &[&str]) -> Result<(), String> {
 
 impl ScreenShader for LinuxScreenShader {
     fn is_supported(&self) -> bool {
-        super::which("hyprctl") && resolve_hyprland_instance().is_some()
+        super::which("hyprctl") && super::resolve_hyprland_instance().is_some()
     }
 
     fn set_grayscale(&self, intensity: f64) -> Result<(), String> {

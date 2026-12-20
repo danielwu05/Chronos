@@ -15,10 +15,35 @@ String get _home => Platform.environment['HOME'] ?? '/tmp';
 String installRootFor([String? homeOverride]) =>
     '${homeOverride ?? _home}/.local/share/chronos/app';
 
+/// Root-only protected bundle directory installed by Chronos Guard.
+const String guardBundleRoot = '/usr/local/lib/chronos/bundle';
+
 /// True when this process runs from the installed release tree (not from a source checkout).
-bool isRunningFromInstallRoot({String? executablePath, String? homeOverride}) {
+bool isRunningFromInstallRoot({
+  String? executablePath,
+  String? homeOverride,
+  bool? isWindowsOverride,
+  Map<String, String>? environmentOverride,
+}) {
   final exe = executablePath ?? Platform.resolvedExecutable;
-  return exe.startsWith('${installRootFor(homeOverride)}/');
+  if (isWindowsOverride ?? Platform.isWindows) {
+    // W-RELEASE-AS-DEV: o instalador põe o app em {autopf}\Chronos (windows/installer/chronos.iss).
+    String norm(String p) => p.replaceAll('/', r'\').toLowerCase();
+    final env = environmentOverride ?? Platform.environment;
+    final exeN = norm(exe);
+    for (final key in const ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432']) {
+      final root = env[key]?.trim() ?? '';
+      if (root.isEmpty) continue;
+      var r = norm(root);
+      while (r.endsWith(r'\')) {
+        r = r.substring(0, r.length - 1);
+      }
+      if (exeN.startsWith('$r\\chronos\\')) return true;
+    }
+    return false;
+  }
+  return exe.startsWith('${installRootFor(homeOverride)}/') ||
+      exe.startsWith('$guardBundleRoot/');
 }
 
 /// Release builds installed by `install.sh` / the updater are the only ones that self-update.

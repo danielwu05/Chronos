@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:chronos_app/platform/android_platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
 import 'package:chronos_app/src/rust/api/history.dart';
@@ -16,6 +19,7 @@ class AnalyticsView extends StatefulWidget {
 
 class _AnalyticsViewState extends State<AnalyticsView> {
   AnalyticsSummaryDto? _summary;
+  AttemptsSummaryDto? _attemptsSummary;
   List<YtExemptTotalDto> _ytExemptToday = const [];
   List<YtExemptTotalDto> _ytExempt7d = const [];
   bool _loading = true;
@@ -33,8 +37,25 @@ class _AnalyticsViewState extends State<AnalyticsView> {
     try {
       final res = await exportHistoryCsv(days: 30);
       if (mounted) {
+        var msg = res.message;
+        if (res.success && Platform.isAndroid) {
+          final match = RegExp(r"'([^']+)'").firstMatch(res.message);
+          final filePath = match?.group(1);
+          if (filePath != null && filePath.isNotEmpty) {
+            final tr = AppLocalizations.of(context);
+            final savedTo = await AndroidPlatformServices().shareOrSaveExport(
+              filePath: filePath,
+              mimeType: 'text/csv',
+              title: tr.exportarCsv,
+            );
+            if (savedTo != null && savedTo.isNotEmpty) {
+              msg = '$msg\nSalvo em $savedTo';
+            }
+          }
+        }
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          context.feedbackSnackBar(res.message, ok: res.success),
+          context.feedbackSnackBar(msg, ok: res.success),
         );
       }
     } catch (e) {
@@ -54,9 +75,14 @@ class _AnalyticsViewState extends State<AnalyticsView> {
       final s = await getAnalyticsSummary();
       final ytToday = await getYoutubeExemptTotals(days: 1);
       final yt7d = await getYoutubeExemptTotals(days: 7);
+      AttemptsSummaryDto? attempts;
+      try {
+        attempts = await getAttemptsSummary(days: 7);
+      } catch (_) {}
       if (mounted) {
         setState(() {
           _summary = s;
+          _attemptsSummary = attempts;
           _ytExemptToday = ytToday;
           _ytExempt7d = yt7d;
           _loading = false;
@@ -261,7 +287,7 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                       Expanded(
                         child: _MetricCard(
                           title: tr.mediaSemanal,
-                          value: '${_formatDuration(avg7d)} / dia',
+                          value: tr.cotaDiariaCurta(_formatDuration(avg7d)),
                           subtitle: tr.baseadoNosUltimos7Dias,
                           icon: styledPhosphorIcon(PhosphorIcons.clockCountdown, tokens.iconWeight),
                           color: tokens.info,
@@ -315,7 +341,7 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                           Expanded(
                             child: _MetricCard(
                               title: tr.mediaDiaria,
-                              value: '${_formatDuration(avg7d)}/dia',
+                              value: tr.cotaDiariaCurta(_formatDuration(avg7d)),
                               subtitle: tr.ultimos7Dias,
                               icon: styledPhosphorIcon(PhosphorIcons.clockCountdown, tokens.iconWeight),
                               color: tokens.info,
@@ -779,11 +805,270 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                     ),
                   ),
                 ),
+
+                SizedBox(height: context.space(5)),
+
+                _buildAttemptsSection(context, tokens),
               ],
             ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildAttemptsSection(
+    BuildContext context,
+    ChronosStyleTokens tokens,
+  ) {
+    final att = _attemptsSummary;
+    final totalToday = att?.totalToday.toInt() ?? 0;
+    final gaveUpToday = att?.gaveUpToday.toInt() ?? 0;
+    final total7d = att?.total7D.toInt() ?? 0;
+    final gaveUp7d = att?.gaveUp7D.toInt() ?? 0;
+    final daily = att?.dailyBreakdown7D ?? const <DailyAttemptsDto>[];
+    final top = att?.topEntities7D ?? const <TopAttemptEntityDto>[];
+    final maxDaily = daily.fold<int>(
+      1,
+      (prev, e) => e.totalCount.toInt() > prev ? e.totalCount.toInt() : prev,
+    );
+
+    return ChronosCard(
+      key: const ValueKey('analytics_attempts_card'),
+      child: Padding(
+        padding: EdgeInsets.all(context.space(4)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                PhosphorIcon(
+                  styledPhosphorIcon(
+                    PhosphorIcons.handPalm,
+                    tokens.iconWeight,
+                  ),
+                  size: 18,
+                  color: tokens.warning,
+                ),
+                SizedBox(width: context.space(2)),
+                Expanded(
+                  child: Text(
+                    tr.metricasTentativasTitulo,
+                    style: context.text.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                      color: tokens.text,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(height: context.space(3)),
+            Wrap(
+              spacing: context.space(3),
+              runSpacing: context.space(2),
+              children: [
+                _AttemptStatChip(
+                  label: tr.metricasTentativasHoje,
+                  value: '$totalToday',
+                  color: tokens.danger,
+                ),
+                _AttemptStatChip(
+                  label: tr.metricasDesistenciasHoje,
+                  value: '$gaveUpToday',
+                  color: tokens.success,
+                ),
+                _AttemptStatChip(
+                  label: tr.metricasTentativas7d,
+                  value: '$total7d',
+                  color: tokens.warning,
+                ),
+                _AttemptStatChip(
+                  label: tr.metricasDesistencias7d,
+                  value: '$gaveUp7d',
+                  color: tokens.primary,
+                ),
+              ],
+            ),
+            if (total7d == 0 && top.isEmpty) ...[
+              SizedBox(height: context.space(3)),
+              Text(
+                tr.metricasSemTentativas,
+                style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+              ),
+            ] else ...[
+              if (daily.isNotEmpty) ...[
+                SizedBox(height: context.space(4)),
+                Text(
+                  tr.metricasTentativasPorDia,
+                  style: context.text.labelMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: tokens.mutedText,
+                  ),
+                ),
+                SizedBox(height: context.space(2)),
+                SizedBox(
+                  height: 92,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      for (final d in daily)
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                Text(
+                                  '${d.totalCount}',
+                                  style: context.text.labelSmall?.copyWith(
+                                    color: tokens.mutedText,
+                                    fontFamily: tokens.fontMono,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Container(
+                                  height: ((d.totalCount.toInt() / maxDaily) * 44)
+                                      .clamp(4.0, 44.0),
+                                  decoration: BoxDecoration(
+                                    color: d.isToday
+                                        ? tokens.warning
+                                        : tokens.primary.withValues(alpha: 0.7),
+                                    borderRadius: BorderRadius.circular(
+                                      tokens.radiusSm,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  d.dayLabel,
+                                  style: context.text.labelSmall?.copyWith(
+                                    color: d.isToday
+                                        ? tokens.text
+                                        : tokens.mutedText,
+                                    fontWeight: d.isToday
+                                        ? FontWeight.bold
+                                        : FontWeight.normal,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+              if (top.isNotEmpty) ...[
+                SizedBox(height: context.space(4)),
+                Text(
+                  tr.metricasTopEntidadesTentadas,
+                  style: context.text.labelMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: tokens.mutedText,
+                  ),
+                ),
+                SizedBox(height: context.space(2)),
+                for (final item in top)
+                  Padding(
+                    padding: EdgeInsets.only(bottom: context.space(2)),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            PhosphorIcon(
+                              _getIconForType(item.targetType, tokens),
+                              size: 16,
+                              color: _getColorForType(item.targetType, tokens),
+                            ),
+                            SizedBox(width: context.space(2)),
+                            Expanded(
+                              child: Text(
+                                item.displayName,
+                                style: context.text.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.text,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            SizedBox(width: context.space(2)),
+                            Text(
+                              '${item.totalCount}×',
+                              style: context.text.labelSmall?.copyWith(
+                                color: tokens.text,
+                                fontWeight: FontWeight.bold,
+                                fontFamily: tokens.fontMono,
+                              ),
+                            ),
+                          ],
+                        ),
+                        Padding(
+                          padding: EdgeInsets.only(left: context.space(6), top: 2),
+                          child: Text(
+                            '${tr.metricasBloqueadasCount(item.blockedCount.toInt())} · ${tr.metricasDesistenciasCount(item.gaveUpCount.toInt())} · ${tr.metricasAbertasCount(item.openedCount.toInt())}',
+                            style: context.text.labelSmall?.copyWith(
+                              color: tokens.mutedText,
+                              fontFamily: tokens.fontMono,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AttemptStatChip extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+
+  const _AttemptStatChip({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: context.space(3),
+        vertical: context.space(2),
+      ),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(tokens.radiusSm),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            value,
+            style: context.text.titleMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: color,
+              fontFamily: tokens.fontMono,
+            ),
+          ),
+          Text(
+            label,
+            style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
+          ),
+        ],
+      ),
     );
   }
 }

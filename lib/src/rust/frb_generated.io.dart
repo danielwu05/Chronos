@@ -4,12 +4,15 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/adult.dart';
+import 'api/android.dart';
 import 'api/backup.dart';
 import 'api/grayscale.dart';
 import 'api/history.dart';
 import 'api/holidays.dart';
+import 'api/people.dart';
 import 'api/pomodoro.dart';
 import 'api/simple.dart';
+import 'api/sync.dart';
 import 'api/tamper.dart';
 import 'api/updater.dart';
 import 'api/youtube.dart';
@@ -34,6 +37,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException dco_decode_AnyhowException(dynamic raw);
 
   @protected
+  RustStreamSink<PlatformInt64> dco_decode_StreamSink_i_64_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<LiveEngineTick> dco_decode_StreamSink_live_engine_tick_Sse(
     dynamic raw,
   );
@@ -54,10 +60,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnalyticsSummaryDto dco_decode_analytics_summary_dto(dynamic raw);
 
   @protected
+  AndroidClockSyncResult dco_decode_android_clock_sync_result(dynamic raw);
+
+  @protected
   AntiCheatStateDto dco_decode_anti_cheat_state_dto(dynamic raw);
 
   @protected
+  AttemptsSummaryDto dco_decode_attempts_summary_dto(dynamic raw);
+
+  @protected
   BackupFileDto dco_decode_backup_file_dto(dynamic raw);
+
+  @protected
+  BackupPathsDto dco_decode_backup_paths_dto(dynamic raw);
 
   @protected
   BackupResult dco_decode_backup_result(dynamic raw);
@@ -67,6 +82,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AdultFilterDto dco_decode_box_autoadd_adult_filter_dto(dynamic raw);
+
+  @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
 
   @protected
   FocusFiltersDto dco_decode_box_autoadd_focus_filters_dto(dynamic raw);
@@ -81,16 +99,54 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LauncherGameDto dco_decode_box_autoadd_launcher_game_dto(dynamic raw);
 
   @protected
+  QuotaReminderConfigDto dco_decode_box_autoadd_quota_reminder_config_dto(
+    dynamic raw,
+  );
+
+  @protected
   TimeLeftDto dco_decode_box_autoadd_time_left_dto(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  ChildDeviceOverviewDto dco_decode_child_device_overview_dto(dynamic raw);
+
+  @protected
+  ChildRuleUsageDto dco_decode_child_rule_usage_dto(dynamic raw);
+
+  @protected
+  ChildWeeklyReportDto dco_decode_child_weekly_report_dto(dynamic raw);
+
+  @protected
+  CloudOAuthStartDto dco_decode_cloud_o_auth_start_dto(dynamic raw);
+
+  @protected
+  CloudProviderDto dco_decode_cloud_provider_dto(dynamic raw);
+
+  @protected
+  CloudStatusDto dco_decode_cloud_status_dto(dynamic raw);
+
+  @protected
   ConflictDto dco_decode_conflict_dto(dynamic raw);
+
+  @protected
+  CreatePersonResultDto dco_decode_create_person_result_dto(dynamic raw);
+
+  @protected
+  DailyAttemptsDto dco_decode_daily_attempts_dto(dynamic raw);
 
   @protected
   DailyUsageDto dco_decode_daily_usage_dto(dynamic raw);
 
   @protected
   DatabaseStatsDto dco_decode_database_stats_dto(dynamic raw);
+
+  @protected
+  DeviceGroupRuleDto dco_decode_device_group_rule_dto(dynamic raw);
+
+  @protected
+  DiscoveredPeerDto dco_decode_discovered_peer_dto(dynamic raw);
 
   @protected
   DnsProviderDto dco_decode_dns_provider_dto(dynamic raw);
@@ -108,7 +164,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_f_64(dynamic raw);
 
   @protected
+  FamilyDeviceGroupDto dco_decode_family_device_group_dto(dynamic raw);
+
+  @protected
+  FamilyDeviceRowDto dco_decode_family_device_row_dto(dynamic raw);
+
+  @protected
+  FamilyInviteDto dco_decode_family_invite_dto(dynamic raw);
+
+  @protected
+  FamilyInviteStatusDto dco_decode_family_invite_status_dto(dynamic raw);
+
+  @protected
+  FamilyJoinRequestDto dco_decode_family_join_request_dto(dynamic raw);
+
+  @protected
+  FamilyPeopleDto dco_decode_family_people_dto(dynamic raw);
+
+  @protected
+  FamilyPersonDeviceDto dco_decode_family_person_device_dto(dynamic raw);
+
+  @protected
+  FamilyPersonDto dco_decode_family_person_dto(dynamic raw);
+
+  @protected
+  FamilyPersonRuleDto dco_decode_family_person_rule_dto(dynamic raw);
+
+  @protected
+  FilterGuardDecisionDto dco_decode_filter_guard_decision_dto(dynamic raw);
+
+  @protected
+  FocusDndStatusDto dco_decode_focus_dnd_status_dto(dynamic raw);
+
+  @protected
   FocusFiltersDto dco_decode_focus_filters_dto(dynamic raw);
+
+  @protected
+  ForegroundDecisionDto dco_decode_foreground_decision_dto(dynamic raw);
 
   @protected
   GrayscaleConfigDto dco_decode_grayscale_config_dto(dynamic raw);
@@ -132,6 +224,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   InstalledAppDto dco_decode_installed_app_dto(dynamic raw);
 
   @protected
+  InstalledAppsReportDto dco_decode_installed_apps_report_dto(dynamic raw);
+
+  @protected
   LauncherGameDto dco_decode_launcher_game_dto(dynamic raw);
 
   @protected
@@ -144,16 +239,60 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BackupFileDto> dco_decode_list_backup_file_dto(dynamic raw);
 
   @protected
+  List<ChildDeviceOverviewDto> dco_decode_list_child_device_overview_dto(
+    dynamic raw,
+  );
+
+  @protected
+  List<ChildRuleUsageDto> dco_decode_list_child_rule_usage_dto(dynamic raw);
+
+  @protected
+  List<CloudProviderDto> dco_decode_list_cloud_provider_dto(dynamic raw);
+
+  @protected
   List<ConflictDto> dco_decode_list_conflict_dto(dynamic raw);
 
   @protected
+  List<DailyAttemptsDto> dco_decode_list_daily_attempts_dto(dynamic raw);
+
+  @protected
   List<DailyUsageDto> dco_decode_list_daily_usage_dto(dynamic raw);
+
+  @protected
+  List<DeviceGroupRuleDto> dco_decode_list_device_group_rule_dto(dynamic raw);
+
+  @protected
+  List<DiscoveredPeerDto> dco_decode_list_discovered_peer_dto(dynamic raw);
 
   @protected
   List<DnsProviderDto> dco_decode_list_dns_provider_dto(dynamic raw);
 
   @protected
   List<ExtensionReportDto> dco_decode_list_extension_report_dto(dynamic raw);
+
+  @protected
+  List<FamilyDeviceGroupDto> dco_decode_list_family_device_group_dto(
+    dynamic raw,
+  );
+
+  @protected
+  List<FamilyDeviceRowDto> dco_decode_list_family_device_row_dto(dynamic raw);
+
+  @protected
+  List<FamilyJoinRequestDto> dco_decode_list_family_join_request_dto(
+    dynamic raw,
+  );
+
+  @protected
+  List<FamilyPersonDeviceDto> dco_decode_list_family_person_device_dto(
+    dynamic raw,
+  );
+
+  @protected
+  List<FamilyPersonDto> dco_decode_list_family_person_dto(dynamic raw);
+
+  @protected
+  List<FamilyPersonRuleDto> dco_decode_list_family_person_rule_dto(dynamic raw);
 
   @protected
   List<HolidayDto> dco_decode_list_holiday_dto(dynamic raw);
@@ -168,6 +307,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LauncherGameDto> dco_decode_list_launcher_game_dto(dynamic raw);
 
   @protected
+  List<MyDeviceDto> dco_decode_list_my_device_dto(dynamic raw);
+
+  @protected
+  List<OpenBrowserWindowDto> dco_decode_list_open_browser_window_dto(
+    dynamic raw,
+  );
+
+  @protected
+  List<PairedDeviceDto> dco_decode_list_paired_device_dto(dynamic raw);
+
+  @protected
+  List<ParentalAlertDto> dco_decode_list_parental_alert_dto(dynamic raw);
+
+  @protected
+  List<ParentalNotificationDto> dco_decode_list_parental_notification_dto(
+    dynamic raw,
+  );
+
+  @protected
+  Int64List dco_decode_list_prim_i_64_strict(dynamic raw);
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
@@ -177,10 +338,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<QuarantineItemDto> dco_decode_list_quarantine_item_dto(dynamic raw);
 
   @protected
+  List<QuotaReminderEventDto> dco_decode_list_quota_reminder_event_dto(
+    dynamic raw,
+  );
+
+  @protected
   List<ReleaseAssetDto> dco_decode_list_release_asset_dto(dynamic raw);
 
   @protected
   List<RuleItemDto> dco_decode_list_rule_item_dto(dynamic raw);
+
+  @protected
+  List<RuleWeekUsageDto> dco_decode_list_rule_week_usage_dto(dynamic raw);
 
   @protected
   List<SiteStatusDto> dco_decode_list_site_status_dto(dynamic raw);
@@ -196,10 +365,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SyncInstalledAppInput> dco_decode_list_sync_installed_app_input(
+    dynamic raw,
+  );
+
+  @protected
   List<TagDisplayEntryDto> dco_decode_list_tag_display_entry_dto(dynamic raw);
 
   @protected
   List<TamperEventDto> dco_decode_list_tamper_event_dto(dynamic raw);
+
+  @protected
+  List<TopAttemptEntityDto> dco_decode_list_top_attempt_entity_dto(dynamic raw);
 
   @protected
   List<TopEntityDto> dco_decode_list_top_entity_dto(dynamic raw);
@@ -220,10 +397,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LiveEngineTick dco_decode_live_engine_tick(dynamic raw);
 
   @protected
+  MyDeviceDto dco_decode_my_device_dto(dynamic raw);
+
+  @protected
   OnboardingStateDto dco_decode_onboarding_state_dto(dynamic raw);
 
   @protected
+  OpenBrowserWindowDto dco_decode_open_browser_window_dto(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
@@ -235,7 +421,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TimeLeftDto? dco_decode_opt_box_autoadd_time_left_dto(dynamic raw);
 
   @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  PairedDeviceDto dco_decode_paired_device_dto(dynamic raw);
+
+  @protected
+  PairingSessionDto dco_decode_pairing_session_dto(dynamic raw);
+
+  @protected
+  ParentalAlertDto dco_decode_parental_alert_dto(dynamic raw);
+
+  @protected
+  ParentalNotificationDto dco_decode_parental_notification_dto(dynamic raw);
 
   @protected
   PomodoroActionResult dco_decode_pomodoro_action_result(dynamic raw);
@@ -247,6 +451,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   QuarantineItemDto dco_decode_quarantine_item_dto(dynamic raw);
 
   @protected
+  QuotaReminderConfigDto dco_decode_quota_reminder_config_dto(dynamic raw);
+
+  @protected
+  QuotaReminderEventDto dco_decode_quota_reminder_event_dto(dynamic raw);
+
+  @protected
   ReleaseAssetDto dco_decode_release_asset_dto(dynamic raw);
 
   @protected
@@ -254,6 +464,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RuleItemDto dco_decode_rule_item_dto(dynamic raw);
+
+  @protected
+  RuleQuotaReminderConfigDto dco_decode_rule_quota_reminder_config_dto(
+    dynamic raw,
+  );
+
+  @protected
+  RuleWeekUsageDto dco_decode_rule_week_usage_dto(dynamic raw);
 
   @protected
   ScreenAlertDto dco_decode_screen_alert_dto(dynamic raw);
@@ -271,6 +489,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StreakDto dco_decode_streak_dto(dynamic raw);
 
   @protected
+  SyncGroupStatusDto dco_decode_sync_group_status_dto(dynamic raw);
+
+  @protected
+  SyncInstalledAppInput dco_decode_sync_installed_app_input(dynamic raw);
+
+  @protected
+  SyncStatusDto dco_decode_sync_status_dto(dynamic raw);
+
+  @protected
   TagDisplayEntryDto dco_decode_tag_display_entry_dto(dynamic raw);
 
   @protected
@@ -280,13 +507,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TimeLeftDto dco_decode_time_left_dto(dynamic raw);
 
   @protected
+  TopAttemptEntityDto dco_decode_top_attempt_entity_dto(dynamic raw);
+
+  @protected
   TopEntityDto dco_decode_top_entity_dto(dynamic raw);
+
+  @protected
+  TzStatusDto dco_decode_tz_status_dto(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_u_64(dynamic raw);
 
   @protected
   int dco_decode_u_8(dynamic raw);
@@ -301,6 +537,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WhitelistGroupDto dco_decode_whitelist_group_dto(dynamic raw);
 
   @protected
+  WindowsPipeResponseDto dco_decode_windows_pipe_response_dto(dynamic raw);
+
+  @protected
   YtContentTypeDto dco_decode_yt_content_type_dto(dynamic raw);
 
   @protected
@@ -311,6 +550,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
+
+  @protected
+  RustStreamSink<PlatformInt64> sse_decode_StreamSink_i_64_Sse(
+    SseDeserializer deserializer,
+  );
 
   @protected
   RustStreamSink<LiveEngineTick> sse_decode_StreamSink_live_engine_tick_Sse(
@@ -335,12 +579,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  AndroidClockSyncResult sse_decode_android_clock_sync_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   AntiCheatStateDto sse_decode_anti_cheat_state_dto(
     SseDeserializer deserializer,
   );
 
   @protected
+  AttemptsSummaryDto sse_decode_attempts_summary_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BackupFileDto sse_decode_backup_file_dto(SseDeserializer deserializer);
+
+  @protected
+  BackupPathsDto sse_decode_backup_paths_dto(SseDeserializer deserializer);
 
   @protected
   BackupResult sse_decode_backup_result(SseDeserializer deserializer);
@@ -352,6 +609,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AdultFilterDto sse_decode_box_autoadd_adult_filter_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
   FocusFiltersDto sse_decode_box_autoadd_focus_filters_dto(
@@ -372,18 +632,70 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  QuotaReminderConfigDto sse_decode_box_autoadd_quota_reminder_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TimeLeftDto sse_decode_box_autoadd_time_left_dto(
     SseDeserializer deserializer,
   );
 
   @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  ChildDeviceOverviewDto sse_decode_child_device_overview_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ChildRuleUsageDto sse_decode_child_rule_usage_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ChildWeeklyReportDto sse_decode_child_weekly_report_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CloudOAuthStartDto sse_decode_cloud_o_auth_start_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CloudProviderDto sse_decode_cloud_provider_dto(SseDeserializer deserializer);
+
+  @protected
+  CloudStatusDto sse_decode_cloud_status_dto(SseDeserializer deserializer);
+
+  @protected
   ConflictDto sse_decode_conflict_dto(SseDeserializer deserializer);
+
+  @protected
+  CreatePersonResultDto sse_decode_create_person_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DailyAttemptsDto sse_decode_daily_attempts_dto(SseDeserializer deserializer);
 
   @protected
   DailyUsageDto sse_decode_daily_usage_dto(SseDeserializer deserializer);
 
   @protected
   DatabaseStatsDto sse_decode_database_stats_dto(SseDeserializer deserializer);
+
+  @protected
+  DeviceGroupRuleDto sse_decode_device_group_rule_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DiscoveredPeerDto sse_decode_discovered_peer_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   DnsProviderDto sse_decode_dns_provider_dto(SseDeserializer deserializer);
@@ -405,7 +717,61 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
+  FamilyDeviceGroupDto sse_decode_family_device_group_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FamilyDeviceRowDto sse_decode_family_device_row_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FamilyInviteDto sse_decode_family_invite_dto(SseDeserializer deserializer);
+
+  @protected
+  FamilyInviteStatusDto sse_decode_family_invite_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FamilyJoinRequestDto sse_decode_family_join_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FamilyPeopleDto sse_decode_family_people_dto(SseDeserializer deserializer);
+
+  @protected
+  FamilyPersonDeviceDto sse_decode_family_person_device_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FamilyPersonDto sse_decode_family_person_dto(SseDeserializer deserializer);
+
+  @protected
+  FamilyPersonRuleDto sse_decode_family_person_rule_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FilterGuardDecisionDto sse_decode_filter_guard_decision_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FocusDndStatusDto sse_decode_focus_dnd_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FocusFiltersDto sse_decode_focus_filters_dto(SseDeserializer deserializer);
+
+  @protected
+  ForegroundDecisionDto sse_decode_foreground_decision_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   GrayscaleConfigDto sse_decode_grayscale_config_dto(
@@ -433,6 +799,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   InstalledAppDto sse_decode_installed_app_dto(SseDeserializer deserializer);
 
   @protected
+  InstalledAppsReportDto sse_decode_installed_apps_report_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LauncherGameDto sse_decode_launcher_game_dto(SseDeserializer deserializer);
 
   @protected
@@ -449,10 +820,40 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ChildDeviceOverviewDto> sse_decode_list_child_device_overview_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ChildRuleUsageDto> sse_decode_list_child_rule_usage_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CloudProviderDto> sse_decode_list_cloud_provider_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ConflictDto> sse_decode_list_conflict_dto(SseDeserializer deserializer);
 
   @protected
+  List<DailyAttemptsDto> sse_decode_list_daily_attempts_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<DailyUsageDto> sse_decode_list_daily_usage_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DeviceGroupRuleDto> sse_decode_list_device_group_rule_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DiscoveredPeerDto> sse_decode_list_discovered_peer_dto(
     SseDeserializer deserializer,
   );
 
@@ -463,6 +864,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ExtensionReportDto> sse_decode_list_extension_report_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FamilyDeviceGroupDto> sse_decode_list_family_device_group_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FamilyDeviceRowDto> sse_decode_list_family_device_row_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FamilyJoinRequestDto> sse_decode_list_family_join_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FamilyPersonDeviceDto> sse_decode_list_family_person_device_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FamilyPersonDto> sse_decode_list_family_person_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FamilyPersonRuleDto> sse_decode_list_family_person_rule_dto(
     SseDeserializer deserializer,
   );
 
@@ -485,6 +916,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MyDeviceDto> sse_decode_list_my_device_dto(SseDeserializer deserializer);
+
+  @protected
+  List<OpenBrowserWindowDto> sse_decode_list_open_browser_window_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PairedDeviceDto> sse_decode_list_paired_device_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ParentalAlertDto> sse_decode_list_parental_alert_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ParentalNotificationDto> sse_decode_list_parental_notification_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer);
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
@@ -496,12 +953,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<QuotaReminderEventDto> sse_decode_list_quota_reminder_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ReleaseAssetDto> sse_decode_list_release_asset_dto(
     SseDeserializer deserializer,
   );
 
   @protected
   List<RuleItemDto> sse_decode_list_rule_item_dto(SseDeserializer deserializer);
+
+  @protected
+  List<RuleWeekUsageDto> sse_decode_list_rule_week_usage_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<SiteStatusDto> sse_decode_list_site_status_dto(
@@ -519,12 +986,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SyncInstalledAppInput> sse_decode_list_sync_installed_app_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<TagDisplayEntryDto> sse_decode_list_tag_display_entry_dto(
     SseDeserializer deserializer,
   );
 
   @protected
   List<TamperEventDto> sse_decode_list_tamper_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<TopAttemptEntityDto> sse_decode_list_top_attempt_entity_dto(
     SseDeserializer deserializer,
   );
 
@@ -557,12 +1034,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LiveEngineTick sse_decode_live_engine_tick(SseDeserializer deserializer);
 
   @protected
+  MyDeviceDto sse_decode_my_device_dto(SseDeserializer deserializer);
+
+  @protected
   OnboardingStateDto sse_decode_onboarding_state_dto(
     SseDeserializer deserializer,
   );
 
   @protected
+  OpenBrowserWindowDto sse_decode_open_browser_window_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
@@ -578,7 +1066,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  PairedDeviceDto sse_decode_paired_device_dto(SseDeserializer deserializer);
+
+  @protected
+  PairingSessionDto sse_decode_pairing_session_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ParentalAlertDto sse_decode_parental_alert_dto(SseDeserializer deserializer);
+
+  @protected
+  ParentalNotificationDto sse_decode_parental_notification_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PomodoroActionResult sse_decode_pomodoro_action_result(
@@ -594,6 +1104,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  QuotaReminderConfigDto sse_decode_quota_reminder_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  QuotaReminderEventDto sse_decode_quota_reminder_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ReleaseAssetDto sse_decode_release_asset_dto(SseDeserializer deserializer);
 
   @protected
@@ -603,6 +1123,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RuleItemDto sse_decode_rule_item_dto(SseDeserializer deserializer);
+
+  @protected
+  RuleQuotaReminderConfigDto sse_decode_rule_quota_reminder_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RuleWeekUsageDto sse_decode_rule_week_usage_dto(SseDeserializer deserializer);
 
   @protected
   ScreenAlertDto sse_decode_screen_alert_dto(SseDeserializer deserializer);
@@ -624,6 +1152,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StreakDto sse_decode_streak_dto(SseDeserializer deserializer);
 
   @protected
+  SyncGroupStatusDto sse_decode_sync_group_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SyncInstalledAppInput sse_decode_sync_installed_app_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SyncStatusDto sse_decode_sync_status_dto(SseDeserializer deserializer);
+
+  @protected
   TagDisplayEntryDto sse_decode_tag_display_entry_dto(
     SseDeserializer deserializer,
   );
@@ -635,13 +1176,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TimeLeftDto sse_decode_time_left_dto(SseDeserializer deserializer);
 
   @protected
+  TopAttemptEntityDto sse_decode_top_attempt_entity_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TopEntityDto sse_decode_top_entity_dto(SseDeserializer deserializer);
+
+  @protected
+  TzStatusDto sse_decode_tz_status_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
@@ -658,6 +1210,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  WindowsPipeResponseDto sse_decode_windows_pipe_response_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   YtContentTypeDto sse_decode_yt_content_type_dto(SseDeserializer deserializer);
 
   @protected
@@ -669,6 +1226,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_AnyhowException(
     AnyhowException self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_i_64_Sse(
+    RustStreamSink<PlatformInt64> self,
     SseSerializer serializer,
   );
 
@@ -706,13 +1269,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_android_clock_sync_result(
+    AndroidClockSyncResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_anti_cheat_state_dto(
     AntiCheatStateDto self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_attempts_summary_dto(
+    AttemptsSummaryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_backup_file_dto(BackupFileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_backup_paths_dto(
+    BackupPathsDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_backup_result(BackupResult self, SseSerializer serializer);
@@ -725,6 +1306,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     AdultFilterDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_focus_filters_dto(
@@ -751,8 +1335,53 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_quota_reminder_config_dto(
+    QuotaReminderConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_time_left_dto(
     TimeLeftDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_child_device_overview_dto(
+    ChildDeviceOverviewDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_child_rule_usage_dto(
+    ChildRuleUsageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_child_weekly_report_dto(
+    ChildWeeklyReportDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_cloud_o_auth_start_dto(
+    CloudOAuthStartDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_cloud_provider_dto(
+    CloudProviderDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_cloud_status_dto(
+    CloudStatusDto self,
     SseSerializer serializer,
   );
 
@@ -760,11 +1389,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_conflict_dto(ConflictDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_create_person_result_dto(
+    CreatePersonResultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_daily_attempts_dto(
+    DailyAttemptsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_daily_usage_dto(DailyUsageDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_database_stats_dto(
     DatabaseStatsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_device_group_rule_dto(
+    DeviceGroupRuleDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_discovered_peer_dto(
+    DiscoveredPeerDto self,
     SseSerializer serializer,
   );
 
@@ -793,8 +1446,80 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_family_device_group_dto(
+    FamilyDeviceGroupDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_family_device_row_dto(
+    FamilyDeviceRowDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_family_invite_dto(
+    FamilyInviteDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_family_invite_status_dto(
+    FamilyInviteStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_family_join_request_dto(
+    FamilyJoinRequestDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_family_people_dto(
+    FamilyPeopleDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_family_person_device_dto(
+    FamilyPersonDeviceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_family_person_dto(
+    FamilyPersonDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_family_person_rule_dto(
+    FamilyPersonRuleDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_filter_guard_decision_dto(
+    FilterGuardDecisionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_focus_dnd_status_dto(
+    FocusDndStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_focus_filters_dto(
     FocusFiltersDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_foreground_decision_dto(
+    ForegroundDecisionDto self,
     SseSerializer serializer,
   );
 
@@ -832,6 +1557,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_installed_apps_report_dto(
+    InstalledAppsReportDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_launcher_game_dto(
     LauncherGameDto self,
     SseSerializer serializer,
@@ -853,14 +1584,50 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_child_device_overview_dto(
+    List<ChildDeviceOverviewDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_child_rule_usage_dto(
+    List<ChildRuleUsageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_cloud_provider_dto(
+    List<CloudProviderDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_conflict_dto(
     List<ConflictDto> self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_list_daily_attempts_dto(
+    List<DailyAttemptsDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_daily_usage_dto(
     List<DailyUsageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_device_group_rule_dto(
+    List<DeviceGroupRuleDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_discovered_peer_dto(
+    List<DiscoveredPeerDto> self,
     SseSerializer serializer,
   );
 
@@ -873,6 +1640,42 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_extension_report_dto(
     List<ExtensionReportDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_family_device_group_dto(
+    List<FamilyDeviceGroupDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_family_device_row_dto(
+    List<FamilyDeviceRowDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_family_join_request_dto(
+    List<FamilyJoinRequestDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_family_person_device_dto(
+    List<FamilyPersonDeviceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_family_person_dto(
+    List<FamilyPersonDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_family_person_rule_dto(
+    List<FamilyPersonRuleDto> self,
     SseSerializer serializer,
   );
 
@@ -901,6 +1704,42 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_my_device_dto(
+    List<MyDeviceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_open_browser_window_dto(
+    List<OpenBrowserWindowDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_paired_device_dto(
+    List<PairedDeviceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_parental_alert_dto(
+    List<ParentalAlertDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_parental_notification_dto(
+    List<ParentalNotificationDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_i_64_strict(
+    Int64List self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
@@ -916,6 +1755,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_quota_reminder_event_dto(
+    List<QuotaReminderEventDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_release_asset_dto(
     List<ReleaseAssetDto> self,
     SseSerializer serializer,
@@ -924,6 +1769,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_rule_item_dto(
     List<RuleItemDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_rule_week_usage_dto(
+    List<RuleWeekUsageDto> self,
     SseSerializer serializer,
   );
 
@@ -946,6 +1797,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_sync_installed_app_input(
+    List<SyncInstalledAppInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_tag_display_entry_dto(
     List<TagDisplayEntryDto> self,
     SseSerializer serializer,
@@ -954,6 +1811,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_tamper_event_dto(
     List<TamperEventDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_top_attempt_entity_dto(
+    List<TopAttemptEntityDto> self,
     SseSerializer serializer,
   );
 
@@ -994,13 +1857,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_my_device_dto(MyDeviceDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_onboarding_state_dto(
     OnboardingStateDto self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_open_browser_window_dto(
+    OpenBrowserWindowDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_i_64(
@@ -1021,8 +1896,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_list_prim_u_8_strict(
     Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_paired_device_dto(
+    PairedDeviceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pairing_session_dto(
+    PairingSessionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_parental_alert_dto(
+    ParentalAlertDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_parental_notification_dto(
+    ParentalNotificationDto self,
     SseSerializer serializer,
   );
 
@@ -1045,6 +1950,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_quota_reminder_config_dto(
+    QuotaReminderConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_quota_reminder_event_dto(
+    QuotaReminderEventDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_release_asset_dto(
     ReleaseAssetDto self,
     SseSerializer serializer,
@@ -1058,6 +1975,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_rule_item_dto(RuleItemDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_rule_quota_reminder_config_dto(
+    RuleQuotaReminderConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_rule_week_usage_dto(
+    RuleWeekUsageDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_screen_alert_dto(
@@ -1084,6 +2013,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_streak_dto(StreakDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_sync_group_status_dto(
+    SyncGroupStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sync_installed_app_input(
+    SyncInstalledAppInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sync_status_dto(SyncStatusDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_tag_display_entry_dto(
     TagDisplayEntryDto self,
     SseSerializer serializer,
@@ -1099,13 +2043,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_time_left_dto(TimeLeftDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_top_attempt_entity_dto(
+    TopAttemptEntityDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_top_entity_dto(TopEntityDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tz_status_dto(TzStatusDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
@@ -1122,6 +2078,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_whitelist_group_dto(
     WhitelistGroupDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_windows_pipe_response_dto(
+    WindowsPipeResponseDto self,
     SseSerializer serializer,
   );
 

@@ -272,7 +272,10 @@ pub fn load_current() -> Inputs {
             if let Ok(rows) = st.query_map([], |r| {
                 Ok(RuleIn { id: r.get(0)?, name: r.get(1)?, target_type: r.get(2)?, pattern: r.get(3)?, schedule_json: r.get(4)? })
             }) {
-                out.extend(rows.flatten());
+                out.extend(
+                    rows.flatten()
+                        .filter(|r| crate::sync::merge::is_rule_active_on_local_device(&conn, &r.id)),
+                );
             }
         }
         out

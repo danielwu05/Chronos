@@ -108,6 +108,10 @@ pub fn get_adult_attempts(limit: u32) -> Vec<AdultAttemptDto> {
         .collect()
 }
 
+pub fn log_adult_attempt(url: String, kind: String) {
+    crate::adult::log_social_attempt(&url, &kind);
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn get_dns_providers() -> Vec<DnsProviderDto> {
     crate::adult::DNS_PROVIDERS
@@ -204,30 +208,152 @@ pub struct ScreenAlertDto {
     /// Grows by one per event (0 = none yet).
     pub seq: i64,
     pub at_ms: i64,
-    /// `adult` (+18 on screen) or `app` (blocked app closed)
+    /// `adult` (+18 on screen), `app` (blocked app closed), `site` (blocked site tab closed), or `breath` (breath pause before opening)
     pub kind: String,
-    /// Window class (adult) or app name (app)
+    /// Window class (adult) or app/rule display name (app/breath)
     pub name: String,
     /// For `app`: quota | window | forced | penalty | leisure
     pub reason: String,
-    /// Hyprland window address (for `adult`, e.g. `0x55...`) so the user can close it.
+    /// Hyprland window address (for `adult` or `breath`, e.g. `0x55...`) so the user can close it.
     pub address: String,
+    /// Matched rule `entity_id` (for `app` or `breath`).
+    pub entity_id: String,
+    /// Countdown seconds when `kind == "breath"`.
+    pub breath_seconds: i64,
 }
 
 /// Last screen alert (the app shows a full-screen cover when `seq` changes).
 #[flutter_rust_bridge::frb(sync)]
 pub fn get_screen_alert() -> ScreenAlertDto {
-    let v: serde_json::Value = std::fs::read_to_string(crate::screen_guard::alert_path())
+    let path = crate::screen_guard::alert_path();
+    let v: serde_json::Value = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let kind = s("kind");
+    #[cfg(not(target_os = "android"))]
+    if crate::screen_guard::is_filter_guard_alert_kind(&kind) {
+        crate::screen_guard::clear_stale_filter_guard_alert_at(&path);
+        return ScreenAlertDto {
+            seq: 0,
+            at_ms: 0,
+            kind: String::new(),
+            name: String::new(),
+            reason: String::new(),
+            address: String::new(),
+            entity_id: String::new(),
+            breath_seconds: 0,
+        };
+    }
+    let at_ms = v.get("at_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+    #[cfg(not(target_os = "android"))]
+    if kind.is_empty() && at_ms == 0 {
+        return ScreenAlertDto {
+            seq: 0,
+            at_ms: 0,
+            kind: String::new(),
+            name: String::new(),
+            reason: String::new(),
+            address: String::new(),
+            entity_id: String::new(),
+            breath_seconds: 0,
+        };
+    }
     ScreenAlertDto {
         seq: v.get("seq").and_then(|x| x.as_i64()).unwrap_or(0),
-        at_ms: v.get("at_ms").and_then(|x| x.as_i64()).unwrap_or(0),
-        kind: s("kind"),
+        at_ms,
+        kind,
         name: s("name"),
         reason: s("reason"),
         address: s("address"),
+        entity_id: s("entity_id"),
+        breath_seconds: v.get("breath_seconds").and_then(|x| x.as_i64()).unwrap_or(0),
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn log_adult_attempt_persists_into_adult_block_events() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db_file = std::env::temp_dir().join(format!("chronos_adult_api_{nanos}.db"));
+        let _ = std::fs::remove_file(&db_file);
+        crate::db::init_db(db_file.to_str().unwrap()).unwrap();
+
+        let mut cfg = crate::adult::settings();
+        cfg.enabled = true;
+        cfg.log_attempts = true;
+        crate::adult::save_settings(cfg, false).unwrap();
+
+        log_adult_attempt(
+            "https://www.example.org/gallery".to_string(),
+            "image".to_string(),
+        );
+        let attempts = get_adult_attempts(10);
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].site, "Imagens +18 — example.org");
+        assert_eq!(attempts[0].method, "imagem");
+
+        let _ = std::fs::remove_file(&db_file);
+    }
+
+    struct AppDataDirGuard(std::path::PathBuf);
+    impl Drop for AppDataDirGuard {
+        fn drop(&mut self) {
+            crate::profile::clear_app_data_dir_for_test();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn adult_domain_list_path_returns_none_when_missing_or_empty_and_some_when_valid() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!(
+            "chronos_adult_list_path_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let _dir_guard = AppDataDirGuard(temp_dir.clone());
+        crate::profile::set_app_data_dir(temp_dir.to_str().unwrap());
+
+        let data_dir = crate::profile::data_dir();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let file_path = data_dir.join("adult_domains.txt");
+
+        assert_eq!(adult_domain_list_path(), None);
+
+        std::fs::write(&file_path, b"").unwrap();
+        assert_eq!(adult_domain_list_path(), None);
+
+        std::fs::write(&file_path, b"0.0.0.0 some-adult-site.example\n").unwrap();
+        assert_eq!(
+            adult_domain_list_path(),
+            Some(file_path.to_string_lossy().into_owned())
+        );
+    }
+}
+
+/// ADULT-1: o host/URL está na lista +18 do núcleo (sementes + lista completa)? Não olha
+/// ligado/desligado nem a lista de permitidos (quem chama decide). Síncrono: é só uma consulta em memória.
+#[flutter_rust_bridge::frb(sync)]
+pub fn adult_is_listed_domain(host: String) -> bool {
+    crate::adult::is_listed_domain(&host)
+}
+
+/// ADULT-1b: caminho de `adult_domains.txt` quando existe e não está vazio (`None` caso contrário).
+#[flutter_rust_bridge::frb(sync)]
+pub fn adult_domain_list_path() -> Option<String> {
+    crate::adult::domain_list_path()
 }

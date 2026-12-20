@@ -10,6 +10,7 @@ import 'package:chronos_app/widgets/general_settings_view.dart';
 import '../support/fake_rust_api.dart';
 
 void main() {
+  setUp(() => appLocale.value = const Locale('pt'));
   group('settingsSectionMatches', () {
     test('empty query matches everything', () {
       expect(settingsSectionMatches('', ['Backup']), isTrue);
@@ -31,17 +32,25 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 10));
+    });
 
     // Settings start real file reads in initState: mount inside runAsync so they complete.
     await tester.runAsync(() async {
       await tester.pumpWidget(MaterialApp(
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      locale: const Locale('pt'),
-      theme: styleSpecFor(ChronosStyleId.minimalSlate).toThemeData(Brightness.light),
-      home: Scaffold(body: GeneralSettingsView(onResetOnboarding: () {}, onSettingsChanged: () {})),
-    ));
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('pt'),
+        theme: styleSpecFor(ChronosStyleId.minimalSlate).toThemeData(Brightness.light),
+        home: Scaffold(body: GeneralSettingsView(onResetOnboarding: () {}, onSettingsChanged: () {})),
+      ));
+      for (var i = 0; i < 30; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await tester.pump();
+        if (find.byType(BackupCard).evaluate().isNotEmpty) break;
+      }
     });
     await tester.pump();
     tester.takeException();

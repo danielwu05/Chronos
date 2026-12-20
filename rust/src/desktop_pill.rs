@@ -33,6 +33,8 @@ const POS_KEY: &str = "desktop_pill_pos";
 const EYE_KEY: &str = "desktop_pill_eye";
 const AUTOHIDE_KEY: &str = "desktop_pill_autohide";
 const AUTO_HIDE_FULLSCREEN_KEY: &str = "desktop_pill_auto_hide_fullscreen";
+const HIDE_WHEN_APP_OPEN_KEY: &str = "desktop_pill_hide_when_app_open";
+pub const APP_VISIBLE_TTL: Duration = Duration::from_secs(15);
 const MARGIN: i32 = 16;
 
 fn cfg(key: &str) -> Option<String> {
@@ -85,6 +87,52 @@ pub fn should_auto_hide(fullscreen: bool, sharing: bool, toggle: bool) -> bool {
     toggle && fullscreen && sharing
 }
 
+/// Hide the pill while the main Chronos window is open/visible (off by default).
+pub fn hide_when_app_open() -> bool {
+    cfg(HIDE_WHEN_APP_OPEN_KEY).is_some_and(|v| v == "1" || v == "true")
+}
+
+pub fn set_hide_when_app_open(on: bool) -> Result<(), String> {
+    crate::db::set_config(HIDE_WHEN_APP_OPEN_KEY, if on { "1" } else { "0" })
+        .map_err(|e| e.to_string())?;
+    let _ = crate::db::bump_state_revision();
+    SETTINGS_DIRTY.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// Deadline until which the main app window is considered open (heartbeat safety TTL).
+static APP_VISIBLE_UNTIL: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
+
+/// Pure decision: hide the pill only when the toggle is enabled and the app's
+/// visibility heartbeat is still valid (`now < app_visible_until`).
+pub fn should_hide_for_app(toggle: bool, app_visible_until: Option<Instant>, now: Instant) -> bool {
+    toggle && app_visible_until.is_some_and(|until| now < until)
+}
+
+pub fn app_visible_until() -> Option<Instant> {
+    *APP_VISIBLE_UNTIL.lock()
+}
+
+pub fn set_app_visible(visible: bool) {
+    set_app_visible_at(visible, Instant::now());
+}
+
+pub fn set_app_visible_at(visible: bool, now: Instant) {
+    let mut guard = APP_VISIBLE_UNTIL.lock();
+    if visible {
+        let was_active = guard.is_some_and(|until| now < until);
+        *guard = Some(now + APP_VISIBLE_TTL);
+        drop(guard);
+        if !was_active {
+            mark_dirty();
+        }
+    } else {
+        *guard = None;
+        drop(guard);
+        mark_dirty();
+    }
+}
+
 /// Set when the visibility changes from outside the pill thread (shortcut, tray,
 /// settings) so the pill reacts at once instead of on its next 1 s refresh.
 static SETTINGS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -125,7 +173,62 @@ struct Settings {
     eye: bool,
     autohide: bool,
     auto_hide_fullscreen: bool,
+    hide_when_app_open: bool,
     pos: Option<(i32, i32)>,
+    pos_screen: Option<(i32, i32)>,
+}
+
+fn parse_saved_pill_pos(raw: &str) -> Option<((i32, i32), Option<(i32, i32)>)> {
+    let (xy_part, screen_part) = match raw.split_once('@') {
+        Some((xy, sc)) => (xy, Some(sc)),
+        None => (raw, None),
+    };
+    let (x, y) = xy_part.split_once(',')?;
+    let pos = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+    let screen = screen_part.and_then(|sc| {
+        let (w, h) = sc.split_once(',')?;
+        let sw: i32 = w.trim().parse().ok()?;
+        let sh: i32 = h.trim().parse().ok()?;
+        (sw > 0 && sh > 0).then_some((sw, sh))
+    });
+    Some((pos, screen))
+}
+
+fn resolve_pill_anchor(
+    pos: Option<(i32, i32)>,
+    pos_screen: Option<(i32, i32)>,
+    compact: (i32, i32),
+    _prev_output: Option<(i32, i32)>,
+    output_size: (i32, i32),
+) -> (bool, (i32, i32)) {
+    let (ow, oh) = output_size;
+    let default_anchor = (ow - MARGIN, oh - MARGIN);
+    let Some((x, y)) = pos else {
+        return (false, default_anchor);
+    };
+    match pos_screen {
+        Some((sw, sh)) if (sw, sh) != output_size => {
+            let right_dist = sw - (x + compact.0);
+            let bottom_dist = sh - (y + compact.1);
+            let was_near_corner = right_dist.abs() <= MARGIN + 48 && bottom_dist.abs() <= MARGIN + 48;
+            if was_near_corner {
+                return (true, default_anchor);
+            }
+            let ax = if x + compact.0 / 2 >= sw / 2 {
+                ow - right_dist.max(MARGIN)
+            } else {
+                x + compact.0
+            };
+            let ay = if y + compact.1 / 2 >= sh / 2 {
+                oh - bottom_dist.max(MARGIN)
+            } else {
+                y + compact.1
+            };
+            (false, (ax, ay))
+        }
+        None => (true, default_anchor),
+        _ => (false, (x + compact.0, y + compact.1)),
+    }
 }
 
 fn read_settings() -> Settings {
@@ -134,10 +237,7 @@ fn read_settings() -> Settings {
         Some(_) => crate::db::get_focus_filters(),
         None => crate::db::FocusFilters::default(),
     };
-    let pos = cfg(POS_KEY).and_then(|p| {
-        let (x, y) = p.split_once(',')?;
-        Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
-    });
+    let parsed_pos = cfg(POS_KEY).and_then(|p| parse_saved_pill_pos(&p));
     Settings {
         enabled: enabled(),
         alpha: crate::db::clamp_hud_alpha(filters.hud_alpha) as f32,
@@ -146,7 +246,9 @@ fn read_settings() -> Settings {
         eye: cfg(EYE_KEY).is_some_and(|v| v == "1"),
         autohide: autohide(),
         auto_hide_fullscreen: auto_hide_fullscreen(),
-        pos,
+        hide_when_app_open: hide_when_app_open(),
+        pos: parsed_pos.map(|(p, _)| p),
+        pos_screen: parsed_pos.and_then(|(_, s)| s),
     }
 }
 
@@ -553,13 +655,7 @@ fn evaluate_rule(
 
     match s.target_type.as_str() {
         "GROUP" => {
-            let (apps, mut sites) = crate::engine::parse_group_pattern_rich(&s.pattern);
-            let (_, _, keywords) = crate::local_api::parse_group_pattern_details(&s.pattern);
-            for kw in keywords {
-                if !sites.iter().any(|x| x.eq_ignore_ascii_case(&kw)) {
-                    sites.push(kw);
-                }
-            }
+            let (apps, sites) = crate::engine::parse_group_pattern_with_keywords(&s.pattern);
             for app in &apps {
                 if crate::db::is_item_in_whitelist_groups(ctx.wl_groups, &app.name)
                     || crate::db::is_item_in_whitelist_groups(ctx.wl_groups, &app.exec)
@@ -841,9 +937,10 @@ fn live_browser_context(active: &crate::detector::ActiveWindowDetails) -> (Strin
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let tab_json: Option<serde_json::Value> = std::fs::read_to_string("/tmp/chronos_active_tab.json")
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok());
+    let tab_json: Option<serde_json::Value> =
+        std::fs::read_to_string(crate::detector::WindowInfo::active_tab_file_path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
     if let Some(pair) = reconcile_browser_tab(active, tab_json.as_ref(), now_ms) {
         return pair;
     }
@@ -867,18 +964,19 @@ fn live_browser_context(active: &crate::detector::ActiveWindowDetails) -> (Strin
     (String::new(), String::new())
 }
 
+fn local_dow_hm(conn: &rusqlite::Connection, utc_secs: i64) -> (i32, i32, i32) {
+    let info = crate::locked_tz::local_time_info_for_conn(conn, utc_secs);
+    (info.dow, info.cur_h, info.cur_m)
+}
+
 fn snapshot() -> Snapshot {
     let Some(conn_mutex) = crate::db::try_get_conn() else {
         return Snapshot::empty();
     };
+    let _ = crate::locked_tz::locked_tz();
     let (dow, cur_h, cur_m): (i32, i32, i32) = {
         let conn = conn_mutex.lock();
-        conn.query_row(
-            "SELECT CAST(strftime('%w', ?1, 'unixepoch', 'localtime') AS INTEGER), CAST(strftime('%H', ?1, 'unixepoch', 'localtime') AS INTEGER), CAST(strftime('%M', ?1, 'unixepoch', 'localtime') AS INTEGER)",
-            [crate::trusted_time::now_secs()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap_or((1, 12, 0))
+        local_dow_hm(&conn, crate::trusted_time::now_secs())
     };
     let status = crate::engine::get_all_site_rules_status();
     let schedules: std::collections::HashMap<String, Option<String>> = crate::engine::get_all_rules()
@@ -1195,7 +1293,7 @@ impl Default for FilterView {
             tag_names: Vec::new(),
             theme_mode: "dark".into(),
             ui_style: "minimalSlate".into(),
-            primary_language: "pt-BR".into(),
+            primary_language: "en-US".into(),
             adult: crate::adult::AdultFilterSettings::default(),
             adult_parental_forced: false,
             screen_ai_supported: true,
@@ -2064,13 +2162,41 @@ fn hero_color(p: &PillPalette, hero: &Hero) -> Rgb {
     }
 }
 
+pub fn quota_notice_color(level: &str, p: &PillPalette) -> Rgb {
+    match level {
+        "danger" => p.danger,
+        "warning" => p.warning,
+        _ => p.primary,
+    }
+}
+
+pub fn format_quota_notice_text(display_name: &str, kind: &str, value: i64) -> String {
+    if kind == "percent" {
+        format!("{display_name} · {value}%")
+    } else {
+        format!("{display_name} · {value}m")
+    }
+}
+
+#[allow(dead_code)]
 fn compact_size(snap: &Snapshot, fonts: &Fonts) -> (f32, f32) {
-    let tw = text_width(&fonts.bold, &compact_text(&snap.hero), 14.0);
+    compact_size_with_notice(snap, fonts, None)
+}
+
+fn compact_size_with_notice(
+    snap: &Snapshot,
+    fonts: &Fonts,
+    quota_notice: Option<(&str, &str)>,
+) -> (f32, f32) {
+    let label = quota_notice
+        .map(|(text, _)| text.to_string())
+        .unwrap_or_else(|| compact_text(&snap.hero));
+    let tw = text_width(&fonts.bold, &label, 14.0);
     ((27.0 + tw + 34.0).ceil(), COMPACT_H)
 }
 
 /// Draws the compact pill or the eye; returns the hit areas.
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 fn draw_small(
     c: &mut Canvas,
     mode: Mode,
@@ -2081,21 +2207,44 @@ fn draw_small(
     w: f32,
     h: f32,
 ) -> Vec<Hit> {
+    draw_small_with_notice(c, mode, snap, fonts, p, alpha, w, h, None)
+}
+
+/// Draws the compact pill or the eye with an optional 3-second quota threshold notice.
+#[allow(clippy::too_many_arguments)]
+fn draw_small_with_notice(
+    c: &mut Canvas,
+    mode: Mode,
+    snap: &Snapshot,
+    fonts: &Fonts,
+    p: &PillPalette,
+    alpha: f32,
+    w: f32,
+    h: f32,
+    quota_notice: Option<(&str, &str)>,
+) -> Vec<Hit> {
     let mut hits = Vec::new();
     let bw = p.border_width;
     let inset = (bw / 2.0).max(0.5);
     if mode == Mode::Eye {
         let r = if p.radius_md == 0.0 { 0.0 } else { w / 2.0 };
         c.bg_rrect(0.0, 0.0, w, h, r, p.bg, alpha);
-        c.rrect_line(inset, inset, w - 2.0 * inset, h - 2.0 * inset, r, bw, p.line);
+        let line_color = quota_notice.map_or(p.line, |(_, lvl)| quota_notice_color(lvl, p));
+        c.rrect_line(inset, inset, w - 2.0 * inset, h - 2.0 * inset, r, bw, line_color);
         eye_icon(c, w / 2.0, h / 2.0, 16.0, false, p.text);
         hits.push(Hit { x: 0.0, y: 0.0, w, h, action: Action::Show });
         return hits;
     }
+    let (dot_color, line_color, text_str, text_color) = if let Some((notice_text, level)) = quota_notice {
+        let nc = quota_notice_color(level, p);
+        (nc, nc, notice_text.to_string(), nc)
+    } else {
+        (hero_color(p, &snap.hero), p.line, compact_text(&snap.hero), p.text)
+    };
     c.bg_rrect(0.0, 0.0, w, h, p.radius_md, p.bg, alpha);
-    c.rrect_line(inset, inset, w - 2.0 * inset, h - 2.0 * inset, p.radius_md, bw, p.line);
-    c.circle(16.0, h / 2.0, 4.5, hero_color(p, &snap.hero), 1.0);
-    c.text(&fonts.bold, 27.0, h / 2.0 + 5.0, 14.0, &compact_text(&snap.hero), p.text, w - 59.0);
+    c.rrect_line(inset, inset, w - 2.0 * inset, h - 2.0 * inset, p.radius_md, bw, line_color);
+    c.circle(16.0, h / 2.0, 4.5, dot_color, 1.0);
+    c.text(&fonts.bold, 27.0, h / 2.0 + 5.0, 14.0, &text_str, text_color, w - 59.0);
     hits.push(Hit { x: 0.0, y: 0.0, w: (w - 30.0).max(0.0), h, action: Action::OpenPanel });
     eye_icon(c, w - 18.0, h / 2.0, 14.0, true, p.muted);
     hits.push(Hit { x: (w - 30.0).max(0.0), y: 0.0, w: 30.0, h, action: Action::Hide });
@@ -2802,6 +2951,7 @@ struct Pill {
     /// Surface size (user size applied) and top-left position in output coordinates.
     size: (u32, u32),
     pos: (i32, i32),
+    last_output_size: Option<(i32, i32)>,
     hits: Vec<Hit>,
     drawn_key: Option<String>,
     press: Option<(f64, f64)>,
@@ -2817,6 +2967,8 @@ struct Pill {
     inputs: [Input; 2],
     focus: Option<usize>,
     toast: Option<(String, bool, Instant)>,
+    quota_notice: Option<(String, String, Instant)>,
+    last_quota_seq: i64,
     suggest_tx: mpsc::Sender<(usize, String, Vec<(String, String)>)>,
     suggest_rx: mpsc::Receiver<(usize, String, Vec<(String, String)>)>,
     suggest_due: Option<(usize, Instant)>,
@@ -2828,6 +2980,7 @@ struct Pill {
     last_state_rev: i64,
     open_app_requested: bool,
     auto_hidden_fullscreen: bool,
+    auto_hidden_app: bool,
 }
 
 impl Pill {
@@ -2842,15 +2995,20 @@ impl Pill {
         };
         let fview = filter_view(&filters);
         let last_state_rev = crate::db::try_get_conn().map_or(0, |_| crate::db::get_state_revision());
+        let last_quota_seq = crate::reminders::latest_event().map_or(0, |e| e.seq);
+        let settings = read_settings();
+        let auto_hidden_app =
+            should_hide_for_app(settings.hide_when_app_open, app_visible_until(), Instant::now());
         Ok(Self {
             fonts,
             font_cache,
             palette,
             mode: if start_panel.is_some() { Mode::Panel } else { Mode::Compact },
-            settings: read_settings(),
+            settings,
             snap: Snapshot::empty(),
             size: (0, 0),
             pos: (0, 0),
+            last_output_size: None,
             hits: Vec::new(),
             drawn_key: None,
             press: None,
@@ -2865,6 +3023,8 @@ impl Pill {
             inputs: [Input::default(), Input::default()],
             focus: None,
             toast: None,
+            quota_notice: None,
+            last_quota_seq,
             suggest_tx,
             suggest_rx,
             suggest_due: None,
@@ -2875,6 +3035,7 @@ impl Pill {
             last_state_rev,
             open_app_requested: false,
             auto_hidden_fullscreen: false,
+            auto_hidden_app,
         })
     }
 
@@ -2901,6 +3062,9 @@ impl Pill {
         if !s.enabled {
             return None;
         }
+        if s.hide_when_app_open && self.auto_hidden_app {
+            return None;
+        }
         if s.eye {
             return if s.hide_to_eye { Some(Mode::Eye) } else { None };
         }
@@ -2919,9 +3083,16 @@ impl Pill {
         (x.clamp(0, (ow - w).max(0)), y.clamp(0, (oh - h).max(0)))
     }
 
+    fn active_quota_notice(&self) -> Option<(&str, &str)> {
+        self.quota_notice
+            .as_ref()
+            .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(3))
+            .map(|(txt, lvl, _)| (txt.as_str(), lvl.as_str()))
+    }
+
     fn compact_px(&self) -> (i32, i32) {
         let us = self.settings.scale;
-        let (cw, ch) = compact_size(&self.snap, &self.fonts);
+        let (cw, ch) = compact_size_with_notice(&self.snap, &self.fonts, self.active_quota_notice());
         ((cw * us).ceil() as i32, (ch * us).ceil() as i32)
     }
 
@@ -2947,7 +3118,7 @@ impl Pill {
     fn mode_size(&mut self, output_size: (i32, i32), mode: Mode) -> (f32, f32) {
         match mode {
             Mode::Eye => (EYE_D, EYE_D),
-            Mode::Compact => compact_size(&self.snap, &self.fonts),
+            Mode::Compact => compact_size_with_notice(&self.snap, &self.fonts, self.active_quota_notice()),
             Mode::Panel => {
                 let mut empty: [u8; 0] = [];
                 let mut measure = Canvas { buf: &mut empty, w: 0, h: 0, k: 1.0, clip: (0.0, f32::MAX) };
@@ -2966,8 +3137,9 @@ impl Pill {
             .as_ref()
             .filter(|(_, _, at)| at.elapsed() < Duration::from_millis(2600))
             .map(|(m, ok, _)| (m.clone(), *ok));
+        let qnotice = self.active_quota_notice().map(|(m, l)| (m.to_string(), l.to_string()));
         format!(
-            "{mode:?}{:?}{:?}{:?}{:?}{}{:?}{:?}{}{:?}{:?}{:?}{:?}{:?}{:?}{}",
+            "{mode:?}{:?}{:?}{:?}{:?}{}{:?}{:?}{}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}",
             self.snap,
             self.settings,
             self.palette,
@@ -2982,6 +3154,7 @@ impl Pill {
             self.inputs,
             self.focus,
             toast,
+            qnotice,
             CJK_READY_REV.load(std::sync::atomic::Ordering::Relaxed)
         )
     }
@@ -3336,11 +3509,15 @@ impl PillFrontend for Pill {
             return;
         };
         if was_drag {
-            // Saved as the compact pill's top-left (bottom-right corner kept).
+            // Saved as the compact pill's top-left (bottom-right corner kept) + screen size.
             let compact = self.compact_px();
             let corner = (self.pos.0 + self.size.0 as i32, self.pos.1 + self.size.1 as i32);
             let saved = (corner.0 - compact.0, corner.1 - compact.1);
-            let _ = crate::db::set_config(POS_KEY, &format!("{},{}", saved.0, saved.1));
+            let screen_part = self
+                .last_output_size
+                .map(|(ow, oh)| format!("@{ow},{oh}"))
+                .unwrap_or_default();
+            let _ = crate::db::set_config(POS_KEY, &format!("{},{}{}", saved.0, saved.1, screen_part));
             self.settings = read_settings();
             return;
         }
@@ -3490,6 +3667,26 @@ impl PillFrontend for Pill {
             self.toast = None;
             got = true;
         }
+        // 3-second quota threshold notice expiry & polling.
+        if self
+            .quota_notice
+            .as_ref()
+            .is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_secs(3))
+        {
+            self.quota_notice = None;
+            got = true;
+        }
+        if let Some(ev) = crate::reminders::latest_event() {
+            if ev.seq > self.last_quota_seq {
+                self.last_quota_seq = ev.seq;
+                self.quota_notice = Some((
+                    format_quota_notice_text(&ev.display_name, &ev.kind, ev.value),
+                    ev.level,
+                    Instant::now(),
+                ));
+                got = true;
+            }
+        }
         if got {
             self.needs_update = true;
         }
@@ -3518,6 +3715,8 @@ impl PillFrontend for Pill {
             } else {
                 false
             };
+            self.auto_hidden_app =
+                should_hide_for_app(self.settings.hide_when_app_open, app_visible_until(), now);
             refresh_theme(
                 &mut self.palette,
                 &mut self.font_cache,
@@ -3532,6 +3731,13 @@ impl PillFrontend for Pill {
                 self.reload_filters();
             }
             self.needs_update = true;
+        } else {
+            let next_hidden_app =
+                should_hide_for_app(self.settings.hide_when_app_open, app_visible_until(), now);
+            if next_hidden_app != self.auto_hidden_app {
+                self.auto_hidden_app = next_hidden_app;
+                self.needs_update = true;
+            }
         }
     }
 
@@ -3552,12 +3758,20 @@ impl PillFrontend for Pill {
         let size = ((lw * us).ceil() as u32, (lh * us).ceil() as u32);
         let (clamped, _) = clamp_panel_scroll(self.scroll, self.content_h, lh);
         self.scroll = clamped;
-        let (ow, oh) = output_size;
         let compact = self.compact_px();
-        let (ax, ay) = match self.settings.pos {
-            Some((x, y)) => (x + compact.0, y + compact.1),
-            None => (ow - MARGIN, oh - MARGIN),
-        };
+        let (clear_pos, (ax, ay)) = resolve_pill_anchor(
+            self.settings.pos,
+            self.settings.pos_screen,
+            compact,
+            self.last_output_size,
+            output_size,
+        );
+        self.last_output_size = Some(output_size);
+        if clear_pos {
+            let _ = reset_position();
+            self.settings.pos = None;
+            self.settings.pos_screen = None;
+        }
         self.size = size;
         let pos = if self.dragging {
             self.pos
@@ -3599,6 +3813,10 @@ impl PillFrontend for Pill {
         let mut canvas = Canvas { buf, w: width, h: height, k: bs as f32 * us, clip: (0.0, f32::MAX) };
         let hits = match mode {
             Mode::Panel => {
+                let panel_toast = toast.or_else(|| {
+                    self.active_quota_notice()
+                        .map(|(txt, lvl)| (txt.to_string(), lvl != "danger"))
+                });
                 let v = View {
                     snap: &self.snap,
                     fonts: &self.fonts,
@@ -3612,11 +3830,21 @@ impl PillFrontend for Pill {
                     slider_preview: self.slider,
                     inputs: &self.inputs,
                     focus: self.focus,
-                    toast: toast.as_ref(),
+                    toast: panel_toast.as_ref(),
                 };
                 draw_panel(&mut canvas, &v, lw, lh).0
             }
-            _ => draw_small(&mut canvas, mode, &self.snap, &self.fonts, &self.palette, self.settings.alpha, lw, lh),
+            _ => draw_small_with_notice(
+                &mut canvas,
+                mode,
+                &self.snap,
+                &self.fonts,
+                &self.palette,
+                self.settings.alpha,
+                lw,
+                lh,
+                self.active_quota_notice(),
+            ),
         };
         self.hits = hits;
         self.drawn_key = Some(key);
@@ -3754,9 +3982,16 @@ fn make_default_frontend() -> Result<Box<dyn PillFrontend>, String> {
     Ok(Box::new(Pill::new(None, None)?))
 }
 
+static PILL_SPAWNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Runs the pill on its own thread for the daemon's lifetime via [`crate::platform::PillHost`].
 pub fn spawn() {
-    let _ = crate::platform::current().pill_host().spawn(make_default_frontend);
+    if PILL_SPAWNED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if crate::platform::current().pill_host().spawn(make_default_frontend).is_err() {
+        PILL_SPAWNED.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 // ------------------------------------------------------------------ tray icon
@@ -3857,6 +4092,9 @@ mod tests {
             emergency_tokens_remaining: 2,
             is_weekend: false,
             weekend_quota_seconds: None,
+            breath_seconds: 0,
+            is_active_day: true,
+            is_whitelisted: false,
         };
         assert!(rule_matches_url(&item("SITE", "youtube.com"), "https://www.youtube.com/watch?v=1"));
         assert!(rule_matches_url(&item("SITE_GROUP", r#"{"apps":[],"sites":["reddit.com"]}"#), "https://reddit.com/r/rust"));
@@ -4436,13 +4674,19 @@ mod tests {
             emergency_tokens_remaining: 2,
             is_weekend: false,
             weekend_quota_seconds: None,
+            breath_seconds: 0,
+            is_active_day: true,
+            is_whitelisted: false,
         }
     }
 
     #[test]
     fn snapshot_detects_app_site_group_idle_and_fast_window_switch() {
-        // Labels depend on the shared DB's primary_language, which other tests change.
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db = std::env::temp_dir().join("chronos_pill_snapshot_lang_test.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init_db(db.to_str().unwrap()).unwrap();
+        crate::db::set_primary_language("pt-BR").unwrap();
         let status = vec![
             rule_status("discord", "Discord", "APP", "discord", 600, false),
             rule_status("youtube", "YouTube", "SITE", "youtube.com", 900, false),
@@ -4918,6 +5162,104 @@ mod tests {
             assert_eq!(pill.visible_mode(), Some(Mode::Compact));
         }
 
+        let _ = std::fs::remove_file(db);
+    }
+
+    #[test]
+    fn should_hide_for_app_decision_and_toggle_persistence() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        // Off -> never hides, even with valid heartbeat.
+        assert!(!should_hide_for_app(false, Some(now + APP_VISIBLE_TTL), now));
+        assert!(!should_hide_for_app(false, None, now));
+        // On + valid heartbeat -> hides.
+        assert!(should_hide_for_app(true, Some(now + APP_VISIBLE_TTL), now));
+        assert!(should_hide_for_app(true, Some(now + Duration::from_secs(1)), now));
+        // On + expired heartbeat -> shows.
+        assert!(!should_hide_for_app(true, Some(now), now));
+        assert!(!should_hide_for_app(true, Some(now + Duration::from_secs(5)), now + Duration::from_secs(15)));
+        // On + cleared (visible:false) -> shows.
+        assert!(!should_hide_for_app(true, None, now));
+
+        let db = std::env::temp_dir().join(format!(
+            "chronos_pill_hide_app_open_{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        crate::db::init_db(db.to_str().unwrap()).unwrap();
+        *APP_VISIBLE_UNTIL.lock() = None;
+
+        // Default OFF when key is absent.
+        assert!(!hide_when_app_open());
+        assert!(!read_settings().hide_when_app_open);
+
+        // Toggle ON persists.
+        set_hide_when_app_open(true).unwrap();
+        assert!(hide_when_app_open());
+        assert!(read_settings().hide_when_app_open);
+        assert_eq!(crate::db::get_config(HIDE_WHEN_APP_OPEN_KEY).as_deref(), Some("1"));
+
+        // Heartbeat sets deadline to now + 15s and marks dirty; visible:false clears and marks dirty.
+        let t0 = Instant::now();
+        let _ = SETTINGS_DIRTY.swap(false, std::sync::atomic::Ordering::SeqCst);
+        set_app_visible_at(true, t0);
+        assert_eq!(app_visible_until(), Some(t0 + APP_VISIBLE_TTL));
+        assert!(SETTINGS_DIRTY.load(std::sync::atomic::Ordering::SeqCst));
+
+        let _ = SETTINGS_DIRTY.swap(false, std::sync::atomic::Ordering::SeqCst);
+        set_app_visible_at(false, t0 + Duration::from_secs(2));
+        assert_eq!(app_visible_until(), None);
+        assert!(SETTINGS_DIRTY.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Pill::visible_mode + tick reacts to heartbeat, visible:false, and TTL expiry.
+        if let Ok(mut pill) = Pill::new(Some(sample_snapshot), None) {
+            pill.snap = sample_snapshot();
+            let base = Instant::now();
+            set_app_visible_at(true, base);
+            pill.tick(base);
+            assert_eq!(pill.visible_mode(), None);
+
+            // Within 15s TTL -> still hidden.
+            pill.tick(base + Duration::from_secs(10));
+            assert_eq!(pill.visible_mode(), None);
+
+            // Past 15s TTL without heartbeat -> pill returns (crash/hang safety).
+            pill.tick(base + Duration::from_secs(16));
+            assert_eq!(pill.visible_mode(), Some(Mode::Compact));
+
+            // Renewed heartbeat hides again; visible:false shows immediately.
+            let t1 = base + Duration::from_secs(20);
+            set_app_visible_at(true, t1);
+            pill.tick(t1);
+            assert_eq!(pill.visible_mode(), None);
+            set_app_visible_at(false, t1 + Duration::from_secs(1));
+            pill.tick(t1 + Duration::from_secs(1));
+            assert_eq!(pill.visible_mode(), Some(Mode::Compact));
+
+            // Alt+Shift+C (enabled=false) and eye mode still combine properly.
+            set_app_visible_at(true, t1 + Duration::from_secs(2));
+            pill.tick(t1 + Duration::from_secs(2));
+            assert_eq!(pill.visible_mode(), None);
+            crate::db::set_config(EYE_KEY, "1").unwrap();
+            set_app_visible_at(false, t1 + Duration::from_secs(3));
+            pill.tick(t1 + Duration::from_secs(3));
+            assert_eq!(pill.visible_mode(), Some(Mode::Eye));
+            assert!(toggle_visibility().unwrap());
+            pill.tick(t1 + Duration::from_secs(4));
+            assert_eq!(pill.visible_mode(), Some(Mode::Compact));
+        }
+
+        // Toggle OFF persists and prevents hiding even with active heartbeat.
+        set_app_visible_at(true, Instant::now());
+        set_hide_when_app_open(false).unwrap();
+        assert!(!hide_when_app_open());
+        assert!(!read_settings().hide_when_app_open);
+        assert_eq!(crate::db::get_config(HIDE_WHEN_APP_OPEN_KEY).as_deref(), Some("0"));
+        assert!(!should_hide_for_app(hide_when_app_open(), app_visible_until(), Instant::now()));
+
+        *APP_VISIBLE_UNTIL.lock() = None;
         let _ = std::fs::remove_file(db);
     }
 
@@ -5421,6 +5763,7 @@ mod preview {
         });
         assert_bumps("set_autohide", &|| set_autohide(true).unwrap());
         assert_bumps("set_auto_hide_fullscreen", &|| set_auto_hide_fullscreen(false).unwrap());
+        assert_bumps("set_hide_when_app_open", &|| set_hide_when_app_open(true).unwrap());
         assert_bumps("save_theme_mode", &|| save_theme_mode("light").unwrap());
         assert_bumps("save_ui_style", &|| save_ui_style("aurora").unwrap());
         assert_bumps("save_primary_language", &|| save_primary_language("en-US").unwrap());
@@ -5481,6 +5824,127 @@ mod preview {
         assert!(rev_msg > before_disable);
 
         let _ = std::fs::remove_file(db);
+    }
+
+    #[test]
+    fn pill_anchor_returns_to_corner_on_resolution_change() {
+        let compact = (160, 30);
+        // Unsaved pos always tracks the bottom-right corner of the new output size.
+        assert_eq!(
+            resolve_pill_anchor(None, None, compact, Some((1024, 768)), (1920, 986)),
+            (false, (1920 - MARGIN, 986 - MARGIN))
+        );
+        // Saved near old bottom-right corner snaps to new corner and clears saved pos.
+        assert_eq!(
+            resolve_pill_anchor(Some((848, 722)), Some((1024, 768)), compact, Some((1024, 768)), (1920, 986)),
+            (true, (1920 - MARGIN, 986 - MARGIN))
+        );
+        // Legacy "x,y" without screen dimensions resets to corner both on startup and on resolution change.
+        assert_eq!(
+            resolve_pill_anchor(Some((832, 908)), None, compact, None, (1912, 938)),
+            (true, (1912 - MARGIN, 938 - MARGIN))
+        );
+        assert_eq!(
+            resolve_pill_anchor(Some((832, 908)), None, compact, Some((1280, 960)), (1920, 986)),
+            (true, (1920 - MARGIN, 986 - MARGIN))
+        );
+        // Saved away from the corner (e.g. top-left) preserves position on resolution change.
+        assert_eq!(
+            resolve_pill_anchor(Some((40, 40)), Some((1024, 768)), compact, Some((1024, 768)), (1920, 986)),
+            (false, (40 + compact.0, 40 + compact.1))
+        );
+    }
+
+    #[test]
+    fn fg7_desktop_pill_texts_never_mention_navegador_focado() {
+        let mut texts = vec![
+            compact_text(&Hero::Idle),
+            compact_text(&Hero::FreeBrowsing { host: "youtube.com".into() }),
+            compact_text(&Hero::Rule {
+                name: "YouTube".into(),
+                remaining: 120,
+                consumed: 60,
+                quota: 180,
+                blocked: false,
+                counting: true,
+                host: Some("youtube.com".into()),
+                activity: None,
+            }),
+            compact_text(&Hero::Rule {
+                name: "YouTube".into(),
+                remaining: 0,
+                consumed: 180,
+                quota: 180,
+                blocked: true,
+                counting: false,
+                host: Some("youtube.com".into()),
+                activity: None,
+            }),
+            t("Fora do navegador"),
+            t("navegador"),
+            t("Filtros de foco ativos em"),
+            t("Navegação livre"),
+        ];
+        for (title, _, switches) in FILTER_GROUPS {
+            texts.push((*title).to_string());
+            for (_, label) in *switches {
+                texts.push((*label).to_string());
+            }
+        }
+        for txt in texts {
+            let lower = txt.to_lowercase();
+            assert!(
+                !lower.contains("navegador focado") && !lower.contains("focused browser"),
+                "FG-7: pílula do desktop não deve citar 'Navegador focado': {txt}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tz_lock_e3b2_3_pill_dow_hm_follows_locked_tz() {
+        extern "C" {
+            fn tzset();
+        }
+        struct Guard(Option<std::ffi::OsString>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                extern "C" {
+                    fn tzset();
+                }
+                crate::locked_tz::invalidate_cache();
+                match &self.0 {
+                    Some(v) => std::env::set_var("TZ", v),
+                    None => std::env::remove_var("TZ"),
+                }
+                unsafe {
+                    tzset();
+                }
+            }
+        }
+
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = Guard(std::env::var_os("TZ"));
+        std::env::set_var("TZ", "Europe/Lisbon");
+        unsafe {
+            tzset();
+        }
+
+        crate::db::init_db(":memory:").unwrap();
+        crate::db::set_config(crate::locked_tz::CONFIG_KEY, "America/Sao_Paulo").unwrap();
+        crate::locked_tz::set_cache_for_test(
+            jiff::tz::TimeZone::get("America/Sao_Paulo").unwrap(),
+        );
+
+        // Friday 2026-07-17 22:00 SP (-03:00) = Saturday 2026-07-18 01:00 UTC = Saturday 02:00 Lisbon
+        let fri_2200_sp = jiff::civil::date(2026, 7, 18)
+            .at(1, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp()
+            .as_second();
+        let conn = crate::db::get_conn().lock();
+        assert_eq!(local_dow_hm(&conn, fri_2200_sp), (5, 22, 0));
     }
 }
 

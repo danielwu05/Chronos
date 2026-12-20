@@ -1,4 +1,4 @@
-import 'package:chronos_app/l10n/app_localizations.dart';
+import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/src/rust/api/adult.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/src/rust/frb_generated.dart';
@@ -21,10 +21,20 @@ Widget _wrapWithApp(Widget child) {
 
 void main() {
   late FakeRustLibApi fakeApi;
+  late Locale previousLocale;
 
   setUpAll(() {
     fakeApi = FakeRustLibApi();
     RustLib.initMock(api: fakeApi);
+  });
+
+  setUp(() {
+    previousLocale = appLocale.value;
+    appLocale.value = const Locale('pt');
+  });
+
+  tearDown(() {
+    appLocale.value = previousLocale;
   });
 
   testWidgets('alerta de regra com motivo -> o texto aparece em destaque e em italico entre aspas', (tester) async {
@@ -39,6 +49,7 @@ void main() {
         targetType: 'app',
         pattern: 'steam',
         reason: 'Foco total no TCC',
+        breathSeconds: 0,
       ),
     ];
 
@@ -49,6 +60,8 @@ void main() {
       name: '',
       reason: '',
       address: '',
+      entityId: '',
+      breathSeconds: 0,
     );
 
     await tester.pumpWidget(
@@ -71,6 +84,8 @@ void main() {
       name: 'steam',
       reason: 'quota',
       address: '',
+      entityId: 'steam',
+      breathSeconds: 0,
     );
 
     await tester.pump(const Duration(seconds: 1));
@@ -96,6 +111,7 @@ void main() {
         targetType: 'app',
         pattern: 'steam',
         reason: null,
+        breathSeconds: 0,
       ),
     ];
 
@@ -106,6 +122,8 @@ void main() {
       name: '',
       reason: '',
       address: '',
+      entityId: '',
+      breathSeconds: 0,
     );
 
     await tester.pumpWidget(
@@ -128,6 +146,8 @@ void main() {
       name: 'steam',
       reason: 'quota',
       address: '',
+      entityId: 'steam',
+      breathSeconds: 0,
     );
 
     await tester.pump(const Duration(seconds: 1));
@@ -149,6 +169,7 @@ void main() {
         targetType: 'app',
         pattern: 'steam',
         reason: 'Foco total',
+        breathSeconds: 0,
       ),
     ];
 
@@ -159,6 +180,8 @@ void main() {
       name: '',
       reason: '',
       address: '',
+      entityId: '',
+      breathSeconds: 0,
     );
 
     await tester.pumpWidget(
@@ -181,11 +204,98 @@ void main() {
       name: 'discord',
       reason: 'quota',
       address: '',
+      entityId: 'discord',
+      breathSeconds: 0,
     );
 
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
 
     expect(find.byKey(const ValueKey('screen_block_rule_reason')), findsNothing);
+  });
+
+  testWidgets('alerta site adult mostra motivoAdulto e nao motivoQuota', (tester) async {
+    ScreenAlertDto current = ScreenAlertDto(
+      seq: 0,
+      atMs: 0,
+      kind: '',
+      name: '',
+      reason: '',
+      address: '',
+      entityId: '',
+      breathSeconds: 0,
+    );
+
+    await tester.pumpWidget(
+      _wrapWithApp(
+        ScreenBlockGuard(
+          readAlert: () => current,
+          onCoverScreen: () async {},
+          onDismissScreen: () async {},
+          isWindowVisible: () async => true,
+          closeWindow: (_) async {},
+          child: const Scaffold(body: Text('home')),
+        ),
+      ),
+    );
+
+    current = ScreenAlertDto(
+      seq: 1,
+      atMs: DateTime.now().millisecondsSinceEpoch,
+      kind: 'site',
+      name: 'sexogsamfunn.no',
+      reason: 'adult',
+      address: '',
+      entityId: 'adult_filter',
+      breathSeconds: 0,
+    );
+
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+
+    expect(find.textContaining('Conteúdo adulto fica bloqueado o tempo todo.'), findsOneWidget);
+    expect(find.textContaining('O limite de tempo de hoje acabou.'), findsNothing);
+  });
+
+  testWidgets('regressao: alerta quota continua mostrando motivoQuota', (tester) async {
+    ScreenAlertDto current = ScreenAlertDto(
+      seq: 0,
+      atMs: 0,
+      kind: '',
+      name: '',
+      reason: '',
+      address: '',
+      entityId: '',
+      breathSeconds: 0,
+    );
+
+    await tester.pumpWidget(
+      _wrapWithApp(
+        ScreenBlockGuard(
+          readAlert: () => current,
+          onCoverScreen: () async {},
+          onDismissScreen: () async {},
+          isWindowVisible: () async => true,
+          closeWindow: (_) async {},
+          child: const Scaffold(body: Text('home')),
+        ),
+      ),
+    );
+
+    current = ScreenAlertDto(
+      seq: 1,
+      atMs: DateTime.now().millisecondsSinceEpoch,
+      kind: 'app',
+      name: 'discord',
+      reason: 'quota',
+      address: '',
+      entityId: 'discord',
+      breathSeconds: 0,
+    );
+
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+
+    expect(find.textContaining('O limite de tempo de hoje acabou.'), findsOneWidget);
   });
 }

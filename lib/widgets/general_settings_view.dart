@@ -1,4 +1,5 @@
 import 'package:chronos_app/services/app_locale.dart';
+import 'package:chronos_app/widgets/a11y_safe_tooltip.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -6,9 +7,17 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart' show CupertinoTheme, CupertinoThemeData, CupertinoTextThemeData;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-import '../main.dart' show themeModeNotifier;
+import '../main.dart' show homeTabNotifier, themeModeNotifier;
+import '../platform/android_platform_services.dart';
+import '../services/android_enforcement_service.dart';
+import '../services/browser_extension_guard.dart';
+import '../services/focused_browser_policy.dart';
+import '../services/self_guard.dart';
 import 'appearance_section.dart';
+import 'focused_browser_screen.dart';
+import 'quota_reminder_editor.dart';
 import '../theme/chronos_icons.dart';
 import '../services/browser_extension_installer.dart';
 import '../services/chronos_guard_service.dart';
@@ -17,16 +26,22 @@ import '../services/app_profile.dart';
 import '../services/chronos_daemon_service.dart';
 import '../services/notification_service.dart';
 import '../services/web_block_server.dart';
+import '../src/rust/api/android.dart';
 import '../src/rust/api/grayscale.dart';
 import '../src/rust/api/simple.dart';
+import '../src/rust/api/sync.dart';
 import '../src/rust/api/youtube.dart';
 import '../src/rust/api/updater.dart';
 import 'youtube_custom_types_dialog.dart';
 import 'backup_card.dart';
+import 'cloud_sync_card.dart';
 import 'holidays_card.dart';
 import 'adult_filter_card.dart';
 import 'tamper_log_card.dart';
 import 'uninstall_dialog.dart';
+import 'package:path_provider/path_provider.dart' show getApplicationSupportDirectory;
+import '../services/changelog.dart' show ChangelogSeenStore, loadChangelog;
+import '../screens/changelog_screen.dart';
 import 'anti_cheat_dialog.dart';
 import 'browser_protection_panel.dart';
 import 'update_dialog.dart';
@@ -45,13 +60,231 @@ class _LauncherSuggestionOption {
 }
 
 class GeneralSettingsView extends StatefulWidget {
-  final VoidCallback onResetOnboarding;
+  final FutureOr<void> Function() onResetOnboarding;
   final VoidCallback onSettingsChanged;
 
-  const GeneralSettingsView({super.key, required this.onResetOnboarding, required this.onSettingsChanged});
+  @visibleForTesting
+  final bool? isAndroidOverride;
+
+  @visibleForTesting
+  final bool? isWindowsOverride;
+
+  @visibleForTesting
+  final AndroidPlatformServices? androidPlatformOverride;
+
+  @visibleForTesting
+  final Future<ActionFeedback> Function(String pin)? verifyParentalPinOverride;
+
+  @visibleForTesting
+  final Future<Map<String, dynamic>?> Function()? loadPillSettingsOverride;
+
+  @visibleForTesting
+  final Future<void> Function(Map<String, Object?> payload)? savePillSettingsOverride;
+
+  const GeneralSettingsView({
+    super.key,
+    required this.onResetOnboarding,
+    required this.onSettingsChanged,
+    this.isAndroidOverride,
+    this.isWindowsOverride,
+    this.androidPlatformOverride,
+    this.verifyParentalPinOverride,
+    this.loadPillSettingsOverride,
+    this.savePillSettingsOverride,
+  });
 
   @override
   State<GeneralSettingsView> createState() => _GeneralSettingsViewState();
+}
+
+/// Verifies Anti-Burla is inactive and (when in parental child mode) validates
+/// the guardian PIN before allowing an onboarding/mode reset.
+Future<({bool authorized, bool guardianAuthorized})> authorizeOnboardingReset(
+  BuildContext context, {
+  OnboardingStateDto? cachedOnboarding,
+  Future<ActionFeedback> Function(String pin)? verifyPinOverride,
+  VoidCallback? onAntiCheatChanged,
+}) async {
+  void showError(String msg) {
+    if (!context.mounted) return;
+    final tokens = context.tokens;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg, style: TextStyle(color: tokens.onDanger)),
+        backgroundColor: tokens.danger,
+      ),
+    );
+  }
+
+  AntiCheatStateDto? antiCheat;
+  try {
+    antiCheat = await getAntiCheatState();
+  } catch (_) {}
+  if (!context.mounted) return (authorized: false, guardianAuthorized: false);
+
+  if (antiCheat != null && antiCheat.isActive) {
+    if (antiCheat.mode == 'NUKE') {
+      showError(tr.resetBloqueadoNukeAtivo);
+      return (authorized: false, guardianAuthorized: false);
+    }
+    final unlocked = await AntiCheatDialog.showUnlockChallenge(
+      context,
+      onStateChanged: onAntiCheatChanged ?? () {},
+    );
+    if (!context.mounted) return (authorized: false, guardianAuthorized: false);
+    AntiCheatStateDto? postState;
+    try {
+      postState = await getAntiCheatState();
+    } catch (_) {}
+    if (!unlocked || (postState?.isActive ?? true)) {
+      showError(tr.resetBloqueadoAntiBurlaAtivo);
+      return (authorized: false, guardianAuthorized: false);
+    }
+  }
+
+  OnboardingStateDto? onboarding = cachedOnboarding;
+  try {
+    onboarding = await getOnboardingState();
+  } catch (_) {}
+  if (!context.mounted) return (authorized: false, guardianAuthorized: false);
+
+  final requiresGuardianPin = onboarding != null &&
+      onboarding.appMode.toUpperCase() == 'PARENTAL' &&
+      onboarding.deviceRole.toUpperCase() != 'PARENT';
+
+  if (requiresGuardianPin) {
+    final verified = await _showGuardianPinDialog(
+      context,
+      verifyPinOverride: verifyPinOverride,
+    );
+    if (!verified || !context.mounted) {
+      return (authorized: false, guardianAuthorized: false);
+    }
+    try {
+      final latestAc = await getAntiCheatState();
+      if (latestAc.isActive) {
+        showError(tr.resetBloqueadoAntiBurlaAtivo);
+        return (authorized: false, guardianAuthorized: false);
+      }
+    } catch (_) {}
+  }
+
+  return (authorized: true, guardianAuthorized: requiresGuardianPin);
+}
+
+Future<bool> _showGuardianPinDialog(
+  BuildContext context, {
+  Future<ActionFeedback> Function(String pin)? verifyPinOverride,
+}) async {
+  final result = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _GuardianPinDialog(verifyPinOverride: verifyPinOverride),
+  );
+  return result == true;
+}
+
+class _GuardianPinDialog extends StatefulWidget {
+  final Future<ActionFeedback> Function(String pin)? verifyPinOverride;
+
+  const _GuardianPinDialog({this.verifyPinOverride});
+
+  @override
+  State<_GuardianPinDialog> createState() => _GuardianPinDialogState();
+}
+
+class _GuardianPinDialogState extends State<_GuardianPinDialog> {
+  final TextEditingController _pinCtrl = TextEditingController();
+  String? _errorText;
+  bool _verifying = false;
+
+  @override
+  void dispose() {
+    _pinCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_verifying) return;
+    final pin = _pinCtrl.text.trim();
+    if (pin.isEmpty) {
+      setState(() => _errorText = tr.parentalPinObrigatorio);
+      return;
+    }
+    setState(() {
+      _verifying = true;
+      _errorText = null;
+    });
+    try {
+      final res = await (widget.verifyPinOverride ??
+          ((String p) => verifyGuardianPassword(password: p)))(pin);
+      if (!mounted) return;
+      if (res.success) {
+        Navigator.of(context).pop(true);
+        return;
+      }
+      setState(() {
+        _verifying = false;
+        _errorText = res.message.contains('Aguarde')
+            ? res.message
+            : tr.parentalPinIncorreto;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _verifying = false;
+        _errorText = tr.parentalPinIncorreto;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    return AlertDialog(
+      key: const Key('guardian_pin_dialog'),
+      title: Text(tr.parentalPinDialogTitulo),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              tr.parentalPinDialogDesc,
+              style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+            ),
+            SizedBox(height: context.space(3)),
+            TextField(
+              key: const Key('guardian_pin_field'),
+              controller: _pinCtrl,
+              obscureText: true,
+              autofocus: true,
+              enabled: !_verifying,
+              onSubmitted: (_) => _submit(),
+              decoration: InputDecoration(
+                labelText: tr.parentalPinDialogLabel,
+                errorText: _errorText,
+                errorMaxLines: 3,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('guardian_pin_cancel_btn'),
+          onPressed: _verifying ? null : () => Navigator.of(context).pop(false),
+          child: Text(tr.cancelar),
+        ),
+        FilledButton(
+          key: const Key('guardian_pin_confirm_btn'),
+          onPressed: _verifying ? null : _submit,
+          child: Text(tr.parentalPinConfirmar),
+        ),
+      ],
+    );
+  }
 }
 
 const _searchAccents = {
@@ -85,7 +318,8 @@ bool settingsSectionMatches(String query, List<String> keywords) {
   return words.every(wordMatches);
 }
 
-class _GeneralSettingsViewState extends State<GeneralSettingsView> {
+class _GeneralSettingsViewState extends State<GeneralSettingsView>
+    with WidgetsBindingObserver {
   // ---- Busca nas Configurações ----
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
@@ -106,13 +340,15 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
         prefixIcon: const ChronosIcon(ChronosGlyph.search, size: 18),
         suffixIcon: _query.isEmpty
             ? null
-            : IconButton(
-                tooltip: tr.configBuscarLimpar,
-                icon: const ChronosIcon(ChronosGlyph.close, size: 18),
-                onPressed: () => setState(() {
-                  _searchCtrl.clear();
-                  _query = '';
-                }),
+            : A11ySafeTooltip(
+                message: tr.configBuscarLimpar,
+                child: IconButton(
+                  icon: const ChronosIcon(ChronosGlyph.close, size: 18),
+                  onPressed: () => setState(() {
+                    _searchCtrl.clear();
+                    _query = '';
+                  }),
+                ),
               ),
       ),
     );
@@ -121,15 +357,49 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   final NotificationService _notifications = NotificationService();
   List<DetectedBrowser> _browsers = [];
   Future<bool>? _dndFuture;
+  Future<AndroidGrayscaleStatus?>? _androidGrayscaleStatusFuture;
+  bool _verifyingAndroidGrayscale = false;
+
+  Future<void> _verifyAndroidGrayscalePermission() async {
+    if (_verifyingAndroidGrayscale) return;
+    setState(() => _verifyingAndroidGrayscale = true);
+    try {
+      final fut = _androidPlatform.getGrayscaleStatus();
+      setState(() {
+        _androidGrayscaleStatusFuture = fut;
+      });
+      final st = await fut;
+      if (!mounted) return;
+      final granted = st != null &&
+          (st.mode == 'daltonizer' || st.hasWriteSecureSettings || st.isDeviceOwner);
+      if (granted &&
+          Platform.isAndroid &&
+          !Platform.environment.containsKey('FLUTTER_TEST')) {
+        unawaited(AndroidEnforcementService.instance.syncGrayscaleNow());
+      }
+      _showSnack(
+        granted
+            ? tr.tonsDeCinzaAndroidPermissaoAtiva
+            : tr.tonsDeCinzaAndroidPermissaoPendente,
+        granted,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _verifyingAndroidGrayscale = false);
+      }
+    }
+  }
   AntiCheatStateDto? _antiCheatState;
   OnboardingStateDto? _onboardingState;
   ChronosGuardStatus? _guardStatus;
   FocusFiltersDto? _focusFilters;
   GrayscaleConfigDto? _grayscaleConfig;
+  static bool _rememberedWindDownOn = false;
   // Desktop pill sliders while being dragged (saved on release).
   double? _pillAlphaDrag;
   double? _pillScaleDrag;
   bool _pillAutoHideFullscreen = true;
+  bool _pillHideWhenAppOpen = false;
   bool _loading = true;
   // After the first load, reloads keep the content (and its scroll position) on screen.
   bool _loadedOnce = false;
@@ -154,20 +424,63 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   bool _loadingGames = false;
   bool _gamesExpanded = false;
   bool _configuringLauncherProxy = false;
+  String? _androidApiToken;
+  bool _showAndroidToken = false;
+  bool _loadingAndroidToken = false;
+  int _globalBreathSeconds = 0;
+  QuotaReminderConfigDto? _globalQuotaReminders;
+  FocusDndStatusDto? _focusDndStatus;
+  TzStatusDto? _tzStatus;
+  bool _savingTz = false;
+
+  bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
+  bool get _isWindows => widget.isWindowsOverride ?? Platform.isWindows;
+  AndroidPlatformServices get _androidPlatform =>
+      widget.androidPlatformOverride ?? AndroidPlatformServices();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    homeTabNotifier.addListener(_onHomeTabChanged);
     antiCheatStateRevision.addListener(_onExternalAntiCheatChanged);
     ChronosDaemonEvents.instance.revision.addListener(_onExternalDaemonChanged);
     _loadAll();
     getAntiCheatState().then(_scheduleNukeRefresh).catchError((_) {});
+    _checkChangelogUnseen();
+  }
+
+  // CHANGELOG-TAB: ponto de aviso no item "Novidades" depois de uma atualização (some ao abrir).
+  bool _changelogUnseen = false;
+
+  Future<ChangelogSeenStore> _changelogStore() async => ChangelogSeenStore(await getApplicationSupportDirectory());
+
+  Future<void> _checkChangelogUnseen() async {
+    try {
+      final unseen = await (await _changelogStore()).shouldNotify(appVersion);
+      if (mounted && unseen != _changelogUnseen) setState(() => _changelogUnseen = unseen);
+    } catch (_) {}
+  }
+
+  Future<void> _openChangelog() async {
+    final entries = await loadChangelog();
+    if (!mounted) return;
+    try {
+      await (await _changelogStore()).markSeen(appVersion);
+    } catch (_) {}
+    if (mounted) setState(() => _changelogUnseen = false);
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => ChangelogScreen(entries: entries, currentVersion: appVersion),
+    ));
   }
 
   @override
   void dispose() {
     _searchCtrl.dispose();
     _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    homeTabNotifier.removeListener(_onHomeTabChanged);
     ChronosDaemonEvents.instance.revision.removeListener(_onExternalDaemonChanged);
     antiCheatStateRevision.removeListener(_onExternalAntiCheatChanged);
     _nukeExpiryTimer?.cancel();
@@ -176,6 +489,46 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     _launcherTagCtrl.dispose();
     _launcherNameCtrl.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted && !_disposed) {
+      unawaited(_refreshTzStatus());
+    }
+  }
+
+  void _onHomeTabChanged() {
+    if (!mounted || _disposed) return;
+    if (homeTabNotifier.value == 3) {
+      unawaited(_refreshTzStatus());
+    }
+  }
+
+  Future<void> _syncAndroidTimezoneIfNeeded() async {
+    if (!_isAndroid) return;
+    if (widget.androidPlatformOverride == null &&
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    try {
+      final info = await _androidPlatform.getMonotonicClockInfo();
+      final tzId = info?.timeZoneId;
+      if (tzId != null && tzId.isNotEmpty) {
+        setAndroidSystemTimezone(iana: tzId);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _refreshTzStatus() async {
+    if (_disposed) return;
+    await _syncAndroidTimezoneIfNeeded();
+    try {
+      final status = await getTzStatus();
+      if (mounted && !_disposed) {
+        setState(() => _tzStatus = status);
+      }
+    } catch (_) {}
   }
 
   void _onExternalDaemonChanged() {
@@ -199,6 +552,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   }
 
   Future<void> _refreshAntiCheatAndFilters() async {
+    unawaited(_refreshTzStatus());
     try {
       final results = await Future.wait<dynamic>([
         getAntiCheatState(),
@@ -211,6 +565,11 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       final lang = results[2] as String;
       final gs = results[3] as GrayscaleConfigDto;
       if (!mounted) return;
+      if (gs.mode == 'scheduled') {
+        _rememberedWindDownOn = true;
+      } else if (gs.mode == 'off') {
+        _rememberedWindDownOn = false;
+      }
       setState(() {
         _antiCheatState = ac;
         _focusFilters = ff;
@@ -219,12 +578,39 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       });
       _scheduleNukeRefresh(ac);
       await _refreshTagDisplayMap(ff.launcherBlockedTags);
-      unawaited(_loadPillAutoHideFullscreen());
+      unawaited(_loadPillSettings());
     } catch (_) {}
   }
 
-  Future<void> _loadPillAutoHideFullscreen() async {
-    if (_disposed || Platform.environment.containsKey('FLUTTER_TEST')) return;
+  Future<void> _loadPillSettings() async {
+    if (_disposed) return;
+    final override = widget.loadPillSettingsOverride;
+    if (override != null) {
+      try {
+        final decoded = await override();
+        if (decoded != null && mounted && !_disposed) {
+          setState(() {
+            if (decoded['autoHideFullscreen'] is bool) {
+              _pillAutoHideFullscreen = decoded['autoHideFullscreen'] as bool;
+            }
+            if (decoded['hideWhenAppOpen'] is bool) {
+              _pillHideWhenAppOpen = decoded['hideWhenAppOpen'] as bool;
+            }
+          });
+        }
+      } catch (_) {}
+      return;
+    }
+    if (_isAndroid) {
+      try {
+        final hide = await _androidPlatform.getPillHideWhenAppOpen();
+        if (mounted && !_disposed) {
+          setState(() => _pillHideWhenAppOpen = hide);
+        }
+      } catch (_) {}
+      return;
+    }
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
     final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 500);
     try {
       final req = await client
@@ -233,8 +619,15 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       final res = await req.close().timeout(const Duration(milliseconds: 800));
       final body = await res.transform(utf8.decoder).join().timeout(const Duration(milliseconds: 800));
       final decoded = jsonDecode(body);
-      if (decoded is Map && decoded['autoHideFullscreen'] is bool && mounted && !_disposed) {
-        setState(() => _pillAutoHideFullscreen = decoded['autoHideFullscreen'] as bool);
+      if (decoded is Map && mounted && !_disposed) {
+        setState(() {
+          if (decoded['autoHideFullscreen'] is bool) {
+            _pillAutoHideFullscreen = decoded['autoHideFullscreen'] as bool;
+          }
+          if (decoded['hideWhenAppOpen'] is bool) {
+            _pillHideWhenAppOpen = decoded['hideWhenAppOpen'] as bool;
+          }
+        });
       }
     } catch (_) {
     } finally {
@@ -242,15 +635,29 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     }
   }
 
-  Future<void> _setPillAutoHideFullscreen(bool value) async {
-    if (_disposed || Platform.environment.containsKey('FLUTTER_TEST')) return;
+  Future<void> _savePillSettings(Map<String, Object?> payload) async {
+    if (_disposed) return;
+    final override = widget.savePillSettingsOverride;
+    if (override != null) {
+      try {
+        await override(payload);
+      } catch (_) {}
+      return;
+    }
+    if (_isAndroid) {
+      if (payload['hideWhenAppOpen'] is bool) {
+        await _androidPlatform.setPillHideWhenAppOpen(payload['hideWhenAppOpen'] as bool);
+      }
+      return;
+    }
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
     final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 500);
     try {
       final req = await client
           .postUrl(Uri.parse('${ChronosProfile.apiBase}/api/pill/settings'))
           .timeout(const Duration(milliseconds: 800));
       req.headers.contentType = ContentType.json;
-      req.write(jsonEncode({'autoHideFullscreen': value}));
+      req.write(jsonEncode(payload));
       final res = await req.close().timeout(const Duration(milliseconds: 800));
       await res.drain<void>().timeout(const Duration(milliseconds: 800));
     } catch (_) {
@@ -350,10 +757,16 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   Future<void> _loadAll() async {
     setState(() => _loading = true);
     try {
-      final browsers = await BrowserExtensionInstaller.detectBrowsers();
+      final browsers = _isAndroid
+          ? const <DetectedBrowser>[]
+          : await BrowserExtensionInstaller.detectBrowsers();
       final antiCheat = await getAntiCheatState();
       final onboarding = await getOnboardingState();
-      final guardStatus = await ChronosGuardService.checkStatus();
+      final guardStatus = _isAndroid ? null : await ChronosGuardService.checkStatus();
+      String? androidToken;
+      if (_isAndroid) {
+        androidToken = await _androidPlatform.getOrCreateLocalApiToken();
+      }
       String primaryLanguage = 'pt-BR';
       try {
         primaryLanguage = await getPrimaryLanguage();
@@ -365,9 +778,47 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       GrayscaleConfigDto? grayscaleConfig;
       try {
         grayscaleConfig = await getGrayscaleConfig();
-        if (grayscaleConfig.scope == 'both') {
-          grayscaleConfig = _grayscaleWith(grayscaleConfig, scope: 'system');
+        if (grayscaleConfig.scope == 'both' ||
+            (_isAndroid && grayscaleConfig.scope == 'browser')) {
+          grayscaleConfig = GrayscaleConfigDto(
+            mode: grayscaleConfig.mode,
+            scope: 'system',
+            scheduleHour: grayscaleConfig.scheduleHour,
+            scheduleMinute: grayscaleConfig.scheduleMinute,
+            transitionMinutes: grayscaleConfig.transitionMinutes,
+            endHour: grayscaleConfig.endHour,
+            endMinute: grayscaleConfig.endMinute,
+            systemSupported: grayscaleConfig.systemSupported,
+            currentIntensity: grayscaleConfig.currentIntensity,
+          );
+          if (_isAndroid && grayscaleConfig.mode != 'off') {
+            unawaited(setGrayscaleConfig(config: grayscaleConfig));
+          }
         }
+        if (grayscaleConfig.mode == 'scheduled') {
+          _rememberedWindDownOn = true;
+        } else if (grayscaleConfig.mode == 'off') {
+          _rememberedWindDownOn = false;
+        }
+      } catch (_) {}
+      int globalBreath = 0;
+      try {
+        globalBreath = getGlobalBreathSeconds().toInt();
+      } catch (_) {}
+      QuotaReminderConfigDto? globalReminders;
+      try {
+        globalReminders = await getGlobalQuotaReminders();
+      } catch (_) {}
+      FocusDndStatusDto? focusDnd;
+      if (!_isAndroid) {
+        try {
+          focusDnd = await getFocusDndStatus();
+        } catch (_) {}
+      }
+      TzStatusDto? tzStatus;
+      await _syncAndroidTimezoneIfNeeded();
+      try {
+        tzStatus = await getTzStatus();
       } catch (_) {}
 
       if (mounted) {
@@ -376,15 +827,22 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
           _antiCheatState = antiCheat;
           _onboardingState = onboarding;
           _guardStatus = guardStatus;
+          if (androidToken != null && androidToken.isNotEmpty) {
+            _androidApiToken = androidToken;
+          }
           _primaryLanguage = primaryLanguage;
           _focusFilters = focusFilters;
           _grayscaleConfig = grayscaleConfig;
+          _globalBreathSeconds = globalBreath;
+          _globalQuotaReminders = globalReminders;
+          _focusDndStatus = focusDnd;
+          _tzStatus = tzStatus;
           _extensionsRemovedByUser = BrowserExtensionInstaller.hasUserRemovedExtensionFlag();
           _loading = false;
           _loadedOnce = true;
         });
         _loadLauncherSuggestions();
-        _loadPillAutoHideFullscreen();
+        _loadPillSettings();
         if (focusFilters != null && focusFilters.launcherBlockedTags.isNotEmpty) {
           _refreshTagDisplayMap(focusFilters.launcherBlockedTags);
         }
@@ -405,6 +863,9 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       themeModeNotifier.value = ThemeMode.system;
     }
     widget.onSettingsChanged();
+    if (_isAndroid && Platform.isAndroid && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(AndroidEnforcementService.instance.syncPillNow());
+    }
   }
 
   Future<void> _onBackupImported() async {
@@ -428,6 +889,9 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     WebBlockServer.nudgeObservers();
     await _loadAll();
     widget.onSettingsChanged();
+    if (_isAndroid && Platform.isAndroid && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(AndroidEnforcementService.instance.syncPillNow());
+    }
   }
 
   Future<void> _handleRemoveExtensionsWithAntiCheat() async {
@@ -491,6 +955,28 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     if (!mounted) return;
     setState(() => _removingExtensions = false);
     _showSnack(res.message, res.success);
+  }
+
+  Future<void> _handleResetOnboardingPressed() async {
+    final isAndroid = _isAndroid;
+    final platform = _androidPlatform;
+    final auth = await authorizeOnboardingReset(
+      context,
+      cachedOnboarding: _onboardingState,
+      verifyPinOverride: widget.verifyParentalPinOverride,
+      onAntiCheatChanged: () {
+        widget.onSettingsChanged();
+        _loadAll();
+      },
+    );
+    if (!auth.authorized || !mounted) return;
+    await Future.sync(widget.onResetOnboarding);
+    if (isAndroid) {
+      await platform.syncParentalDeviceOwnerPolicies(
+        false,
+        guardianAuthorized: auth.guardianAuthorized,
+      );
+    }
   }
 
   static Color _contrastTextOn(Color bg, ChronosStyleTokens tokens) {
@@ -696,6 +1182,10 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       _loadAll();
     } else {
       WebBlockServer.nudgeObservers();
+      if (_isAndroid && Platform.isAndroid && !Platform.environment.containsKey('FLUTTER_TEST')) {
+        unawaited(AndroidEnforcementService.instance.syncPillNow());
+        unawaited(AndroidEnforcementService.instance.syncFilterGuardNow());
+      }
       try {
         final persisted = await getFocusFilters();
         final persistedGray = await getGrayscaleConfig();
@@ -725,6 +1215,25 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     currentIntensity: 0.0,
   );
 
+  double _computeLocalScheduledIntensity(GrayscaleConfigDto cfg) {
+    final now = DateTime.now();
+    final nowM = now.hour * 60 + now.minute;
+    final target = cfg.scheduleHour.clamp(0, 23) * 60 + cfg.scheduleMinute.clamp(0, 59);
+    final end = cfg.endHour.clamp(0, 23) * 60 + cfg.endMinute.clamp(0, 59);
+    const dayMinutes = 24 * 60;
+    final plateauLen = (end + dayMinutes - target) % dayMinutes;
+    if (plateauLen > 0 && ((nowM + dayMinutes - target) % dayMinutes) < plateauLen) {
+      return 1.0;
+    }
+    if (cfg.transitionMinutes > 0) {
+      final untilTarget = (target + dayMinutes - nowM) % dayMinutes;
+      if (untilTarget > 0 && untilTarget <= cfg.transitionMinutes) {
+        return (cfg.transitionMinutes - untilTarget) / cfg.transitionMinutes;
+      }
+    }
+    return 0.0;
+  }
+
   GrayscaleConfigDto _grayscaleWith(
     GrayscaleConfigDto base, {
     String? mode,
@@ -732,32 +1241,74 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     int? scheduleHour,
     int? scheduleMinute,
   }) {
-    final effectiveScope = (scope ?? base.scope) == 'both' ? 'system' : (scope ?? base.scope);
-    return GrayscaleConfigDto(
-      mode: mode ?? base.mode,
+    final rawScope = scope ?? base.scope;
+    final effectiveScope = _isAndroid
+        ? 'system'
+        : (rawScope == 'both' ? 'system' : rawScope);
+    final nextMode = mode ?? base.mode;
+    final nextHour = scheduleHour ?? base.scheduleHour;
+    final nextMinute = scheduleMinute ?? base.scheduleMinute;
+    final draft = GrayscaleConfigDto(
+      mode: nextMode,
       scope: effectiveScope,
-      scheduleHour: scheduleHour ?? base.scheduleHour,
-      scheduleMinute: scheduleMinute ?? base.scheduleMinute,
+      scheduleHour: nextHour,
+      scheduleMinute: nextMinute,
       transitionMinutes: base.transitionMinutes,
       endHour: base.endHour,
       endMinute: base.endMinute,
       systemSupported: base.systemSupported,
-      currentIntensity: base.currentIntensity,
+      currentIntensity: 0.0,
+    );
+    final nextIntensity = switch (nextMode) {
+      'manual' => 1.0,
+      'scheduled' => _computeLocalScheduledIntensity(draft),
+      _ => 0.0,
+    };
+    return GrayscaleConfigDto(
+      mode: draft.mode,
+      scope: draft.scope,
+      scheduleHour: draft.scheduleHour,
+      scheduleMinute: draft.scheduleMinute,
+      transitionMinutes: draft.transitionMinutes,
+      endHour: draft.endHour,
+      endMinute: draft.endMinute,
+      systemSupported: draft.systemSupported,
+      currentIntensity: nextIntensity,
     );
   }
 
-  Future<bool> _saveGrayscaleConfig(GrayscaleConfigDto next, {bool showSuccessSnack = true}) async {
+  Future<bool> _saveGrayscaleConfig(
+    GrayscaleConfigDto next, {
+    bool showSuccessSnack = true,
+    bool? nextWindDownRemembered,
+  }) async {
     final prev = _grayscaleConfig ?? _defaultGrayscaleConfig;
+    final prevWindDown = _rememberedWindDownOn;
+    if (nextWindDownRemembered != null) {
+      _rememberedWindDownOn = nextWindDownRemembered;
+    }
     setState(() => _grayscaleConfig = next);
     final res = await setGrayscaleConfig(config: next);
     if (!res.success) {
+      _rememberedWindDownOn = prevWindDown;
       if (mounted) setState(() => _grayscaleConfig = prev);
       _showSnack(res.message, false);
       return false;
     }
     WebBlockServer.nudgeObservers();
+    if (_isAndroid && Platform.isAndroid && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(AndroidEnforcementService.instance.syncGrayscaleNow());
+    }
     try {
-      final persisted = await getGrayscaleConfig();
+      var persisted = await getGrayscaleConfig();
+      if (_isAndroid && persisted.scope == 'browser') {
+        persisted = _grayscaleWith(persisted, scope: 'system');
+      }
+      if (persisted.mode == 'scheduled') {
+        _rememberedWindDownOn = true;
+      } else if (persisted.mode == 'off') {
+        _rememberedWindDownOn = false;
+      }
       final filters = await getFocusFilters();
       if (mounted) {
         setState(() {
@@ -772,6 +1323,35 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     return true;
   }
 
+  Future<void> _toggleManualGrayscale(
+    GrayscaleConfigDto cfg,
+    FocusFiltersDto filters,
+    bool enable,
+  ) async {
+    if (enable) {
+      final keepWindDown = cfg.mode == 'scheduled' || _rememberedWindDownOn;
+      await _saveGrayscaleConfig(
+        _grayscaleWith(cfg, mode: 'manual'),
+        nextWindDownRemembered: keepWindDown,
+      );
+      return;
+    }
+
+    final targetMode = _rememberedWindDownOn ? 'scheduled' : 'off';
+    final hadGlobalGrayscale = filters.globalGrayscale;
+    final grayOk = await _saveGrayscaleConfig(
+      _grayscaleWith(cfg, mode: targetMode),
+      showSuccessSnack: !hadGlobalGrayscale,
+    );
+    if (!grayOk || !mounted) return;
+    if (hadGlobalGrayscale) {
+      await _toggleFocusFilter(
+        globalGrayscale: false,
+        silentSuccess: false,
+      );
+    }
+  }
+
   Future<void> _toggleGlobalDetoxAll(bool enable) async {
     final cfg = _grayscaleConfig ?? _defaultGrayscaleConfig;
     bool grayOk = true;
@@ -784,7 +1364,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
       }
       await _toggleFocusFilter(
         globalBlockNotifications: true,
-        globalGrayscale: cfg.scope == 'system' ? null : true,
+        globalGrayscale: (_isAndroid || cfg.scope == 'system') ? null : true,
         silentSuccess: !grayOk,
       );
     } else {
@@ -792,6 +1372,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
         grayOk = await _saveGrayscaleConfig(
           _grayscaleWith(cfg, mode: 'off'),
           showSuccessSnack: false,
+          nextWindDownRemembered: false,
         );
       }
       await _toggleFocusFilter(
@@ -881,6 +1462,10 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
   void _addLauncherTerm({required bool isTag, required String rawTerm}) {
     final clean = rawTerm.trim();
     if (clean.isEmpty) return;
+    if (SelfGuard.isChronosTargetSafe(clean)) {
+      _showSnack(tr.chronosNaoPodeBloquearASiMesmo, false);
+      return;
+    }
     final current = _focusFilters ?? _defaultFocusFilters;
     final list = List<String>.from(isTag ? current.launcherBlockedTags : current.launcherBlockedNames);
     final exists = list.any((t) => t.trim().toLowerCase() == clean.toLowerCase());
@@ -981,9 +1566,21 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
 
   List<String> _versionKeywords() => [
     tr.versaoEAtualizacoes,
+    tr.novidades,
     tr.procurarAtualizacoes,
     tr.desinstalarChronos2,
     'versao', 'version', 'update', 'atualizacao', 'desinstalar', 'uninstall', 'procurar', 'check', 'release',
+  ];
+
+  List<String> _cloudSyncKeywords() => [
+    tr.nuvemTitulo,
+    tr.nuvemDescricao,
+    tr.nuvemConectarWebdav,
+    'WebDAV',
+    'Nextcloud',
+    'Google Drive',
+    'OneDrive',
+    'Dropbox',
   ];
 
   List<String> _backupKeywords() => [
@@ -1042,6 +1639,13 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     'burla', 'tamper', 'log', 'registro', 'tentativas', 'violacao', 'penalidade', 'cofre', 'relogio',
   ];
 
+  List<String> _timezoneKeywords() => [
+    tr.fusoHorario,
+    if (_tzStatus != null) tr.chronosUsaOFuso(_tzStatus!.locked),
+    if (_tzStatus?.system != null) tr.sistemaEstaEmFuso(_tzStatus!.system!),
+    'fuso', 'horario', 'horário', 'timezone', 'tz',
+  ];
+
   List<String> _accountProtectionKeywords() => [
     tr.contaDaCriancaProtegida,
     tr.protegerEstaConta,
@@ -1056,6 +1660,12 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     tr.pilulaEsconderSemContagem,
     tr.pilulaEsconderTelaCheiaCompartilhamento,
     tr.pilulaEsconderTelaCheiaCompartilhamentoDescricao,
+    tr.pilulaEsconderAppAberto,
+    tr.pilulaEsconderAppAbertoDescricao,
+    tr.pilulaFlutuanteAndroid,
+    tr.pilulaFlutuanteAndroidDescricao,
+    tr.pilulaOlhoAoEsconderAndroidDescricao,
+    tr.pilulaEsconderAppAbertoAndroidDescricao,
     tr.pilulaOlhoAoEsconder,
     tr.pilulaOlhoAoEsconderDescricao,
     tr.pilulaTransparencia,
@@ -1067,7 +1677,20 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     tr.avisosAutomaticosQuandoRestarem15m5m,
     tr.avisosPeriodicosDeUsoAtivo,
     tr.lembretesEmIntervalosRegularesExA,
-    'notificacao', 'notification', 'aviso', 'alerta', 'sound', 'som', 'tempo restante', 'nao perturbe', 'dnd', 'desktop', 'lembrete', 'pilula', 'pill', 'transparencia', 'opacidade',
+    tr.respiroAntesDeAbrir,
+    tr.respiroAplicarATodasRegras,
+    tr.lembretesDeCotaTitulo,
+    tr.dndDuranteFocoTitulo,
+    'notificacao', 'notification', 'aviso', 'alerta', 'sound', 'som', 'tempo restante', 'nao perturbe', 'dnd', 'desktop', 'lembrete', 'pilula', 'pill', 'transparencia', 'opacidade', 'respiro', 'breath', 'cota', 'quota', 'mako', 'swaync', 'dunst', 'gnome', 'kde',
+  ];
+
+  List<String> _androidFirefoxPairingKeywords() => [
+    tr.androidFirefoxPairingTitulo,
+    tr.androidFirefoxPairingDesc,
+    tr.androidFirefoxPairingInstrucoes,
+    tr.androidMostrarToken,
+    tr.androidCopiarToken,
+    'firefox', 'android', 'token', 'pareamento', 'pairing', 'extensao', 'extension',
   ];
 
   List<String> _extensionsKeywords() => [
@@ -1161,12 +1784,13 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     tr.protecaoDoSistemaAtivaTrancada,
     tr.politicasForcadasAtivasEmChromeChromium,
     tr.reAplicarPoliticasDoSistema,
-    tr.oChronosGuardGravaPoliticasPermanentes,
+    _isWindows ? tr.guardWindowsGravaPoliticas : tr.oChronosGuardGravaPoliticasPermanentes,
     tr.oChronosGuardInstaladoPossuiPoliticas,
-    tr.ativarGuardViaPolkit1Clique,
-    tr.atualizarGuardViaPolkit1Clique,
+    _isWindows ? tr.ativarGuardWindows1Clique : tr.ativarGuardViaPolkit1Clique,
+    _isWindows ? tr.atualizarGuardWindows1Clique : tr.atualizarGuardViaPolkit1Clique,
     tr.removerExtensaoVerificarAntiCheat,
-    'guard', 'polkit', 'politicas', 'policies', 'protecao', 'protection', 'sistema', 'system', 'anti-burla', 'root', 'sudo', 'trancada',
+    'guard', 'politicas', 'policies', 'protecao', 'protection', 'sistema', 'system', 'anti-burla', 'trancada',
+    if (_isWindows) ...['administrador', 'registro', 'uac'] else ...['polkit', 'root', 'sudo'],
   ];
 
   List<String> _appModeKeywords() => [
@@ -1263,7 +1887,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             title: tr.versaoEAtualizacoes,
             icon: Icons.system_update_alt,
             iconColor: tokens.info,
-            summary: 'v$appVersion',
+            summary: _changelogUnseen ? 'v$appVersion · ${tr.novidades}' : 'v$appVersion',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1278,6 +1902,17 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                   spacing: context.space(2),
                   runSpacing: context.space(2),
                   children: [
+                    Badge(
+                      key: const ValueKey('changelog-open'),
+                      isLabelVisible: _changelogUnseen,
+                      backgroundColor: tokens.danger,
+                      smallSize: 10,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.new_releases_outlined, size: 16),
+                        label: Text(tr.novidades),
+                        onPressed: _openChangelog,
+                      ),
+                    ),
                     OutlinedButton.icon(
                       icon: const Icon(Icons.refresh, size: 16),
                       label: Text(tr.procurarAtualizacoes),
@@ -1302,20 +1937,25 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             antiCheatActive: _isAntiCheatActive,
             onImported: _onBackupImported,
           )),
+          _section(_cloudSyncKeywords(), CloudSyncCard(
+            forceExpanded: _query.trim().isNotEmpty,
+          )),
           _section(_holidaysKeywords(), HolidaysCard(
             forceExpanded: _query.trim().isNotEmpty,
           )),
           _section(_adultFilterKeywords(), AdultFilterCard(
             forceExpanded: _query.trim().isNotEmpty,
+            isAndroidOverride: _isAndroid,
           )),
           _section(_tamperLogKeywords(), TamperLogCard(
             forceExpanded: _query.trim().isNotEmpty,
           )),
-          if (_onboardingState?.appMode == 'PARENTAL') ...[
+          _section(_timezoneKeywords(), _buildTimezoneCard()),
+          if (_onboardingState?.appMode == 'PARENTAL' && !_isAndroid) ...[
             _section(_accountProtectionKeywords(), _buildAccountProtectionCard()),
           ],
 
-          // 1. Notificações de Desktop
+          // 1. Notificações
           _section(_notificationsKeywords(), _buildCard(
             id: 'notifications',
             title: tr.notificacoesDeDesktop,
@@ -1323,8 +1963,13 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             iconColor: tokens.warning,
             child: Column(
               children: [
-                _buildDesktopPillSection(),
-                Divider(height: context.space(6), color: tokens.border),
+                if (_isAndroid) ...[
+                  _buildAndroidPillSection(),
+                  Divider(height: context.space(6), color: tokens.border),
+                ] else ...[
+                  _buildDesktopPillSection(),
+                  Divider(height: context.space(6), color: tokens.border),
+                ],
                 FutureBuilder<bool>(
                   future: _dndFuture ??= NotificationService.isDoNotDisturbOn(),
                   builder: (context, snap) {
@@ -1396,12 +2041,23 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                     setState(() => _notifications.notifyPeriodic = val);
                   },
                 ),
+                if (!_isAndroid) ...[
+                  Divider(color: tokens.border, height: context.space(4)),
+                  _buildFocusDndSection(),
+                ],
+                Divider(color: tokens.border, height: context.space(4)),
+                _buildGlobalBreathSection(),
+                Divider(color: tokens.border, height: context.space(4)),
+                _buildGlobalQuotaRemindersSection(),
               ],
             ),
           )),
 
           // 2. Extensões & Proteção dos Navegadores (Fluxo Unificado)
-          _section(_extensionsKeywords(), _buildCard(
+          if (_isAndroid)
+            _section(_androidFirefoxPairingKeywords(), _buildAndroidFirefoxPairingCard()),
+          if (!_isAndroid)
+            _section(_extensionsKeywords(), _buildCard(
             id: 'extensions',
             title: tr.extensoesDosNavegadores,
             icon: Icons.extension,
@@ -1427,8 +2083,10 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                 SizedBox(height: context.space(2)),
                 BrowserStatusChipsWrap(
                   browsers: _browsers,
+                  guardStatus: _guardStatus,
                   onFeedback: _showSnack,
                   onShowChromeGuide: _showChromeGuideDialog,
+                  onShowEdgeGuide: () => _showChromeGuideDialog(isEdge: true),
                   onShowFirefoxGuide: _showFirefoxGuideDialog,
                   onRequestRelaunch: (browser) async {
                     await showConfirmRelaunchBrowsersDialog(
@@ -1496,8 +2154,10 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                 SizedBox(height: context.space(2)),
                 ManualBrowserFallbackTile(
                   browsers: _browsers,
+                  guardStatus: _guardStatus,
                   onFeedback: _showSnack,
                   onShowChromeGuide: _showChromeGuideDialog,
+                  onShowEdgeGuide: () => _showChromeGuideDialog(isEdge: true),
                   onShowFirefoxGuide: _showFirefoxGuideDialog,
                   onShowGuardTerminal: _showGuardInstallDialog,
                 ),
@@ -1511,7 +2171,8 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
           _section(_focusFiltersKeywords(), _buildFocusFiltersCard()),
 
           // 2.5 Proteção Permanente do Sistema (Anti-Burla & Remoção Anti-Burla)
-          _section(_guardKeywords(), _buildCard(
+          if (!_isAndroid)
+            _section(_guardKeywords(), _buildCard(
             id: 'guard',
             title: tr.protecaoPermanenteDoSistemaAntiBurla,
             icon: Icons.security,
@@ -1563,11 +2224,15 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                         icon: const Icon(Icons.refresh, size: 16),
                         label: Text(tr.reAplicarPoliticasDoSistema),
                         onPressed: () async {
-                          final ok = await ChronosGuardService.applyPoliciesIfInstalled();
+                          final res = await ChronosGuardService.applyPoliciesIfInstalledWithResult();
                           await _loadAll();
                           _showSnack(
-                            ok ? tr.politicasDoSistemaVerificadasERe : tr.falhaAoReAplicarPoliticas,
-                            ok,
+                            res.success
+                                ? tr.politicasDoSistemaVerificadasERe
+                                : (res.message.isNotEmpty
+                                    ? res.message
+                                    : tr.falhaAoReAplicarPoliticas),
+                            res.success,
                           );
                         },
                       ),
@@ -1595,7 +2260,9 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                   Text(
                     _guardStatus?.isGuardOutdated == true
                         ? tr.oChronosGuardInstaladoPossuiPoliticas
-                        : tr.oChronosGuardGravaPoliticasPermanentes,
+                        : (_isWindows
+                            ? tr.guardWindowsGravaPoliticas
+                            : tr.oChronosGuardGravaPoliticasPermanentes),
                     style: context.text.bodyMedium?.copyWith(color: tokens.mutedText, height: 1.4),
                   ),
                   SizedBox(height: context.space(3)),
@@ -1607,8 +2274,12 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                         icon: const Icon(Icons.admin_panel_settings, size: 16),
                         label: Text(
                           _guardStatus?.isGuardOutdated == true
-                              ? tr.atualizarGuardViaPolkit1Clique
-                              : tr.ativarGuardViaPolkit1Clique,
+                              ? (_isWindows
+                                  ? tr.atualizarGuardWindows1Clique
+                                  : tr.atualizarGuardViaPolkit1Clique)
+                              : (_isWindows
+                                  ? tr.ativarGuardWindows1Clique
+                                  : tr.ativarGuardViaPolkit1Clique),
                         ),
                         onPressed: _installingExtensions
                             ? null
@@ -1656,7 +2327,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             title: tr.modoDoAplicativoCadastro,
             icon: Icons.psychology,
             iconColor: tokens.accent,
-            summary: _onboardingState?.appMode == 'PARENTAL' ? 'Controle Parental' : 'Auto-Controle',
+            summary: _onboardingState?.appMode == 'PARENTAL' ? tr.controleParental : tr.autoControle,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1667,7 +2338,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          tr.modoAtivoP0(_onboardingState?.appMode == "PARENTAL" ? "Controle Parental" : "Auto-Controle"),
+                          tr.modoAtivoP0(_onboardingState?.appMode == "PARENTAL" ? tr.controleParental : tr.autoControle),
                           style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold, color: tokens.text),
                         ),
                         SizedBox(height: context.space(1)),
@@ -1683,7 +2354,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                     final button = OutlinedButton.icon(
                       icon: const Icon(Icons.restart_alt, size: 16),
                       label: Text(tr.trocarModoRefazerCadastro),
-                      onPressed: widget.onResetOnboarding,
+                      onPressed: _handleResetOnboardingPressed,
                     );
 
                     if (isNarrow) {
@@ -1902,7 +2573,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  tr.estaEtapaConfiguraOsArquivosDe,
+                  _isWindows ? tr.guardWindowsEtapaConfigura : tr.estaEtapaConfiguraOsArquivosDe,
                   style: context.text.bodySmall?.copyWith(color: tokens.mutedText, height: 1.4),
                 ),
                 SizedBox(height: context.space(3)),
@@ -1935,15 +2606,17 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      IconButton(
-                        icon: Icon(Icons.copy, size: 16, color: tokens.primary),
-                        tooltip: tr.copiarComando,
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: cmd));
-                          ScaffoldMessenger.of(
-                            context,
-                          ).showSnackBar(SnackBar(content: Text(tr.comandoCopiadoParaAAreaDe)));
-                        },
+                      A11ySafeTooltip(
+                        message: tr.copiarComando,
+                        child: IconButton(
+                          icon: Icon(Icons.copy, size: 16, color: tokens.primary),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: cmd));
+                            ScaffoldMessenger.of(
+                              context,
+                            ).showSnackBar(SnackBar(content: Text(tr.comandoCopiadoParaAAreaDe)));
+                          },
+                        ),
                       ),
                     ],
                   ),
@@ -1992,14 +2665,16 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     );
   }
 
-  Future<void> _showChromeGuideDialog() async {
+  Future<void> _showChromeGuideDialog({bool isEdge = false}) async {
     final path = BrowserExtensionInstaller.getCanonicalExtensionDir();
     if (!mounted) return;
     final tokens = context.tokens;
 
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
+    BrowserExtensionGuard.markGuideOpened();
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
         title: Row(
           children: [
             Icon(Icons.extension, color: tokens.info),
@@ -2043,7 +2718,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                 SizedBox(height: context.space(2)),
                 _buildStepItem(ctx, '1', tr.cliqueNoBotaoAbrirChromeAbaixo),
                 SizedBox(height: context.space(2)),
-                _buildStepItem(ctx, '2', tr.noChromeAtiveAChaveModo),
+                _buildStepItem(ctx, '2', isEdge ? tr.passoModoDevEdge : tr.noChromeAtiveAChaveModo),
                 SizedBox(height: context.space(2)),
                 _buildStepItem(ctx, '3', tr.cliqueNoBotaoCarregarSemCompactacao),
                 SizedBox(height: context.space(2)),
@@ -2068,15 +2743,17 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      IconButton(
-                        icon: Icon(Icons.copy, size: 16, color: tokens.primary),
-                        tooltip: tr.copiarCaminho,
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: path));
-                          ScaffoldMessenger.of(
-                            context,
-                          ).showSnackBar(SnackBar(content: Text(tr.caminhoCopiadoParaAAreaDe)));
-                        },
+                      A11ySafeTooltip(
+                        message: tr.copiarCaminho,
+                        child: IconButton(
+                          icon: Icon(Icons.copy, size: 16, color: tokens.primary),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: path));
+                            ScaffoldMessenger.of(
+                              context,
+                            ).showSnackBar(SnackBar(content: Text(tr.caminhoCopiadoParaAAreaDe)));
+                          },
+                        ),
                       ),
                     ],
                   ),
@@ -2105,7 +2782,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             label: Text(tr.abrirChrome),
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: path));
-              await BrowserExtensionInstaller.launchGoogleChromeWithExtensionGuide();
+              await BrowserExtensionInstaller.launchGoogleChromeWithExtensionGuide(isEdge: isEdge);
               if (mounted) {
                 _showSnack(tr.chromeAbertoCaminhoCopiadoParaA, true);
               }
@@ -2114,6 +2791,9 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
         ],
       ),
     );
+    } finally {
+      BrowserExtensionGuard.markGuideClosed();
+    }
   }
 
   void _showFirefoxGuideDialog() {
@@ -2167,14 +2847,16 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      IconButton(
-                        icon: Icon(Icons.copy, size: 16, color: tokens.warning),
-                        tooltip: tr.copiarCaminho,
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: manifestPath));
-                          ScaffoldMessenger.of(context)
-                              .showSnackBar(SnackBar(content: Text(tr.caminhoDoManifestJsonCopiado)));
-                        },
+                      A11ySafeTooltip(
+                        message: tr.copiarCaminho,
+                        child: IconButton(
+                          icon: Icon(Icons.copy, size: 16, color: tokens.warning),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: manifestPath));
+                            ScaffoldMessenger.of(context)
+                                .showSnackBar(SnackBar(content: Text(tr.caminhoDoManifestJsonCopiado)));
+                          },
+                        ),
                       ),
                     ],
                   ),
@@ -2315,6 +2997,117 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     return out;
   }
 
+  Widget _buildAndroidFirefoxPairingCard() {
+    final tokens = context.tokens;
+    final token = _androidApiToken;
+    final maskedToken = token != null && token.isNotEmpty
+        ? '•' * (token.length > 24 ? 24 : token.length)
+        : '';
+
+    return _buildCard(
+      id: 'android_firefox_pairing',
+      title: tr.androidFirefoxPairingTitulo,
+      icon: Icons.extension,
+      iconColor: tokens.info,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            tr.androidFirefoxPairingDesc,
+            style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+          ),
+          SizedBox(height: context.space(3)),
+          Container(
+            width: double.infinity,
+            padding: EdgeInsets.all(context.space(3)),
+            decoration: BoxDecoration(
+              color: tokens.mutedBg,
+              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              border: Border.all(color: tokens.border, width: tokens.borderWidth),
+            ),
+            child: Text(
+              tr.androidFirefoxPairingInstrucoes,
+              style: context.text.bodySmall?.copyWith(color: tokens.text, height: 1.4),
+            ),
+          ),
+          SizedBox(height: context.space(3)),
+          Container(
+            width: double.infinity,
+            padding: EdgeInsets.symmetric(
+              horizontal: context.space(3),
+              vertical: context.space(2),
+            ),
+            decoration: BoxDecoration(
+              color: tokens.cardBg,
+              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              border: Border.all(color: tokens.border, width: tokens.borderWidth),
+            ),
+            child: token == null || token.isEmpty
+                ? Text(
+                    tr.androidTokenCarregando,
+                    style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                  )
+                : SelectableText(
+                    key: const Key('android_firefox_token_text'),
+                    _showAndroidToken ? token : maskedToken,
+                    style: context.text.labelMedium?.copyWith(
+                      fontFamily: tokens.fontMono,
+                      color: tokens.text,
+                    ),
+                  ),
+          ),
+          SizedBox(height: context.space(3)),
+          Wrap(
+            spacing: context.space(2),
+            runSpacing: context.space(2),
+            children: [
+              OutlinedButton.icon(
+                key: const Key('android_toggle_token_visibility_btn'),
+                icon: Icon(
+                  _showAndroidToken ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                  size: 16,
+                ),
+                label: Text(_showAndroidToken ? tr.androidOcultarToken : tr.androidMostrarToken),
+                onPressed: token == null || token.isEmpty
+                    ? null
+                    : () => setState(() => _showAndroidToken = !_showAndroidToken),
+              ),
+              FilledButton.icon(
+                key: const Key('android_copy_token_btn'),
+                icon: _loadingAndroidToken
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: tokens.onPrimary),
+                      )
+                    : const Icon(Icons.copy, size: 16),
+                label: Text(tr.androidCopiarToken),
+                onPressed: _loadingAndroidToken
+                    ? null
+                    : () async {
+                        var current = _androidApiToken;
+                        if (current == null || current.isEmpty) {
+                          setState(() => _loadingAndroidToken = true);
+                          current = await _androidPlatform.getOrCreateLocalApiToken();
+                          if (!mounted) return;
+                          setState(() {
+                            _androidApiToken = current;
+                            _loadingAndroidToken = false;
+                          });
+                        }
+                        if (current == null || current.isEmpty) return;
+                        await _androidPlatform.copyToClipboard(current);
+                        await Clipboard.setData(ClipboardData(text: current));
+                        _showSnack(tr.androidTokenCopiado, true);
+                      },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Parental mode: a child account with admin rights can remove Chronos as root.
   Widget _buildAccountProtectionCard() {
     final tokens = context.tokens;
@@ -2350,6 +3143,283 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
           ],
         ],
       ),
+    );
+  }
+
+  Widget _buildFocusDndSection() {
+    final tokens = context.tokens;
+    final status = _focusDndStatus;
+    final isWindows = Platform.isWindows || status?.reason == 'windows_unsupported';
+    final available = !isWindows && (status?.available ?? false);
+    final subtitle = isWindows
+        ? tr.dndIndisponivelWindows
+        : (!available
+              ? tr.dndNenhumBackendLinux
+              : '${tr.dndDuranteFocoDesc}\n${tr.dndBackendDetectado(status!.backend)}');
+    return SwitchListTile(
+      key: const ValueKey('focus_dnd_switch'),
+      contentPadding: EdgeInsets.zero,
+      secondary: const Icon(Icons.do_not_disturb_on_outlined),
+      title: Text(tr.dndDuranteFocoTitulo, style: context.text.bodyMedium),
+      subtitle: Text(
+        subtitle,
+        style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+      ),
+      value: available && (status?.enabledDuringFocus ?? false),
+      onChanged: available
+          ? (val) async {
+              final res = await setFocusDndEnabled(enabled: val);
+              try {
+                final next = await getFocusDndStatus();
+                if (mounted) setState(() => _focusDndStatus = next);
+              } catch (_) {}
+              if (mounted && !res.success && res.message.isNotEmpty) {
+                _showSnack(res.message, false);
+              }
+            }
+          : null,
+    );
+  }
+
+  Widget _buildGlobalBreathSection() {
+    final tokens = context.tokens;
+    final antiCheatActive = _antiCheatState?.isActive == true;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          tr.respiroAntesDeAbrir,
+          style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.bold),
+        ),
+        SizedBox(height: context.space(1)),
+        Text(
+          tr.respiroAntesDeAbrirDesc,
+          style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+        ),
+        SizedBox(height: context.space(2)),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [0, 5, 10, 20, 30].map((secs) {
+            final locked = antiCheatActive && secs < _globalBreathSeconds;
+            final label = secs == 0 ? tr.respiroDesligado : tr.respiroSegundos(secs);
+            return ChoiceChip(
+              key: ValueKey('global_breath_chip_$secs'),
+              label: Text(label),
+              selected: _globalBreathSeconds == secs,
+              onSelected: locked
+                  ? null
+                  : (_) => setState(() => _globalBreathSeconds = secs),
+            );
+          }).toList(),
+        ),
+        SizedBox(height: context.space(2)),
+        OutlinedButton.icon(
+          key: const ValueKey('global_breath_apply_btn'),
+          icon: const Icon(Icons.done_all_rounded, size: 18),
+          label: Text(tr.respiroAplicarATodasRegras),
+          onPressed: () async {
+            final res = await applyGlobalBreathSeconds(
+              breathSeconds: _globalBreathSeconds,
+            );
+            if (!mounted) return;
+            if (res.success) {
+              _showSnack(tr.respiroAplicadoATodas(_globalBreathSeconds), true);
+            } else {
+              final current = getGlobalBreathSeconds().toInt();
+              setState(() => _globalBreathSeconds = current);
+              _showSnack(
+                res.message.isNotEmpty ? res.message : tr.respiroAntiBurlaBloqueado,
+                false,
+              );
+            }
+          },
+        ),
+        if (antiCheatActive) ...[
+          SizedBox(height: context.space(1)),
+          Text(
+            tr.respiroAntiBurlaBloqueado,
+            style: context.text.labelSmall?.copyWith(color: tokens.warning),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildGlobalQuotaRemindersSection() {
+    final cfg = _globalQuotaReminders ??
+        QuotaReminderConfigDto(
+          enabled: true,
+          percentThresholds: Int64List.fromList([50, 80, 95]),
+          remainingMinutesEnabled: true,
+          remainingMinutes: Int64List.fromList([5]),
+        );
+    return QuotaReminderEditor(
+      enabled: cfg.enabled,
+      percentThresholds: cfg.percentThresholds.map((e) => e.toInt()).toList(),
+      remainingMinutesEnabled: cfg.remainingMinutesEnabled,
+      remainingMinutes: cfg.remainingMinutes.map((e) => e.toInt()).toList(),
+      onChanged: (next) async {
+        setState(() => _globalQuotaReminders = next);
+        final res = await setGlobalQuotaReminders(config: next);
+        if (mounted) {
+          _showSnack(
+            res.success ? tr.lembretesSalvos : res.message,
+            res.success,
+          );
+        }
+      },
+    );
+  }
+
+  Widget _buildPillSlider({
+    Key? sliderKey,
+    required String title,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required ValueChanged<double> onChanged,
+    required Future<void> Function(double) onChangeEnd,
+  }) {
+    final tokens = context.tokens;
+    final clamped = value.clamp(min, max);
+    final pctLabel = '${(clamped * 100).round()}%';
+    return Padding(
+      padding: EdgeInsets.only(left: context.space(6), top: context.space(1)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: context.text.bodyMedium?.copyWith(color: tokens.text),
+                ),
+              ),
+              SizedBox(width: context.space(2)),
+              Text(
+                pctLabel,
+                style: context.text.labelMedium?.copyWith(
+                  fontFamily: tokens.fontMono,
+                  fontWeight: FontWeight.bold,
+                  color: tokens.text,
+                ),
+              ),
+            ],
+          ),
+          Slider(
+            key: sliderKey,
+            value: clamped,
+            min: min,
+            max: max,
+            divisions: divisions,
+            label: pctLabel,
+            onChanged: onChanged,
+            onChangeEnd: onChangeEnd,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Floating Accessibility pill settings for Android.
+  Widget _buildAndroidPillSection() {
+    final tokens = context.tokens;
+    final on = _safeBool(getDesktopPillEnabled, true);
+    final f = _focusFilters;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SwitchListTile(
+          key: const Key('android_pill_enabled_switch'),
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.timer_outlined),
+          title: Text(tr.pilulaFlutuanteAndroid, style: context.text.bodyLarge),
+          subtitle: Text(
+            tr.pilulaFlutuanteAndroidDescricao,
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+          ),
+          value: on,
+          onChanged: (v) async {
+            await setDesktopPillEnabled(enabled: v);
+            if (Platform.isAndroid && !Platform.environment.containsKey('FLUTTER_TEST')) {
+              unawaited(AndroidEnforcementService.instance.syncPillNow());
+            }
+            if (mounted) setState(() {});
+          },
+        ),
+        if (on) ...[
+          SwitchListTile(
+            key: const Key('android_pill_hide_when_app_open_switch'),
+            contentPadding: EdgeInsets.only(left: context.space(6)),
+            dense: true,
+            title: Text(tr.pilulaEsconderAppAberto, style: context.text.bodyMedium),
+            subtitle: Text(
+              tr.pilulaEsconderAppAbertoAndroidDescricao,
+              style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
+            ),
+            value: _pillHideWhenAppOpen,
+            onChanged: (v) async {
+              setState(() => _pillHideWhenAppOpen = v);
+              await _savePillSettings({'hideWhenAppOpen': v});
+            },
+          ),
+          if (f != null) ...[
+            SwitchListTile(
+              key: const Key('android_pill_hide_to_eye_switch'),
+              contentPadding: EdgeInsets.only(left: context.space(6)),
+              dense: true,
+              title: Text(tr.pilulaOlhoAoEsconder, style: context.text.bodyMedium),
+              subtitle: Text(
+                tr.pilulaOlhoAoEsconderAndroidDescricao,
+                style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
+              ),
+              value: f.hudHideToEye,
+              onChanged: (v) => _toggleFocusFilter(hudHideToEye: v),
+            ),
+            _buildPillSlider(
+              sliderKey: const Key('android_pill_alpha_slider'),
+              title: tr.pilulaTransparencia,
+              value: _pillAlphaDrag ?? f.hudAlpha,
+              min: 0.15,
+              max: 1.0,
+              divisions: 17,
+              onChanged: (v) => setState(() => _pillAlphaDrag = v),
+              onChangeEnd: (v) async {
+                await _toggleFocusFilter(hudAlpha: v, silentSuccess: true);
+                if (mounted) setState(() => _pillAlphaDrag = null);
+              },
+            ),
+            _buildPillSlider(
+              sliderKey: const Key('android_pill_scale_slider'),
+              title: tr.pilulaTamanho,
+              value: _pillScaleDrag ?? f.hudScale,
+              min: 0.7,
+              max: 1.6,
+              divisions: 18,
+              onChanged: (v) => setState(() => _pillScaleDrag = v),
+              onChangeEnd: (v) async {
+                await _toggleFocusFilter(hudScale: v, silentSuccess: true);
+                if (mounted) setState(() => _pillScaleDrag = null);
+              },
+            ),
+          ],
+          Padding(
+            padding: EdgeInsets.only(left: context.space(6)),
+            child: TextButton.icon(
+              key: const Key('android_pill_reset_position_button'),
+              icon: const Icon(Icons.restart_alt, size: 16),
+              label: Text(tr.pilulaVoltarAoCanto),
+              onPressed: () async {
+                await _androidPlatform.resetPillPosition();
+                _showSnack(tr.pilulaVoltouAoCanto, true);
+              },
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -2398,7 +3468,22 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             value: _pillAutoHideFullscreen,
             onChanged: (v) async {
               setState(() => _pillAutoHideFullscreen = v);
-              await _setPillAutoHideFullscreen(v);
+              await _savePillSettings({'autoHideFullscreen': v});
+            },
+          ),
+          SwitchListTile(
+            key: const Key('pill_hide_when_app_open_switch'),
+            contentPadding: EdgeInsets.only(left: context.space(6)),
+            dense: true,
+            title: Text(tr.pilulaEsconderAppAberto, style: context.text.bodyMedium),
+            subtitle: Text(
+              tr.pilulaEsconderAppAbertoDescricao,
+              style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
+            ),
+            value: _pillHideWhenAppOpen,
+            onChanged: (v) async {
+              setState(() => _pillHideWhenAppOpen = v);
+              await _savePillSettings({'hideWhenAppOpen': v});
             },
           ),
           if (f != null) ...[
@@ -2713,7 +3798,10 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                   icon: const Icon(Icons.tune, size: 16),
                   label: Text(tr.tiposPorCanalPalavra),
                   onPressed: () async {
-                    await showDialog<void>(context: context, builder: (_) => const YoutubeCustomTypesDialog());
+                    await showDialog<void>(
+                      context: context,
+                      builder: (_) => YoutubeCustomTypesDialog(isAndroidOverride: _isAndroid),
+                    );
                     if (mounted) setState(() {});
                   },
                 ),
@@ -2741,15 +3829,19 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
     final tokens = context.tokens;
     final cfg = _grayscaleConfig ?? _defaultGrayscaleConfig;
     final isManual = cfg.mode == 'manual' || (cfg.mode == 'off' && filters.globalGrayscale);
-    final isScheduled = cfg.mode == 'scheduled';
+    final isScheduled = cfg.mode == 'scheduled' || (isManual && _rememberedWindDownOn);
     final timeLabel = _formatHhMm(cfg.scheduleHour, cfg.scheduleMinute);
     final summary = isManual
         ? tr.tonsDeCinzaManualResumo
         : (isScheduled ? timeLabel : tr.tonsDeCinzaDesligado);
 
+    final systemLabel = _isAndroid ? tr.tonsDeCinzaAlcanceAparelhoInteiro : tr.tonsDeCinzaAlcancePcInteiro;
+    final systemIcon = _isAndroid ? Icons.smartphone_outlined : Icons.desktop_windows_outlined;
+
     final scopes = <(String id, String label, IconData icon)>[
-      ('browser', tr.tonsDeCinzaAlcanceNavegador, Icons.public),
-      ('system', tr.tonsDeCinzaAlcancePcInteiro, Icons.desktop_windows_outlined),
+      if (!_isAndroid)
+        ('browser', tr.tonsDeCinzaAlcanceNavegador, Icons.public),
+      ('system', systemLabel, systemIcon),
     ];
 
     return Padding(
@@ -2800,11 +3892,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
               style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
             ),
             value: isManual,
-            onChanged: (val) {
-              _saveGrayscaleConfig(
-                _grayscaleWith(cfg, mode: val ? 'manual' : 'off'),
-              );
-            },
+            onChanged: (val) => _toggleManualGrayscale(cfg, filters, val),
           ),
           SizedBox(height: context.space(2)),
           Text(
@@ -2821,7 +3909,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                   key: Key('grayscale_scope_$scopeId'),
                   avatar: Icon(icon, size: 16),
                   label: Text(label),
-                  selected: (cfg.scope == 'both' ? 'system' : cfg.scope) == scopeId,
+                  selected: _isAndroid || (cfg.scope == 'both' ? 'system' : cfg.scope) == scopeId,
                   onSelected: (_) {
                     if (cfg.scope == scopeId) return;
                     _saveGrayscaleConfig(_grayscaleWith(cfg, scope: scopeId));
@@ -2829,11 +3917,119 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                 ),
             ],
           ),
-          if (!cfg.systemSupported) ...[
+          if (!_isAndroid && !cfg.systemSupported) ...[
             SizedBox(height: context.space(2)),
             Text(
               tr.tonsDeCinzaPcIndisponivel,
               style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+            ),
+          ],
+          if (_isAndroid) ...[
+            FutureBuilder<AndroidGrayscaleStatus?>(
+              future: _androidGrayscaleStatusFuture ??= _androidPlatform.getGrayscaleStatus(),
+              builder: (context, snap) {
+                final st = snap.data;
+                final bool hasRealPermission = st != null &&
+                    (st.mode == 'daltonizer' || st.hasWriteSecureSettings || st.isDeviceOwner);
+                final String? text;
+                if (st == null) {
+                  text = snap.connectionState == ConnectionState.done
+                      ? tr.tonsDeCinzaAndroidSemAcessibilidade
+                      : null;
+                } else if (st.mode == 'daltonizer') {
+                  text = tr.tonsDeCinzaAndroidFiltroSistemaAtivo;
+                } else if (st.mode == 'overlay' && st.accessibilityActive) {
+                  text = tr.tonsDeCinzaAndroidAproximacao;
+                } else {
+                  text = tr.tonsDeCinzaAndroidSemAcessibilidade;
+                }
+                if (text == null) return const SizedBox.shrink();
+                return Container(
+                  width: double.infinity,
+                  margin: EdgeInsets.only(top: context.space(2)),
+                  padding: EdgeInsets.all(context.space(2)),
+                  decoration: BoxDecoration(
+                    color: tokens.mutedBg,
+                    borderRadius: BorderRadius.circular(tokens.radiusSm),
+                    border: Border.all(color: tokens.border, width: tokens.borderWidth),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        text,
+                        style: context.text.bodySmall?.copyWith(color: tokens.mutedText, height: 1.35),
+                      ),
+                      if (!hasRealPermission) ...[
+                        SizedBox(height: context.space(2)),
+                        Text(
+                          tr.tonsDeCinzaAndroidAdbTitulo,
+                          style: context.text.bodySmall?.copyWith(
+                            color: tokens.text,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        SizedBox(height: context.space(1)),
+                        Text(
+                          tr.tonsDeCinzaAndroidAdbPassos,
+                          style: context.text.bodySmall?.copyWith(
+                            color: tokens.mutedText,
+                            height: 1.35,
+                          ),
+                        ),
+                        SizedBox(height: context.space(1)),
+                        Container(
+                          width: double.infinity,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: context.space(2),
+                            vertical: context.space(1),
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.cardBg,
+                            borderRadius: BorderRadius.circular(tokens.radiusSm),
+                            border: Border.all(color: tokens.border, width: tokens.borderWidth),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: SelectableText(
+                                  tr.tonsDeCinzaAndroidComandoAdb,
+                                  style: context.text.bodySmall?.copyWith(
+                                    fontFamily: tokens.fontMono,
+                                    color: tokens.text,
+                                  ),
+                                ),
+                              ),
+                              A11ySafeTooltip(
+                                message: tr.tonsDeCinzaAndroidComandoAdb,
+                                child: IconButton(
+                                  key: const Key('android_grayscale_copy_adb_button'),
+                                  icon: const Icon(Icons.copy, size: 16),
+                                  onPressed: () {
+                                    Clipboard.setData(
+                                      ClipboardData(text: tr.tonsDeCinzaAndroidComandoAdb),
+                                    );
+                                    _showSnack(tr.tonsDeCinzaAndroidComandoCopiado, true);
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        SizedBox(height: context.space(2)),
+                        OutlinedButton.icon(
+                          key: const Key('android_grayscale_verify_button'),
+                          icon: const Icon(Icons.verified_user_outlined, size: 16),
+                          label: Text(tr.tonsDeCinzaAndroidVerificar),
+                          onPressed: _verifyingAndroidGrayscale
+                              ? null
+                              : _verifyAndroidGrayscalePermission,
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
             ),
           ],
           SizedBox(height: context.space(2)),
@@ -2848,8 +4044,13 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             ),
             value: isScheduled,
             onChanged: (val) {
+              if (isManual && !val && _rememberedWindDownOn) {
+                setState(() => _rememberedWindDownOn = false);
+                return;
+              }
               _saveGrayscaleConfig(
                 _grayscaleWith(cfg, mode: val ? 'scheduled' : 'off'),
+                nextWindDownRemembered: val,
               );
             },
           ),
@@ -2999,6 +4200,31 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
             tr.configureFiltrosDeCssEHtml,
             style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
           ),
+          if (_isAndroid) ...[
+            SizedBox(height: context.space(3)),
+            Container(
+              width: double.infinity,
+              padding: EdgeInsets.all(context.space(3)),
+              decoration: BoxDecoration(
+                color: tokens.info.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(tokens.radiusSm),
+                border: Border.all(color: tokens.info.withValues(alpha: 0.4), width: tokens.borderWidth),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.info_outline, color: tokens.info, size: 20),
+                  SizedBox(width: context.space(2)),
+                  Expanded(
+                    child: Text(
+                      tr.filtrosFocoAvisoAndroid,
+                      style: context.text.bodySmall?.copyWith(color: tokens.text, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           SizedBox(height: context.space(4)),
 
           // 🌐 DETOX GLOBAL (PRIMEIRO) — inclui Tons de cinza unificado
@@ -3228,11 +4454,21 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
           Divider(height: context.space(6), color: tokens.border),
 
           // 🎮 LAUNCHERS & JOGOS (STEAM API + GENERIC LAUNCHERS)
-          ..._buildLauncherSection(filters),
-          Divider(height: context.space(6), color: tokens.border),
+          if (!_isAndroid) ...[
+            ..._buildLauncherSection(filters),
+            Divider(height: context.space(6), color: tokens.border),
+          ],
 
           // 🎯 HUD FLUTUANTE NOS NAVEGADORES
           _buildPlatformHeader(tr.hudFlutuanteNosNavegadoresPilula, Icons.layers_outlined, tokens.info),
+          if (_isAndroid)
+            Padding(
+              padding: EdgeInsets.only(bottom: context.space(2)),
+              child: Text(
+                tr.funcionaApenasNoFirefoxAndroidComExtensao,
+                style: context.text.labelSmall?.copyWith(color: tokens.warning),
+              ),
+            ),
           _buildHudSlider(
             icon: Icons.opacity,
             title: tr.opacidadeDaPilulaAlfa,
@@ -3704,15 +4940,17 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
               children: terms.map((term) {
                 final display = termDisplayMap[term] ?? term;
                 final labelText = display.toLowerCase() != term.toLowerCase() ? '$display ($term)' : display;
-                return InputChip(
-                  label: Text(labelText, style: context.text.bodySmall?.copyWith(color: tokens.text)),
-                  tooltip: display.toLowerCase() != term.toLowerCase() ? tr.tagCanonicaSteamApiP0(term) : null,
-                  deleteIcon: Icon(
-                    antiCheatActive ? Icons.lock_outline : Icons.close,
-                    size: 15,
-                    color: antiCheatActive ? tokens.warning : null,
+                return A11ySafeTooltip(
+                  message: display.toLowerCase() != term.toLowerCase() ? tr.tagCanonicaSteamApiP0(term) : '',
+                  child: InputChip(
+                    label: Text(labelText, style: context.text.bodySmall?.copyWith(color: tokens.text)),
+                    deleteIcon: Icon(
+                      antiCheatActive ? Icons.lock_outline : Icons.close,
+                      size: 15,
+                      color: antiCheatActive ? tokens.warning : null,
+                    ),
+                    onDeleted: () => onRemove(term),
                   ),
-                  onDeleted: () => onRemove(term),
                 );
               }).toList(),
             ),
@@ -3728,11 +4966,13 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
               spacing: context.space(2),
               runSpacing: context.space(1),
               children: quickSuggestions.map((tag) {
-                return ActionChip(
-                  label: Text('+ ${tag.label}', style: context.text.labelSmall?.copyWith(color: tokens.text)),
-                  tooltip: tag.secondaryLabel != null ? tr.enviaP0ParaASteamApi(tag.value) : null,
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => onAdd(tag.value),
+                return A11ySafeTooltip(
+                  message: tag.secondaryLabel != null ? tr.enviaP0ParaASteamApi(tag.value) : '',
+                  child: ActionChip(
+                    label: Text('+ ${tag.label}', style: context.text.labelSmall?.copyWith(color: tokens.text)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => onAdd(tag.value),
+                  ),
                 );
               }).toList(),
             ),
@@ -3790,7 +5030,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
                   ),
                 ),
                 SizedBox(width: context.space(2)),
-                Tooltip(
+                A11ySafeTooltip(
                   message: allOn ? tr.desativarTodos : tr.ativarTodos,
                   child: Switch(value: allOn, onChanged: onAll),
                 ),
@@ -3805,7 +5045,53 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
           child: expanded
               ? Padding(
                   padding: EdgeInsets.only(left: context.space(2), bottom: context.space(2)),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_isAndroid) ...[
+                        Container(
+                          width: double.infinity,
+                          margin: EdgeInsets.only(bottom: context.space(2)),
+                          padding: EdgeInsets.symmetric(horizontal: context.space(2), vertical: context.space(1)),
+                          decoration: BoxDecoration(
+                            color: tokens.warning.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(tokens.radiusSm),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.info_outline, size: 14, color: tokens.warning),
+                              SizedBox(width: context.space(1)),
+                              Expanded(
+                                child: Text(
+                                  tr.funcionaApenasNoFirefoxAndroidComExtensao,
+                                  style: context.text.labelSmall?.copyWith(color: tokens.warning),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (FocusedBrowserPolicy.serviceById(id) != null)
+                          Padding(
+                            padding: EdgeInsets.only(bottom: context.space(2)),
+                            child: OutlinedButton.icon(
+                              key: ValueKey<String>('open_focused_browser_$id'),
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => FocusedBrowserScreen(
+                                      initialServiceId: FocusedBrowserPolicy.serviceById(id)!.id,
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.public_rounded, size: 16),
+                              label: Text(tr.abrirNoNavegadorFocado),
+                            ),
+                          ),
+                      ],
+                      ...children,
+                    ],
+                  ),
                 )
               : const SizedBox(width: double.infinity),
         ),
@@ -3871,6 +5157,62 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView> {
           ),
           SizedBox(width: context.space(2)),
           Switch(value: value, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _applySystemTimezone(String systemTz) async {
+    if (_savingTz) return;
+    setState(() => _savingTz = true);
+    try {
+      final res = await setLockedTz(name: systemTz);
+      if (!mounted) return;
+      if (!res.success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          context.feedbackSnackBar(res.message, ok: false),
+        );
+        return;
+      }
+      final updated = await getTzStatus();
+      if (!mounted) return;
+      setState(() => _tzStatus = updated);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _savingTz = false);
+    }
+  }
+
+  Widget _buildTimezoneCard() {
+    final tokens = context.tokens;
+    final status = _tzStatus;
+    final systemTz = status?.system;
+    final showSystemDiff = status != null && status.differs && systemTz != null && systemTz.isNotEmpty;
+
+    return _buildCard(
+      id: 'timezone',
+      title: tr.fusoHorario,
+      icon: Icons.public,
+      iconColor: tokens.info,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (status != null) ...[
+            Text(tr.chronosUsaOFuso(status.locked), style: context.text.bodyMedium),
+            if (showSystemDiff) ...[
+              SizedBox(height: context.space(1)),
+              Text(
+                tr.sistemaEstaEmFuso(systemTz),
+                style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+              ),
+              SizedBox(height: context.space(3)),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.sync, size: 16),
+                label: Text(tr.usarFusoDoSistema(systemTz)),
+                onPressed: _savingTz ? null : () => _applySystemTimezone(systemTz),
+              ),
+            ],
+          ],
         ],
       ),
     );

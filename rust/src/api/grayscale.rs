@@ -57,6 +57,8 @@ pub fn set_grayscale_config(config: GrayscaleConfigDto) -> ActionFeedback {
     let anti_cheat = crate::engine::get_anti_cheat_state().is_active;
     match grayscale::set_config_checked(&next, anti_cheat) {
         Ok(_) => {
+            #[cfg(target_os = "windows")]
+            grayscale::apply_current_from("api", true);
             trigger_daemon_nudge();
             ActionFeedback {
                 success: true,
@@ -68,4 +70,10 @@ pub fn set_grayscale_config(config: GrayscaleConfigDto) -> ActionFeedback {
             message: crate::i18n::tr_msg(&msg),
         },
     }
+}
+
+/// Restores system screen shader to normal colors if Chronos activated grayscale.
+#[flutter_rust_bridge::frb(sync)]
+pub fn restore_system_grayscale() {
+    grayscale::restore_system();
 }

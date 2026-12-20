@@ -255,6 +255,8 @@ ytm-shorts-lockup-view-model,
 ytm-shorts-lockup-view-model-v2,
 ytd-reel-item-renderer,
 ytd-rich-item-renderer:has(a[href*="/shorts/"]),
+yt-lockup-view-model:has(a[href*="/shorts/"]),
+ytd-rich-section-renderer:has(a[href*="/shorts/"]),
 ytd-video-renderer:has(a[href*="/shorts/"]),
 ytd-grid-video-renderer:has(a[href*="/shorts/"]),
 ytd-compact-video-renderer:has(a[href*="/shorts/"]),
@@ -267,7 +269,17 @@ tp-yt-paper-tab:has([aria-label="Shorts"]),
 yt-chip-cloud-chip-renderer:has([title="Shorts"]),
 ytd-shorts,
 #shorts-container,
-a[href^="/shorts"] {
+a[href^="/shorts"],
+ytm-reel-shelf-renderer,
+ytm-rich-section-renderer:has(ytm-shorts-lockup-view-model),
+ytm-pivot-bar-item-renderer:has(a[href^="/shorts"]),
+ytm-pivot-bar-item-renderer:has(.pivot-shorts),
+ytm-pivot-bar-renderer [aria-label*="Shorts" i],
+ytm-video-with-context-renderer:has(a[href*="/shorts/"]),
+ytm-compact-video-renderer:has(a[href*="/shorts/"]),
+ytm-shorts,
+ytm-reel-player-renderer,
+[data-mode="shorts"] {
   display: none !important;
 }
 `;
@@ -285,7 +297,14 @@ ytd-rich-item-renderer:has(a[href*="/playables"]),
 ytd-video-renderer:has(a[href*="/playables"]),
 ytd-guide-entry-renderer:has(a[href^="/playables"]),
 ytd-mini-guide-entry-renderer:has(a[href^="/playables"]),
-a[href^="/playables"] {
+a[href^="/playables"],
+ytm-rich-section-renderer:has(a[href*="/playables"]),
+ytm-rich-shelf-renderer:has(a[href*="/playables"]),
+ytm-shelf-renderer:has(a[href*="/playables"]),
+ytm-game-card-view-model,
+ytm-rich-item-renderer:has(a[href*="/playables"]),
+ytm-compact-video-renderer:has(a[href*="/playables"]),
+ytm-pivot-bar-item-renderer:has(a[href*="/playables"]) {
   display: none !important;
 }
 `;
@@ -294,6 +313,16 @@ a[href^="/playables"] {
       if (filters.ytShowOnlyEnabled) {
         // "Mostrar apenas": feed/related cards start hidden and are revealed one by one
         // (data-chronos-yt-ok="1") once their video type is known to be allowed.
+        const isYtHomeOrSubs =
+          path === "/" || path === "" || path.startsWith("/feed/subscriptions");
+        const mobileBrowseNoSubtypeCss = isYtHomeOrSubs
+          ? `
+ytm-browse:not([page-subtype="channels"]):not([page-subtype="playlist"]) ytm-rich-item-renderer:not([data-chronos-yt-ok="1"]),
+ytm-browse:not([page-subtype="channels"]):not([page-subtype="playlist"]) ytm-video-with-context-renderer:not([data-chronos-yt-ok="1"]),
+ytm-browse:not([page-subtype="channels"]):not([page-subtype="playlist"]) ytm-rich-section-renderer,
+ytm-browse:not([page-subtype="channels"]):not([page-subtype="playlist"]) ytm-shorts-lockup-view-model:not([data-chronos-yt-ok="1"]),
+ytm-browse:not([page-subtype="channels"]):not([page-subtype="playlist"]) ytm-shorts-lockup-view-model-v2:not([data-chronos-yt-ok="1"]),`
+          : "";
         css += `
 ytd-browse[page-subtype="home"] ytd-rich-item-renderer:not([data-chronos-yt-ok="1"]),
 ytd-browse[page-subtype="subscriptions"] ytd-rich-item-renderer:not([data-chronos-yt-ok="1"]),
@@ -301,6 +330,17 @@ ytd-browse[page-subtype="home"] ytd-rich-section-renderer,
 ytd-watch-next-secondary-results-renderer ytd-compact-video-renderer:not([data-chronos-yt-ok="1"]),
 ytd-watch-next-secondary-results-renderer yt-lockup-view-model:not([data-chronos-yt-ok="1"]),
 ytd-watch-next-secondary-results-renderer ytd-reel-shelf-renderer,
+ytm-browse[page-subtype="home"] ytm-rich-item-renderer:not([data-chronos-yt-ok="1"]),
+ytm-browse[page-subtype="home"] ytm-video-with-context-renderer:not([data-chronos-yt-ok="1"]),
+ytm-browse[page-subtype="home"] ytm-rich-section-renderer,
+ytm-browse[page-subtype="home"] ytm-shorts-lockup-view-model:not([data-chronos-yt-ok="1"]),
+ytm-browse[page-subtype="home"] ytm-shorts-lockup-view-model-v2:not([data-chronos-yt-ok="1"]),
+ytm-browse[page-subtype="subscriptions"] ytm-rich-item-renderer:not([data-chronos-yt-ok="1"]),
+ytm-browse[page-subtype="subscriptions"] ytm-video-with-context-renderer:not([data-chronos-yt-ok="1"]),${mobileBrowseNoSubtypeCss}
+ytm-watch-next-secondary-results-renderer ytm-compact-video-renderer:not([data-chronos-yt-ok="1"]),
+ytm-item-section-renderer[section-identifier="related-items"] ytm-video-with-context-renderer:not([data-chronos-yt-ok="1"]),
+ytm-item-section-renderer[section-identifier="related-items"] ytm-compact-video-renderer:not([data-chronos-yt-ok="1"]),
+ytm-reel-shelf-renderer,
 .ytp-endscreen-content,
 .ytp-ce-element,
 .ytp-videowall-still {
@@ -316,6 +356,11 @@ html[data-chronos-yt-home="1"] ytd-browse[page-subtype="home"] ytd-rich-grid-ren
 html[data-chronos-yt-home="1"] ytd-browse[page-subtype="home"] #contents,
 html[data-chronos-yt-home="1"] ytd-page-manager > ytd-browse[page-subtype="home"],
 ytd-browse[page-subtype="home"] ytd-rich-grid-renderer,
+html[data-chronos-yt-home="1"] ytm-browse[page-subtype="home"],
+html[data-chronos-yt-home="1"] ytm-single-column-browse-results-renderer,
+html[data-chronos-yt-home="1"] ytm-rich-grid-renderer,
+html[data-chronos-yt-home="1"] .browse-items,
+html[data-chronos-yt-home="1"] #app ytm-browse,
 .ytp-endscreen-content,
 .ytp-ce-element,
 .ytp-videowall-still {
@@ -332,7 +377,10 @@ ytd-browse[page-subtype="home"] ytd-rich-grid-renderer,
 ytd-watch-flexy #secondary,
 ytd-watch-next-secondary-results-renderer,
 #chat,
-ytd-live-chat-frame {
+ytd-live-chat-frame,
+ytm-item-section-renderer[section-identifier="related-items"],
+ytm-watch-next-secondary-results-renderer,
+ytm-single-column-watch-next-results-renderer > ytm-item-section-renderer:not([section-identifier="comment-item-section"]) {
   display: none !important;
 }
 `;
@@ -343,7 +391,12 @@ ytd-live-chat-frame {
 #comments,
 ytd-comments,
 ytd-item-section-renderer:has(#comments, ytd-comments),
-ytd-comments-header-renderer {
+ytd-comments-header-renderer,
+ytm-comments-entry-point-header-renderer,
+ytm-comment-section-renderer,
+ytm-item-section-renderer[section-identifier="comment-item-section"],
+ytm-comments-header-renderer,
+.comment-section {
   display: none !important;
 }
 `;
@@ -356,10 +409,13 @@ ytd-comments-header-renderer {
         css += `
 a[href^="/reels"],
 a[href*="/reels/"],
+a[href^="/reel/"],
+a[href*="/reel/"],
 div:has(> a[href*="/reels/"]),
 svg[aria-label*="Reels" i],
 a[role="link"]:has(svg[aria-label*="Reels" i]),
-article:has(a[href*="/reels/"]) {
+article:has(a[href*="/reels/"]),
+article:has(a[href*="/reel/"]) {
   display: none !important;
 }
 `;
@@ -368,6 +424,7 @@ article:has(a[href*="/reels/"]) {
       if (filters.igBlockFeed) {
         css += `
 html[data-chronos-path="/"] main[role="main"] article,
+html[data-chronos-path="/"] main[role="main"] div:has(> article),
 html[data-chronos-path="/"] div[role="feed"],
 main[role="main"] > section > div > div:has(article),
 main[role="main"] div[role="feed"],
@@ -391,14 +448,32 @@ div[role="dialog"]:has(article) ul._a9ym {
       }
     }
 
-    // 4. TikTok
+    // 4. TikTok (For You, Following, Explore, Friends + modern feed containers & player)
     if (host.includes("tiktok.com") && filters.ttBlockFeed) {
       css += `
 [data-e2e="recommend-list-item-container"],
 [data-e2e="feed-container"],
 [data-e2e="recommend-list-container"],
+[data-e2e="feed-video"],
+[data-e2e="browse-video"],
+[data-e2e="following-item-list"],
+[data-e2e="explore-item-list"],
+#main-content-homepage_hot,
+#main-content-homepage_follow,
+#main-content-homepage_friends,
+#main-content-explore,
+#column-list-container,
 div[class*="DivItemContainer"],
-main div[data-e2e*="video-feed"] {
+div[class*="DivFeedWrapper"],
+div[class*="DivColumnListContainer"],
+div[class*="DivOneColumnContainer"],
+main div[data-e2e*="video-feed"],
+html[data-chronos-tt-feed="1"] main,
+html[data-chronos-tt-feed="1"] [id^="main-content-homepage"],
+html[data-chronos-tt-feed="1"] div[id^="xgwrapper-"],
+html[data-chronos-tt-feed="1"] .xgplayer,
+html[data-chronos-tt-feed="1"] article:has(video),
+html[data-chronos-tt-feed="1"] video {
   display: none !important;
 }
 `;
@@ -483,10 +558,14 @@ html[data-chronos-path="/home"] [data-testid="primaryColumn"] section[role="regi
     if (host.includes("linkedin.com") && filters.liBlockFeed) {
       css += `
 .feed-shared-update-v2,
+[data-id^="urn:li:activity"],
+[data-view-name="feed-full-update"],
+[data-testid="mainFeed"],
 main.scaffold-layout__main .scaffold-finite-scroll,
 main[role="main"] .feed-shared-update-v2,
 main[role="main"] [data-finite-scroll-hotkey-context="FEED"],
-html[data-chronos-path^="/feed"] main.scaffold-layout__main {
+html[data-chronos-path^="/feed"] main.scaffold-layout__main,
+html[data-chronos-path^="/feed"] main [data-testid="lazy-column"] {
   display: none !important;
 }
 `;
@@ -528,7 +607,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
       }
     }
     if (host.includes("instagram.com")) {
-      if (filters.igBlockReels && path.startsWith("/reels")) {
+      if (filters.igBlockReels && (path.startsWith("/reels") || path.startsWith("/reel/"))) {
         return `${origin}/`;
       }
       if (filters.igBlockFeed && path.startsWith("/explore")) {
@@ -536,6 +615,93 @@ faceplate-tracker[noun="notifications"] .badge-count,
       }
     }
     return null;
+  }
+
+  function isTikTokFeedPath(pathInput) {
+    const p = String(pathInput || "/").toLowerCase();
+    return (
+      p === "/" ||
+      p === "" ||
+      /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:foryou|following|explore|friends)(?:\/|$)/.test(p)
+    );
+  }
+
+  const TIKTOK_FEED_MEDIA_ANCESTOR_SEL =
+    '[data-e2e="recommend-list-item-container"], [data-e2e="feed-container"], [data-e2e="recommend-list-container"], [data-e2e="feed-video"], [data-e2e="browse-video"], [data-e2e="following-item-list"], [data-e2e="explore-item-list"], #main-content-homepage_hot, #main-content-homepage_follow, #main-content-homepage_friends, #main-content-explore, #column-list-container, div[class*="DivItemContainer"], div[class*="DivFeedWrapper"]';
+
+  function isMediaBlockedAt(filters, host, path, el) {
+    if (host.includes("tiktok.com") && filters.ttBlockFeed) {
+      if (isTikTokFeedPath(path)) return true;
+      if (el && typeof el.closest === "function" && el.closest(TIKTOK_FEED_MEDIA_ANCESTOR_SEL)) {
+        return true;
+      }
+    }
+    if ((host.includes("youtube.com") || host.includes("youtu.be")) && filters.ytBlockShorts) {
+      if (path.startsWith("/shorts")) return true;
+      if (
+        el &&
+        typeof el.closest === "function" &&
+        el.closest("ytd-shorts, ytm-shorts, ytd-reel-video-renderer, ytm-reel-player-renderer")
+      ) {
+        return true;
+      }
+    }
+    if (host.includes("instagram.com")) {
+      if (filters.igBlockReels && (path.startsWith("/reels") || path.startsWith("/reel/"))) {
+        return true;
+      }
+      if (filters.igBlockFeed && (path === "/" || path === "" || path.startsWith("/explore"))) {
+        if (el && typeof el.closest === "function" && el.closest('main[role="main"]')) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  const latestMediaContextByDoc = typeof WeakMap === "function" ? new WeakMap() : null;
+
+  function pauseBlockedMedia(rawFilters, hostInput, pathInput, doc) {
+    if (!doc || typeof doc.querySelectorAll !== "function") return 0;
+    const filters = normalizeFilters(rawFilters);
+    const host = String(hostInput || "").toLowerCase();
+    const path = String(pathInput || "/").toLowerCase();
+    if (latestMediaContextByDoc) {
+      latestMediaContextByDoc.set(doc, { filters, host, path });
+    }
+    let pausedCount = 0;
+    const mediaEls = doc.querySelectorAll("video, audio");
+    for (const m of mediaEls) {
+      if (!m) continue;
+      if (!isMediaBlockedAt(filters, host, path, m)) continue;
+      try {
+        m.autoplay = false;
+        m.muted = true;
+        if (typeof m.pause === "function") m.pause();
+        pausedCount += 1;
+      } catch (_) {}
+      if (
+        typeof m.addEventListener === "function" &&
+        typeof m.getAttribute === "function" &&
+        m.getAttribute("data-chronos-media-guard") !== "1"
+      ) {
+        m.setAttribute("data-chronos-media-guard", "1");
+        m.addEventListener("play", () => {
+          const ctx = (latestMediaContextByDoc && latestMediaContextByDoc.get(doc)) || {
+            filters,
+            host,
+            path,
+          };
+          if (isMediaBlockedAt(ctx.filters, ctx.host, ctx.path, m)) {
+            try {
+              m.muted = true;
+              if (typeof m.pause === "function") m.pause();
+            } catch (_) {}
+          }
+        });
+      }
+    }
+    return pausedCount;
   }
 
   function syncHtmlAttributes(rawFilters, hostInput, pathInput, rootEl) {
@@ -557,6 +723,12 @@ faceplate-tracker[noun="notifications"] .badge-count,
       rootEl.setAttribute("data-chronos-yt-home", "1");
     } else {
       rootEl.removeAttribute("data-chronos-yt-home");
+    }
+
+    if (host.includes("tiktok.com") && filters.ttBlockFeed && isTikTokFeedPath(path)) {
+      rootEl.setAttribute("data-chronos-tt-feed", "1");
+    } else {
+      rootEl.removeAttribute("data-chronos-tt-feed");
     }
 
     if (host.includes("reddit.com") && path.includes("/comments/")) {
@@ -645,18 +817,64 @@ faceplate-tracker[noun="notifications"] .badge-count,
     597: ["Casual"],
     599: ["Simulation", "Simulação"],
     492: ["Indie"],
-    1663: ["FPS"],
+    1663: ["FPS", "Tiro em Primeira Pessoa (FPS)"],
+    1774: ["Shooter", "Tiro"],
+    3839: ["First-Person", "Primeira Pessoa"],
+    1697: ["Third Person", "Terceira Pessoa"],
     3859: ["Multiplayer", "Multijogador"],
-    1775: ["PvP"],
+    128: ["Massively Multiplayer", "MMORPG"],
+    1754: ["MMORPG"],
+    1718: ["MOBA"],
+    1775: ["PvP", "Jogador x Jogador (PvP)"],
     4182: ["Singleplayer", "Um Jogador"],
+    1685: ["Co-op", "Cooperativo"],
+    3843: ["Online Co-Op", "Cooperativo On-line"],
+    3878: ["Competitive", "Competitivo"],
     1716: ["Roguelike"],
+    3959: ["Roguelite"],
     29482: ["Souls-like", "Soulslike"],
     1662: ["Survival", "Sobrevivência"],
+    1667: ["Horror", "Terror"],
+    1721: ["Psychological Horror", "Terror Psicológico"],
+    3978: ["Survival Horror", "Terror de Sobrevivência"],
+    1695: ["Open World", "Mundo Aberto"],
+    4231: ["Action RPG", "RPG de Ação"],
+    1664: ["Puzzle", "Quebra-Cabeça"],
+    1625: ["Platformer", "Plataforma"],
+    1666: ["Card Game", "Jogo de Cartas"],
+    493: ["Early Access", "Acesso Antecipado"],
     4345: ["Gore", "Violência Extrema"],
     4667: ["Violent", "Violento"],
   };
 
   let dynamicSteamTagMap = {};
+  let tagAliasMapCache = null;
+  let tagAliasSourceRef = null;
+
+  function buildTagAliasMap() {
+    if (tagAliasMapCache && tagAliasSourceRef === dynamicSteamTagMap) {
+      return tagAliasMapCache;
+    }
+    const map = new Map();
+    const addGroup = (names) => {
+      if (!Array.isArray(names) || names.length < 2) return;
+      const norms = names.map((n) => foldMatchText(n)).filter(Boolean);
+      if (norms.length < 2) return;
+      for (const n of norms) {
+        let set = map.get(n);
+        if (!set) {
+          set = new Set();
+          map.set(n, set);
+        }
+        for (const other of norms) set.add(other);
+      }
+    };
+    Object.values(STEAM_FALLBACK_TAG_MAP).forEach(addGroup);
+    Object.values(dynamicSteamTagMap || {}).forEach(addGroup);
+    tagAliasMapCache = map;
+    tagAliasSourceRef = dynamicSteamTagMap;
+    return map;
+  }
 
   function decodeUriSafe(str) {
     try {
@@ -752,6 +970,9 @@ faceplate-tracker[noun="notifications"] .badge-count,
     if (!bNorm || !cNorm) return false;
     if (bNorm === cNorm) return true;
     if (isUmbrellaAdultTag(bNorm) && isExplicitAdultCandidate(cNorm)) return true;
+    const aliasMap = buildTagAliasMap();
+    const aliases = aliasMap.get(bNorm);
+    if (aliases && aliases.has(cNorm)) return true;
     const bCompact = compactAlnum(blockedTag);
     const cCompact = compactAlnum(candidate);
     if (bCompact.length >= 3 && bCompact === cCompact) return true;
@@ -831,9 +1052,29 @@ faceplate-tracker[noun="notifications"] .badge-count,
     return clean && !isGenericStorefrontTitle(clean) ? clean : "";
   }
 
+  const STEAM_AUX_SEGMENTS = new Set([
+    "discussions",
+    "guides",
+    "images",
+    "screenshots",
+    "videos",
+    "broadcasts",
+    "workshop",
+    "reviews",
+    "allnews",
+    "news",
+  ]);
+
   function extractSlugTitleFromUrl(parsedUrl, hostLower) {
     if (!parsedUrl || !parsedUrl.pathname) return "";
     const segs = parsedUrl.pathname.split("/").filter(Boolean);
+    if (hostLower.includes("steampowered.com") || hostLower.includes("steamcommunity.com")) {
+      const aIdx = segs.findIndex((s) => s.toLowerCase() === "app");
+      const slug = aIdx >= 0 ? (segs[aIdx + 2] || "") : "";
+      if (slug && !STEAM_AUX_SEGMENTS.has(slug.toLowerCase())) {
+        return humanizeUrlSlug(slug);
+      }
+    }
     if (hostLower.includes("epicgames.com")) {
       const pIdx = segs.findIndex((s) => s.toLowerCase() === "p" || s.toLowerCase() === "product");
       if (pIdx >= 0 && segs[pIdx + 1]) return humanizeUrlSlug(segs[pIdx + 1]);
@@ -924,7 +1165,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
         const tagText = decodeUriSafe(rawSlug).replace(/_/g, " ").trim();
         if (tagText.length > 2) pushTag(tagText);
       }
-      const cIdx = segs.findIndex((s) => /^category$/i.test(s));
+      const cIdx = segs.findIndex((s) => /^(?:category|genres?)$/i.test(s));
       if (cIdx >= 0 && segs[cIdx + 1]) {
         pushTag(decodeUriSafe(segs[cIdx + 1]).replace(/[_-]+/g, " ").trim());
       }
@@ -1009,6 +1250,8 @@ faceplate-tracker[noun="notifications"] .badge-count,
       (lowerUrl.includes("/tags/") ||
         lowerUrl.includes("/tag/") ||
         lowerUrl.includes("/category/") ||
+        lowerUrl.includes("/genre/") ||
+        lowerUrl.includes("/genres/") ||
         lowerUrl.includes("/games/genre/") ||
         /[?&](?:tags?|genres?|category)=/i.test(cleanUrl) ||
         /\/(?:tag|genre)-/i.test(lowerUrl));
@@ -1098,7 +1341,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
     // 3. Visible tags / genres in DOM across Steam, GOG, Lutris, and Itch.io
     if (doc.querySelectorAll) {
       const tagEls = doc.querySelectorAll(
-        "a.app_tag, .popular_tags a, .game_details a[href*='tags='], .workshopTags a, a[href*='genres='], .genres__item, .game-details a[href*='/games/genre/'], .game-info a[href*='/games/genre/'], .game_info_panel_widget a[href*='/games/tag-'], .game_info_panel_widget a[href*='/games/genre-'], .tags a[href*='/games/tag-']"
+        "a.app_tag, .popular_tags a, .details_block a[href*='/genre/'], .game_details a[href*='/genre/'], .game_details a[href*='tags='], .workshopTags a, a[href*='genres='], .genres__item, .game-details a[href*='/games/genre/'], .game-info a[href*='/games/genre/'], .game_info_panel_widget a[href*='/games/tag-'], .game_info_panel_widget a[href*='/games/genre-'], .tags a[href*='/games/tag-']"
       );
       for (const t of tagEls) {
         const txt = (t.textContent || "").trim();
@@ -1145,6 +1388,9 @@ faceplate-tracker[noun="notifications"] .badge-count,
   function createLauncherDomFilter() {
     let lastFilterSig = "";
     let lastUrlStr = "";
+    let filterEpoch = 0;
+    let latestRawFilters = null;
+    let latestOpts = null;
     const resolvedCache = new Map(); // cacheKey -> { title, tags, blocked, reason }
     const inflightKeys = new Set();
     let blockedNavTriggered = false;
@@ -1162,6 +1408,14 @@ faceplate-tracker[noun="notifications"] .badge-count,
       if (!el || !el.style) return;
       el.setAttribute("data-chronos-launcher-hidden", "1");
       el.style.setProperty("display", "none", "important");
+    }
+
+    function showCard(el) {
+      if (!el || !el.style) return;
+      if (el.getAttribute && el.getAttribute("data-chronos-launcher-hidden") === "1") {
+        el.removeAttribute("data-chronos-launcher-hidden");
+        el.style.removeProperty("display");
+      }
     }
 
     function restoreAllHidden(doc) {
@@ -1403,12 +1657,20 @@ faceplate-tracker[noun="notifications"] .badge-count,
       const urlStr = cfg.url || (loc && loc.href) || "";
       const host = String(cfg.host || (loc && loc.hostname) || "").toLowerCase();
       const filters = normalizeFilters(rawFilters);
+      latestRawFilters = rawFilters;
+      latestOpts = opts;
 
       const sig = filterSignature(filters);
       if (sig !== lastFilterSig) {
         lastFilterSig = sig;
+        filterEpoch += 1;
         resolvedCache.clear();
+        inflightKeys.clear();
         blockedNavTriggered = false;
+        if (scanTimer) {
+          clearTimeout(scanTimer);
+          scanTimer = null;
+        }
       }
       if (urlStr !== lastUrlStr) {
         lastUrlStr = urlStr;
@@ -1422,6 +1684,10 @@ faceplate-tracker[noun="notifications"] .badge-count,
           (filters.launcherBlockedNames && filters.launcherBlockedNames.length > 0));
 
       if (!active) {
+        if (scanTimer) {
+          clearTimeout(scanTimer);
+          scanTimer = null;
+        }
         restoreAllHidden(doc);
         return;
       }
@@ -1490,7 +1756,10 @@ faceplate-tracker[noun="notifications"] .badge-count,
             ? `hub:${urlStr}`
             : `t:${foldMatchText(pageInfo.title)}`;
         const cachedPage = resolvedCache.get(pKey);
-        if (cachedPage) {
+        const pageTagCount = Array.isArray(pageInfo.siteTags) ? pageInfo.siteTags.length : 0;
+        const needsReResolveWithDomTags =
+          cachedPage && !cachedPage.blocked && pageTagCount > (cachedPage.siteTagCount || 0);
+        if (cachedPage && !needsReResolveWithDomTags) {
           if (cachedPage.blocked && !blockedNavTriggered && typeof cfg.onBlockPage === "function") {
             blockedNavTriggered = true;
             cfg.onBlockPage({
@@ -1534,6 +1803,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
         const cached = resolvedCache.get(cKey);
         if (cached) {
           if (cached.blocked) hideCard(card.el);
+          else showCard(card.el);
           continue;
         }
         let list = cardsByKey.get(cKey);
@@ -1580,11 +1850,13 @@ faceplate-tracker[noun="notifications"] .badge-count,
             isSearchQuery: !!isSearchQuery,
           })
         );
+        const callEpoch = filterEpoch;
         cfg.resolveItems(
           payloadItems,
           (resp) => {
+            if (callEpoch !== filterEpoch) return;
             for (const it of pendingItems) inflightKeys.delete(it.cacheKey);
-            if (!resp || resp.success === false || !Array.isArray(resp.results)) return;
+            if (!resp || resp.success === false || resp.filterEnabled === false || !Array.isArray(resp.results)) return;
             for (const res of resp.results) {
               const orig = pendingItems.find((p) => p.id === res.id);
               if (!orig) continue;
@@ -1594,30 +1866,36 @@ faceplate-tracker[noun="notifications"] .badge-count,
                   tags: res.tags || [],
                   blocked: !!res.blocked,
                   reason: res.reason || "",
+                  siteTagCount: Array.isArray(orig.siteTags) ? orig.siteTags.length : 0,
                 });
               }
-            if (res.blocked) {
-              if (orig.isPage) {
-                if (!blockedNavTriggered && typeof cfg.onBlockPage === "function") {
-                  blockedNavTriggered = true;
-                  cfg.onBlockPage({
-                    title: res.title || pageInfo.title || host,
-                    reason: res.reason || "Filtro de launcher ativo",
-                    appId: orig.appId,
-                    url: urlStr,
-                  });
+              if (res.blocked) {
+                if (orig.isPage) {
+                  if (!blockedNavTriggered && typeof cfg.onBlockPage === "function") {
+                    blockedNavTriggered = true;
+                    cfg.onBlockPage({
+                      title: res.title || pageInfo.title || host,
+                      reason: res.reason || "Filtro de launcher ativo",
+                      appId: orig.appId,
+                      url: urlStr,
+                    });
+                  }
+                } else {
+                  const els = cardsByKey.get(orig.cacheKey) || [];
+                  for (const el of els) hideCard(el);
+                  const hit = cardById.get(res.id);
+                  if (hit) hideCard(hit.card.el);
                 }
-              } else {
+              } else if (!orig.isPage && !res.transientError) {
                 const els = cardsByKey.get(orig.cacheKey) || [];
-                for (const el of els) hideCard(el);
+                for (const el of els) showCard(el);
                 const hit = cardById.get(res.id);
-                if (hit) hideCard(hit.card.el);
+                if (hit) showCard(hit.card.el);
               }
             }
-          }
           // Re-apply against live DOM (catches React node replacements) and continue remaining batches (>60 cards)
           if (hasMorePending) {
-            scheduleScan(rawFilters, opts, 30);
+            scheduleScan(latestRawFilters, latestOpts, 30);
           } else {
             try {
               const latestCards = extractCards(doc, host);
@@ -1635,10 +1913,12 @@ faceplate-tracker[noun="notifications"] .badge-count,
     }
 
     function scheduleScan(rawFilters, opts, delayMs) {
+      latestRawFilters = rawFilters;
+      latestOpts = opts;
       if (scanTimer) return;
       scanTimer = setTimeout(() => {
         scanTimer = null;
-        apply(rawFilters, opts);
+        apply(latestRawFilters, latestOpts);
       }, typeof delayMs === "number" ? delayMs : 120);
     }
 
@@ -1667,14 +1947,32 @@ faceplate-tracker[noun="notifications"] .badge-count,
    * opts: { document, location, classifyItems(items, done), skipShort() }
    */
   function createYoutubeTypeFilter() {
-    const cache = new Map(); // videoId -> { types: [], known: bool, at: ms }
+    const cache = new Map(); // videoId -> { types: [], known: bool, at: ms, attempts: number }
     const inflight = new Set();
-    const RETRY_UNKNOWN_MS = 20000;
+    const RETRY_FAST_MS = 2500;
+    const RETRY_SLOW_MS = 15000;
+    let retryTimer = null;
+    let activePageHref = "";
     const CARD_SELECTOR = [
       'ytd-browse[page-subtype="home"] ytd-rich-item-renderer',
       'ytd-browse[page-subtype="subscriptions"] ytd-rich-item-renderer',
       "ytd-watch-next-secondary-results-renderer ytd-compact-video-renderer",
       "ytd-watch-next-secondary-results-renderer yt-lockup-view-model",
+      'ytm-browse[page-subtype="home"] ytm-rich-item-renderer',
+      'ytm-browse[page-subtype="home"] ytm-video-with-context-renderer',
+      'ytm-browse[page-subtype="home"] ytm-shorts-lockup-view-model',
+      'ytm-browse[page-subtype="home"] ytm-shorts-lockup-view-model-v2',
+      'ytm-browse[page-subtype="subscriptions"] ytm-rich-item-renderer',
+      'ytm-browse[page-subtype="subscriptions"] ytm-video-with-context-renderer',
+      'ytm-watch-next-secondary-results-renderer ytm-compact-video-renderer',
+      'ytm-item-section-renderer[section-identifier="related-items"] ytm-video-with-context-renderer',
+      'ytm-item-section-renderer[section-identifier="related-items"] ytm-compact-video-renderer',
+    ].join(", ");
+    const MOBILE_BROWSE_NO_SUBTYPE_SELECTOR = [
+      'ytm-browse:not([page-subtype="channels"]):not([page-subtype="playlist"]) ytm-rich-item-renderer',
+      'ytm-browse:not([page-subtype="channels"]):not([page-subtype="playlist"]) ytm-video-with-context-renderer',
+      'ytm-browse:not([page-subtype="channels"]):not([page-subtype="playlist"]) ytm-shorts-lockup-view-model',
+      'ytm-browse:not([page-subtype="channels"]):not([page-subtype="playlist"]) ytm-shorts-lockup-view-model-v2',
     ].join(", ");
     let skippedShortId = "";
 
@@ -1685,35 +1983,68 @@ faceplate-tracker[noun="notifications"] .badge-count,
     }
 
     function cardVideoId(el) {
-      if (!el || !el.querySelector) return "";
-      const a = el.querySelector('a[href*="watch?v="], a[href*="/shorts/"]');
-      return a ? videoIdFromHref(a.getAttribute("href")) : "";
+      if (!el) return "";
+      if (typeof el.querySelectorAll === "function") {
+        const links = el.querySelectorAll('a[href*="/watch?"], a[href*="watch?v="], a[href*="/shorts/"], a[href^="/watch?v="]');
+        for (const a of links) {
+          const id = videoIdFromHref(a.getAttribute ? a.getAttribute("href") : a.href);
+          if (id) return id;
+        }
+      }
+      if (typeof el.querySelector === "function") {
+        const a = el.querySelector('a[href*="watch?v="], a[href*="/shorts/"], a[href^="/watch?v="]');
+        return a ? videoIdFromHref(a.getAttribute("href")) : "";
+      }
+      return "";
     }
 
     function isAllowed(entry, allowed) {
       return !!entry && entry.known && entry.types.some((t) => allowed.has(String(t).toLowerCase()));
     }
 
+    function retryDelayFor(entry) {
+      return entry && entry.attempts <= 2 ? RETRY_FAST_MS : RETRY_SLOW_MS;
+    }
+
     function fresh(entry) {
-      return entry && (entry.known || Date.now() - entry.at < RETRY_UNKNOWN_MS);
+      return entry && (entry.known || Date.now() - entry.at < retryDelayFor(entry));
     }
 
     function request(ids, opts, rerun) {
-      const pending = ids.filter((id) => !inflight.has(id) && !fresh(cache.get(id))).slice(0, 40);
+      const uniqueIds = Array.from(new Set(ids));
+      const pending = uniqueIds.filter((id) => !inflight.has(id) && !fresh(cache.get(id))).slice(0, 40);
       if (!pending.length || typeof opts.classifyItems !== "function") return;
+      const reqHref = activePageHref;
       pending.forEach((id) => inflight.add(id));
       opts.classifyItems(
         pending.map((id) => ({ id, videoId: id })),
         (resp) => {
           pending.forEach((id) => inflight.delete(id));
+          if (String((opts.location && opts.location.href) || "") !== reqHref || (resp && resp.stale)) {
+            return;
+          }
           const results = resp && Array.isArray(resp.results) ? resp.results : [];
+          let hasUnknown = false;
           for (const r of results) {
-            cache.set(r.id, { types: Array.isArray(r.types) ? r.types : [], known: !!r.known, at: Date.now() });
+            const prev = cache.get(r.id);
+            const attempts = ((prev && prev.attempts) || 0) + 1;
+            const known = !!r.known;
+            if (!known) hasUnknown = true;
+            cache.set(r.id, { types: Array.isArray(r.types) ? r.types : [], known, at: Date.now(), attempts });
           }
           for (const id of pending) {
-            if (!cache.has(id)) cache.set(id, { types: [], known: false, at: Date.now() });
+            if (!cache.has(id)) {
+              hasUnknown = true;
+              cache.set(id, { types: [], known: false, at: Date.now(), attempts: 1 });
+            }
           }
           rerun();
+          if (hasUnknown && !retryTimer) {
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              rerun();
+            }, RETRY_FAST_MS);
+          }
         }
       );
     }
@@ -1725,12 +2056,27 @@ faceplate-tracker[noun="notifications"] .badge-count,
       if (!doc || !loc || !filters.ytShowOnlyEnabled) return;
       const host = String(loc.hostname || "").toLowerCase();
       if (!host.includes("youtube.com")) return;
+      const pageHref = String(loc.href || "");
+      if (pageHref !== activePageHref) {
+        activePageHref = pageHref;
+        inflight.clear();
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+      }
+      const pathLower = String(loc.pathname || "/").toLowerCase();
+      const isHomeOrSubs =
+        pathLower === "/" || pathLower === "" || pathLower.startsWith("/feed/subscriptions");
+      const selector = isHomeOrSubs
+        ? CARD_SELECTOR + ", " + MOBILE_BROWSE_NO_SUBTYPE_SELECTOR
+        : CARD_SELECTOR;
       const allowed = new Set(filters.ytShowOnlyTypes);
       const rerun = () => apply(rawFilters, opts);
 
       // Feed / related cards
       const unknown = [];
-      for (const el of doc.querySelectorAll ? doc.querySelectorAll(CARD_SELECTOR) : []) {
+      for (const el of doc.querySelectorAll ? doc.querySelectorAll(selector) : []) {
         const id = cardVideoId(el);
         if (!id) continue;
         const entry = cache.get(id);
@@ -1992,6 +2338,8 @@ faceplate-tracker[noun="notifications"] .badge-count,
     buildFocusCss,
     getRedirectTarget,
     syncHtmlAttributes,
+    isTikTokFeedPath,
+    pauseBlockedMedia,
     foldMatchText,
     normalizeTermList,
     launcherDomFilter,

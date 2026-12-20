@@ -36,9 +36,23 @@ fi
 command -v npx >/dev/null || die "npx (Node.js) não encontrado."
 
 # Same version the app is serving to Chromium browsers (AMO needs a new version each time).
+# Derived from pubspec.yaml (e.g. 1.3.0+6 -> 1.3.0.6, 2.0.0 -> 2.0.0.0; build <= 65535).
 VERSION="${CHRONOS_XPI_VERSION:-}"
 [ -n "$VERSION" ] || VERSION="$(curl -fsS http://127.0.0.1:4545/extension/update.xml 2>/dev/null | grep -o "version='[0-9.]*'" | tail -1 | tr -d "version='")"
-[ -n "$VERSION" ] || VERSION="$(python3 -c "import json;print(json.load(open('$ROOT/chronos_extension_firefox/manifest.json'))['version'])")"
+if [ -z "$VERSION" ]; then
+  VERSION="$(python3 - "$ROOT/pubspec.yaml" <<'PY'
+import re, sys
+txt = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?", txt, re.M)
+if not m:
+    raise SystemExit("sign-firefox: versão inválida em pubspec.yaml")
+build = int(m.group(2) or "0")
+if build > 65535:
+    raise SystemExit(f"sign-firefox: build {build} excede o limite de 65535")
+print(f"{m.group(1)}.{build}")
+PY
+)"
+fi
 LOG_DIR="$HOME/.cache/chronos"
 LOG="$LOG_DIR/sign-firefox.log"
 mkdir -p "$LOG_DIR"

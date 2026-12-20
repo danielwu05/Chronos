@@ -310,7 +310,7 @@ pub fn record_incognito_access(reporter: &str, allowed: bool, browser: &str) -> 
     let mut map = read_incognito_reports();
     let prev = map.get(reporter).and_then(|v| v.get("allowed")).and_then(|a| a.as_bool());
     let entry = serde_json::json!({ "allowed": allowed, "ts": now_ms(), "browser": browser });
-    let stale = map.get(reporter).and_then(|v| v.get("ts")).and_then(|t| t.as_i64()).map_or(true, |t| now_ms() - t > 10_000);
+    let stale = map.get(reporter).and_then(|v| v.get("ts")).and_then(|t| t.as_i64()).map_or(true, |t| now_ms() - t > 4_000);
     if prev != Some(allowed) || stale {
         map.insert(reporter.to_string(), entry);
         let path = incognito_access_path();
@@ -327,14 +327,25 @@ pub fn relock_private_browsing() {
     let _ = db::set_config(PRIVATE_BLOCK_KEY, "1");
     let _ = db::set_config(PRIVATE_GRACE_KEY, "0");
     let _ = db::bump_state_revision();
-    let guard = "/usr/local/lib/chronos/chronos-guard";
-    if std::path::Path::new(guard).exists() {
-        let _ = std::process::Command::new("pkexec")
-            .args([guard, "set-incognito", "1"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+    #[cfg(all(target_os = "windows", not(test)))]
+    if !crate::profile::is_dev()
+        || std::env::var("CHRONOS_DEV_APPLY_POLICIES").as_deref() == Ok("1")
+    {
+        std::thread::spawn(|| {
+            let _ = crate::platform::windows::guard::guard_set_incognito(true);
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let guard = "/usr/local/lib/chronos/chronos-guard";
+        if std::path::Path::new(guard).exists() {
+            let _ = std::process::Command::new("pkexec")
+                .args([guard, "set-incognito", "1"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
     }
 }
 
@@ -344,49 +355,75 @@ pub fn relock_private_browsing() {
 pub fn relock_guest_mode() {
     let _ = db::set_config(GUEST_BLOCK_KEY, "1");
     let _ = db::bump_state_revision();
-    let guard = "/usr/local/lib/chronos/chronos-guard";
-    if std::path::Path::new(guard).exists() {
-        let _ = std::process::Command::new("pkexec")
-            .args([guard, "set-guest", "1"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+    #[cfg(all(target_os = "windows", not(test)))]
+    if !crate::profile::is_dev()
+        || std::env::var("CHRONOS_DEV_APPLY_POLICIES").as_deref() == Ok("1")
+    {
+        std::thread::spawn(|| {
+            let _ = crate::platform::windows::guard::guard_set_guest(true);
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let guard = "/usr/local/lib/chronos/chronos-guard";
+        if std::path::Path::new(guard).exists() {
+            let _ = std::process::Command::new("pkexec")
+                .args([guard, "set-guest", "1"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
     }
 }
 
-pub fn is_parental_mode() -> bool {
-    db::try_get_conn().is_some() && db::get_config("app_mode").as_deref() == Some("PARENTAL")
+pub(crate) fn parse_settings_json(raw: &str) -> Option<AdultFilterSettings> {
+    let mut parsed: AdultFilterSettings = serde_json::from_str(raw).ok()?;
+    // Legacy pre-threshold JSON with an explicit/strict preset: preserve its thresholds.
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+        if v.get("screen_threshold_porn").is_none()
+            && v.get("screen_threshold_hentai").is_none()
+            && v.get("screen_threshold_sexy").is_none()
+            && v.get("screen_threshold_combined").is_none()
+        {
+            if let Some(sens_str) = v.get("screen_sensitivity").and_then(|x| x.as_str()) {
+                let t = crate::nsfw_net::Sensitivity::from_str_or_default(sens_str).thresholds();
+                parsed = parsed.with_thresholds(t);
+            }
+        }
+    }
+    Some(parsed)
 }
 
-/// Effective settings: parental mode forces the filter on (and logging stays as chosen).
-pub fn settings() -> AdultFilterSettings {
-    let mut s: AdultFilterSettings = db::try_get_conn()
-        .and_then(|_| db::get_config(SETTINGS_KEY))
-        .and_then(|raw| {
-            let mut parsed: AdultFilterSettings = serde_json::from_str(&raw).ok()?;
-            // Legacy pre-threshold JSON with an explicit/strict preset: preserve its thresholds.
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if v.get("screen_threshold_porn").is_none()
-                    && v.get("screen_threshold_hentai").is_none()
-                    && v.get("screen_threshold_sexy").is_none()
-                    && v.get("screen_threshold_combined").is_none()
-                {
-                    if let Some(sens_str) = v.get("screen_sensitivity").and_then(|x| x.as_str()) {
-                        let t = crate::nsfw_net::Sensitivity::from_str_or_default(sens_str).thresholds();
-                        parsed = parsed.with_thresholds(t);
-                    }
-                }
-            }
-            Some(parsed)
-        })
-        .unwrap_or_default();
-    if is_parental_mode() {
+pub(crate) fn normalize_settings(mut s: AdultFilterSettings, parental: bool) -> AdultFilterSettings {
+    if parental {
         s.enabled = true;
     }
     s.screen_mode = normalize_screen_mode(&s.screen_mode);
     let t = s.thresholds();
     s.with_thresholds(t)
+}
+
+pub fn is_parental_mode() -> bool {
+    if db::try_get_conn().is_some() {
+        return db::get_config("app_mode").as_deref() == Some("PARENTAL");
+    }
+    crate::rules_snapshot::loaded_rules_snapshot()
+        .is_some_and(|s| s.app_mode == "PARENTAL")
+}
+
+/// Effective settings: parental mode forces the filter on (and logging stays as chosen).
+pub fn settings() -> AdultFilterSettings {
+    let s: AdultFilterSettings = if db::try_get_conn().is_some() {
+        db::get_config(SETTINGS_KEY)
+            .and_then(|raw| parse_settings_json(&raw))
+            .unwrap_or_default()
+    } else if let Some(snap) = crate::rules_snapshot::loaded_rules_snapshot() {
+        snap.adult_filter
+    } else {
+        AdultFilterSettings::default()
+    };
+    normalize_settings(s, is_parental_mode())
 }
 
 fn norm_host(raw: &str) -> String {
@@ -465,6 +502,16 @@ fn list_path() -> std::path::PathBuf {
     crate::profile::data_dir().join("adult_domains.txt")
 }
 
+/// Returns the path to `adult_domains.txt` when it exists and is non-empty.
+pub fn domain_list_path() -> Option<String> {
+    let path = list_path();
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
 /// Parses hosts-file (`0.0.0.0 domain`) or plain domain-per-line lists.
 pub fn parse_domain_list(text: &str) -> HashSet<String> {
     let mut out = HashSet::new();
@@ -512,17 +559,27 @@ pub fn ensure_domain_list_loaded_async() {
             .map_or(true, |age| age.as_secs() as i64 > LIST_TTL_SECONDS);
         if stale {
             let fetched = steam_api::run_async_blocking(async {
-                tokio::time::timeout(std::time::Duration::from_secs(30), steam_api::fetch_url_bytes(LIST_URL)).await
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    steam_api::fetch_url_bytes_with_timeout(LIST_URL, 30),
+                )
+                .await
             });
             if let Ok(Ok(bytes)) = fetched {
                 let text = String::from_utf8_lossy(&bytes).to_string();
                 if parse_domain_list(&text).len() > 1000 {
                     let path = list_path();
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
                     let tmp = path.with_extension("tmp");
                     if std::fs::write(&tmp, text.as_bytes()).is_ok() {
                         let _ = std::fs::rename(&tmp, &path);
                     }
-                    load_from_disk();
+                    if load_from_disk() {
+                        let _ = db::bump_state_revision();
+                        crate::local_api::notify_state_changed();
+                    }
                 }
             }
         }
@@ -534,10 +591,73 @@ pub fn domain_list_size() -> usize {
     domains().read().len()
 }
 
+/// ADULT-1: sementes (mesmas de `AdultDomainList.defaultSeedDomains` no Dart) — valem mesmo sem a lista
+/// completa (offline, arquivo ausente/corrompido), em todas as plataformas.
+pub const SEED_DOMAINS: &[&str] = &[
+    "pornhub.com",
+    "xvideos.com",
+    "xnxx.com",
+    "xhamster.com",
+    "redtube.com",
+    "youporn.com",
+    "spankbang.com",
+    "tube8.com",
+    "tnaflix.com",
+    "drtuber.com",
+    "eporner.com",
+    "chaturbate.com",
+    "cam4.com",
+    "bongacams.com",
+    "stripchat.com",
+    "onlyfans.com",
+    "rule34.xxx",
+    "gelbooru.com",
+    "danbooru.donmai.us",
+    "nhentai.net",
+    "hentaihaven.xxx",
+    "e-hentai.org",
+    "exhentai.org",
+    "beeg.com",
+    "motherless.com",
+    "hqporner.com",
+    "brazzers.com",
+    "fapello.com",
+    "erome.com",
+    "bdsmlr.com",
+    "luscious.net",
+    "coomer.party",
+    "coomer.su",
+    "kemono.party",
+    "kemono.su",
+    "heavy-r.com",
+    "fuq.com",
+    "daftsex.com",
+    "txxx.com",
+    "porn.com",
+    "xporn.to",
+];
+
+/// ADULT-1: `raw` (host ou URL) está na lista +18 (sementes ou lista completa `set`)? Casa subdomínios.
+pub fn is_listed_in(raw: &str, set: &HashSet<String>) -> bool {
+    let host = norm_host(raw);
+    if host.is_empty() || host == "localhost" || host == "127.0.0.1" {
+        return false;
+    }
+    host_in_set(&host, set)
+}
+
+/// ADULT-1: consulta à lista do núcleo (carrega em segundo plano se ainda vazia).
+pub fn is_listed_domain(raw: &str) -> bool {
+    if domains().read().is_empty() {
+        ensure_domain_list_loaded_async();
+    }
+    is_listed_in(raw, &domains().read())
+}
+
 fn host_in_set(host: &str, set: &HashSet<String>) -> bool {
     let mut h = host;
     loop {
-        if set.contains(h) {
+        if set.contains(h) || SEED_DOMAINS.contains(&h) {
             return true;
         }
         match h.split_once('.') {
@@ -558,7 +678,7 @@ pub struct AdultHit {
 }
 
 pub fn check_with(settings: &AdultFilterSettings, url: &str, title: &str, set: &HashSet<String>) -> Option<AdultHit> {
-    if !settings.enabled {
+    if !settings.enabled || crate::self_guard::is_chronos_web_url(url) {
         return None;
     }
     let host = norm_host(url);
@@ -579,8 +699,19 @@ pub fn check_with(settings: &AdultFilterSettings, url: &str, title: &str, set: &
     None
 }
 
+pub(crate) fn check_with_loaded_domains(
+    settings: &AdultFilterSettings,
+    url: &str,
+    title: &str,
+) -> Option<AdultHit> {
+    check_with(settings, url, title, &domains().read())
+}
+
 /// Checks a page against the current settings (and logs the attempt when enabled).
 pub fn check(url: &str, title: &str) -> Option<AdultHit> {
+    if crate::self_guard::is_chronos_web_url(url) || crate::self_guard::is_chronos_block_page_title(title) {
+        return None;
+    }
     let s = settings();
     if !s.enabled {
         return None;
@@ -759,6 +890,9 @@ pub fn network_dns_filters_adult() -> bool {
 
 /// SafeSearch URL to send the browser to, when the filter and SafeSearch are on.
 pub fn safe_search_target(url: &str) -> Option<String> {
+    if crate::self_guard::is_chronos_web_url(url) {
+        return None;
+    }
     let s = settings();
     if !s.enabled || !s.safe_search {
         return None;
@@ -1003,5 +1137,52 @@ mod tests {
         assert!(guest_mode_blocked(), "turning guest block on is always allowed");
 
         let _ = std::fs::remove_file(db_file);
+    }
+
+    // ---- ADULT-1: lista única no núcleo (sementes + lista completa), usada por L/W/A ----
+
+    #[test]
+    fn adult1_seed_domain_listed_even_with_empty_loaded_list() {
+        let empty = HashSet::new();
+        assert!(is_listed_in("pornhub.com", &empty));
+        assert!(is_listed_in("https://www.xvideos.com/video/1", &empty));
+    }
+
+    #[test]
+    fn adult1_domain_outside_seeds_is_listed_when_in_full_list() {
+        let set = parse_domain_list("0.0.0.0 some-adult-site.example\n0.0.0.0 other.example\n");
+        assert!(is_listed_in("some-adult-site.example", &set));
+        assert!(!is_listed_in("some-adult-site.example", &HashSet::new()), "fora das sementes, sem lista → não");
+    }
+
+    #[test]
+    fn adult1_subdomains_match_www_and_m() {
+        let set = parse_domain_list("0.0.0.0 some-adult-site.example\n");
+        for h in ["www.some-adult-site.example", "m.some-adult-site.example", "cdn.a.some-adult-site.example"] {
+            assert!(is_listed_in(h, &set), "{h}");
+        }
+        assert!(!is_listed_in("notsome-adult-site.example", &set));
+    }
+
+    #[test]
+    fn adult1_corrupt_list_falls_back_to_seeds_without_panic() {
+        let garbage = String::from_utf8_lossy(&[0xff, 0x00, 0xfe, 0x0a, 0x23, 0x0a]).to_string();
+        let set = parse_domain_list(&garbage);
+        assert!(set.is_empty());
+        assert!(is_listed_in("onlyfans.com", &set));
+    }
+
+    #[test]
+    fn adult1_local_and_empty_hosts_never_listed() {
+        let set = parse_domain_list("0.0.0.0 localhost\n");
+        for h in ["", "localhost", "127.0.0.1", "http://127.0.0.1:5545/blocked"] {
+            assert!(!is_listed_in(h, &set), "{h:?}");
+        }
+    }
+
+    #[test]
+    fn adult1_proxy_check_with_uses_seeds_when_list_missing() {
+        let s = AdultFilterSettings { enabled: true, use_domain_list: true, ..AdultFilterSettings::default() };
+        assert!(check_with(&s, "https://www.pornhub.com/", "", &HashSet::new()).is_some());
     }
 }

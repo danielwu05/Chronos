@@ -1,9 +1,13 @@
 // ignore_for_file: deprecated_member_use
+import 'package:chronos_app/src/rust/api/adult.dart';
+import 'package:chronos_app/services/adult_domain_list.dart';
 import 'package:chronos_app/services/app_locale.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'widgets/a11y_safe_tooltip.dart';
 import 'widgets/screen_block_overlay.dart';
 import 'widgets/rule_icons.dart';
 import 'theme/chronos_icons.dart';
@@ -11,29 +15,41 @@ import 'services/chronos_guard_service.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show ExternalLibrary;
 import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/legacy.dart';
+import 'package:chronos_app/screens/db_corrupt_screen.dart';
 import 'package:chronos_app/screens/onboarding_screen.dart';
+import 'package:chronos_app/platform/android_platform_services.dart';
+import 'package:chronos_app/platform/windows_platform_services.dart';
+import 'package:chronos_app/services/android_enforcement_service.dart';
+import 'package:chronos_app/services/browser_extension_guard.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/chronos_daemon_service.dart';
 import 'package:chronos_app/services/app_lifecycle_service.dart';
 import 'package:chronos_app/services/app_profile.dart';
 import 'package:chronos_app/services/notification_service.dart';
 import 'package:chronos_app/services/web_block_server.dart';
+import 'package:chronos_app/src/rust/api/android.dart';
 import 'package:chronos_app/src/rust/api/history.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/src/rust/frb_generated.dart';
 import 'package:chronos_app/widgets/anti_cheat_dialog.dart';
 import 'package:chronos_app/widgets/analytics_view.dart';
+import 'package:chronos_app/widgets/browser_protection_panel.dart';
 import 'package:chronos_app/widgets/db_test_panel.dart';
 import 'package:chronos_app/widgets/focus_overlay.dart';
 import 'package:chronos_app/widgets/quarantine_view.dart';
+import 'package:chronos_app/widgets/family_view.dart';
+import 'package:chronos_app/widgets/my_devices_view.dart';
+import 'package:chronos_app/src/rust/api/sync.dart';
 import 'package:chronos_app/widgets/rules_view.dart';
 import 'package:chronos_app/widgets/chronos_card.dart';
 import 'package:chronos_app/widgets/pomodoro_card.dart';
+import 'package:chronos_app/services/pomodoro_tile_bridge.dart';
 import 'package:chronos_app/widgets/home_card_parts.dart';
 import 'package:chronos_app/widgets/chronos_scaffold.dart';
 import 'package:chronos_app/theme/chronos_styles.dart';
 import 'package:chronos_app/theme/adaptive_theme.dart';
 import 'package:chronos_app/widgets/general_settings_view.dart';
+import 'package:chronos_app/widgets/focused_browser_screen.dart';
 import 'package:chronos_app/widgets/update_dialog.dart';
 import 'package:chronos_app/widgets/uninstall_dialog.dart';
 
@@ -79,56 +95,130 @@ String chronosDbPath = '';
 
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
-  await windowManager.ensureInitialized();
+  if (!Platform.isAndroid) {
+    await windowManager.ensureInitialized();
+  }
   await RustLib.init(externalLibrary: _resolveBundledRustLibrary());
   setChronosProfile(dev: ChronosProfile.isDev);
+  // ADULT-1: filtro +18 do Dart (W: WebBlockServer; A: guarda e Navegador focado) usa a lista do núcleo.
+  AdultDomainList.coreLookup = (host) => adultIsListedDomain(host: host);
 
-  final windowOptions = WindowOptions(
-    size: Size(1100, 760),
-    minimumSize: Size(260, 220),
-    center: true,
-    title: tr.chronosAntiCheatStrictFocusEngine,
-  );
+  if (!Platform.isAndroid) {
+    final windowOptions = WindowOptions(
+      size: Size(1100, 760),
+      minimumSize: Size(260, 220),
+      center: true,
+      title: tr.chronosAntiCheatStrictFocusEngine,
+    );
 
-  // Autostart / relaunch after being killed: start hidden in the background.
-  final startHidden = AppLifecycleService.isBackgroundLaunch(args);
-  windowManager.waitUntilReadyToShow(windowOptions, () async {
-    if (startHidden) {
-      await windowManager.hide();
-    } else {
-      await windowManager.show();
-      await windowManager.focus();
-    }
-  });
-  await AppLifecycleService.instance.start();
+    // Autostart / relaunch after being killed: start hidden in the background.
+    final startHidden = AppLifecycleService.isBackgroundLaunch(args);
+    windowManager.waitUntilReadyToShow(windowOptions, () async {
+      if (startHidden) {
+        await windowManager.hide();
+      } else {
+        await windowManager.show();
+        await windowManager.focus();
+      }
+    });
+    await AppLifecycleService.instance.start();
+  }
 
   final dir = await getApplicationDocumentsDirectory();
   chronosDbPath = '${dir.path}/${ChronosProfile.dbFileName}';
-  await ChronosDaemonService.ensureBackgroundDaemonRunning(dbPath: chronosDbPath);
+  if (!Platform.isAndroid) {
+    await ChronosDaemonService.ensureBackgroundDaemonRunning(dbPath: chronosDbPath);
+  } else {
+    final exportDir = await AndroidPlatformServices().getExportDirectory();
+    if (exportDir != null && exportDir.isNotEmpty) {
+      await setUserExportDir(exportDir: exportDir);
+    }
+  }
+  if (Platform.isAndroid) {
+    await _syncAndroidProtectionStateBeforeSetup();
+  }
   final dbOk = await setupDatabase(appDataDir: dir.path);
+  if (Platform.isAndroid) {
+    try {
+      final clockInfo = await AndroidPlatformServices().getMonotonicClockInfo();
+      final tzId = clockInfo?.timeZoneId;
+      if (tzId != null && tzId.isNotEmpty) {
+        setAndroidSystemTimezone(iana: tzId);
+      }
+      syncLocalTimezoneOffset(offsetSeconds: DateTime.now().timeZoneOffset.inSeconds);
+    } catch (_) {}
+    try {
+      final devName = await AndroidPlatformServices().getDeviceName();
+      if (devName != null && devName.isNotEmpty) {
+        await setLocalDeviceName(name: devName);
+      }
+    } catch (_) {}
+  }
   await _loadAppLanguage();
-  await WebBlockServer.start(port: ChronosProfile.apiPort);
-  if (!ChronosProfile.isDev) BrowserExtensionInstaller.ensureExtensionUpdateFrequencyFlags();
-  if (!BrowserExtensionInstaller.hasUserRemovedExtensionFlag()) {
-    unawaited(BrowserExtensionInstaller.installAll());
+  if (Platform.isAndroid) {
+    AndroidEnforcementService.instance.setDbReady(dbOk);
+    await AndroidEnforcementService.instance.syncForegroundNotificationTexts();
+    unawaited(AndroidEnforcementService.instance.start());
+  } else {
+    await WebBlockServer.start(port: ChronosProfile.apiPort);
+    unawaited(AppLifecycleService.instance.syncWindowVisibilityHeartbeat());
+    if (Platform.isWindows) {
+      unawaited(WindowsPlatformServices.ensureAumidOnWindows());
+      unawaited(WindowsPlatformServices.ensureActionProtocolOnWindows());
+      if (dbOk && !Platform.environment.containsKey('FLUTTER_TEST')) {
+        unawaited(ChronosGuardService.syncWindowsPrivacyPolicies());
+      }
+    }
+    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+      // Pre-warm installed desktop app discovery so opening the block dialog is instant (W-24).
+      unawaited(getInstalledApplicationsReport());
+    }
+    if (!ChronosProfile.isDev) BrowserExtensionInstaller.ensureExtensionUpdateFrequencyFlags();
+    if (!BrowserExtensionInstaller.hasUserRemovedExtensionFlag()) {
+      unawaited(BrowserExtensionInstaller.prepareUnpackedExtension());
+      unawaited(BrowserExtensionInstaller.installAll());
+    }
   }
 
-  runApp(ChronosApp(isDbReady: dbOk));
+  runApp(ChronosApp(isDbReady: dbOk, appDataDir: dir.path));
+  if (shouldForceQaSemantics(
+    isDev: ChronosProfile.isDev,
+    env: Platform.environment,
+  )) {
+    _qaSemanticsHandle = SemanticsBinding.instance.ensureSemantics();
+  }
 }
+
+Future<void> _syncAndroidProtectionStateBeforeSetup() async {
+  try {
+    final state = await AndroidPlatformServices().getProtectionStateOutsideDb();
+    await setAndroidProtectionStateOutsideDb(state: state);
+  } catch (_) {}
+}
+
+// Kept alive for the process lifetime so SemanticsBinding does not dispose it.
+// ignore: unused_element
+SemanticsHandle? _qaSemanticsHandle;
 
 class ChronosApp extends StatefulWidget {
   final bool isDbReady;
-  const ChronosApp({super.key, required this.isDbReady});
+  final String? appDataDir;
+  const ChronosApp({super.key, required this.isDbReady, this.appDataDir});
 
   @override
   State<ChronosApp> createState() => _ChronosAppState();
 }
 
 class _ChronosAppState extends State<ChronosApp> {
+  late bool _isDbReady = widget.isDbReady;
   bool _loading = true;
   bool _isOnboarded = false;
+  String? _corruptReason;
   OnboardingStateDto? _onboardingState;
   int _themeLoadGen = 0;
+  StreamSubscription<dynamic>? _rustRevSub;
+  Timer? _parentalNotifTimer;
+  bool _parentalNotifBusy = false;
 
   @override
   void initState() {
@@ -137,10 +227,46 @@ class _ChronosAppState extends State<ChronosApp> {
     _checkOnboarding();
     ChronosDaemonEvents.instance.revision.addListener(_onDaemonStateChanged);
     ChronosDaemonEvents.instance.start();
+    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+      try {
+        _rustRevSub = watchStateRevision().listen(
+          (rev) => ChronosDaemonEvents.instance.noteExternalRevision(rev.toInt()),
+          onError: (_) {},
+        );
+      } catch (_) {}
+      // S4: alertas da família e relatório semanal no aparelho do responsável.
+      _parentalNotifTimer = Timer.periodic(
+        ChronosProfile.scaleDuration(const Duration(seconds: 60)),
+        (_) => unawaited(_dispatchParentalNotifications()),
+      );
+    }
+  }
+
+  Future<void> _dispatchParentalNotifications() async {
+    if (!_isDbReady || !_isOnboarded || _parentalNotifBusy) return;
+    _parentalNotifBusy = true;
+    try {
+      final notes = await takeParentalNotifications();
+      for (final n in notes) {
+        await NotificationService().sendNotification(
+          title: n.title,
+          body: n.body,
+          urgency: 'critical',
+          expireTimeMs: 15000,
+          bypassFocusSilence: true,
+        );
+      }
+    } catch (_) {
+    } finally {
+      _parentalNotifBusy = false;
+    }
   }
 
   @override
   void dispose() {
+    unawaited(_rustRevSub?.cancel());
+    _parentalNotifTimer?.cancel();
+    _rustRevSub = null;
     ChronosDaemonEvents.instance.revision.removeListener(_onDaemonStateChanged);
     unawaited(ChronosDaemonEvents.instance.stop());
     super.dispose();
@@ -149,11 +275,15 @@ class _ChronosAppState extends State<ChronosApp> {
   Future<void> _onDaemonStateChanged() async {
     await _loadTheme();
     if (!_isOnboarded) return;
+    unawaited(_dispatchParentalNotifications());
     try {
       final lang = await getPrimaryLanguage();
       final nextLocale = localeForCode(lang);
       if (appLocale.value != nextLocale) {
         appLocale.value = nextLocale;
+        if (Platform.isAndroid) {
+          unawaited(AndroidEnforcementService.instance.syncForegroundNotificationTexts());
+        }
       }
     } catch (_) {}
   }
@@ -178,15 +308,62 @@ class _ChronosAppState extends State<ChronosApp> {
     } catch (_) {}
   }
 
+  Future<String> _resolveAppDataDir() async {
+    if (widget.appDataDir != null && widget.appDataDir!.isNotEmpty) {
+      return widget.appDataDir!;
+    }
+    if (chronosDbPath.isNotEmpty) {
+      return File(chronosDbPath).parent.path;
+    }
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+      return '';
+    }
+    final dir = await getApplicationDocumentsDirectory();
+    chronosDbPath = '${dir.path}/${ChronosProfile.dbFileName}';
+    return dir.path;
+  }
+
+  String get _effectiveDbPath {
+    if (chronosDbPath.isNotEmpty) return chronosDbPath;
+    if (widget.appDataDir != null && widget.appDataDir!.isNotEmpty) {
+      return '${widget.appDataDir}/${ChronosProfile.dbFileName}';
+    }
+    return ChronosProfile.dbFileName;
+  }
+
   Future<void> _checkOnboarding() async {
-    if (!widget.isDbReady) {
-      if (mounted) setState(() => _loading = false);
+    if (!_isDbReady) {
+      var health = 'missing';
+      try {
+        health = await databaseHealth();
+      } catch (_) {}
+      if (health.startsWith('corrupt')) {
+        final reason = health.startsWith('corrupt:')
+            ? health.substring('corrupt:'.length).trim()
+            : health;
+        if (mounted) {
+          setState(() {
+            _corruptReason = reason.isEmpty ? health : reason;
+            _isOnboarded = false;
+            _loading = false;
+          });
+        }
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          _corruptReason = null;
+          _isOnboarded = false;
+          _loading = false;
+        });
+      }
       return;
     }
     try {
       final s = await getOnboardingState();
       if (mounted) {
         setState(() {
+          _corruptReason = null;
           _onboardingState = s;
           _isOnboarded = s.isOnboarded;
           _loading = false;
@@ -197,11 +374,59 @@ class _ChronosAppState extends State<ChronosApp> {
     }
   }
 
+  Future<bool> _retryDatabaseSetup() async {
+    final appDataDir = await _resolveAppDataDir();
+    if (Platform.isAndroid) {
+      await _syncAndroidProtectionStateBeforeSetup();
+    }
+    final ok = await setupDatabase(appDataDir: appDataDir);
+    if (Platform.isAndroid) {
+      AndroidEnforcementService.instance.setDbReady(ok);
+    }
+    if (!ok) {
+      await _checkOnboarding();
+      return false;
+    }
+    if (mounted) {
+      setState(() {
+        _isDbReady = true;
+        _corruptReason = null;
+        _loading = true;
+      });
+    }
+    await _loadTheme();
+    await _loadAppLanguage();
+    await _checkOnboarding();
+    return true;
+  }
+
+  Future<void> _onStartedFresh() async {
+    if (Platform.isAndroid) {
+      AndroidEnforcementService.instance.setDbReady(true);
+    }
+    if (mounted) {
+      setState(() {
+        _isDbReady = true;
+        _corruptReason = null;
+        _loading = true;
+      });
+    }
+    await _loadTheme();
+    await _loadAppLanguage();
+    await _checkOnboarding();
+  }
+
   void _onCompleted() {
     _checkOnboarding();
   }
 
-  void _resetToOnboarding() async {
+  /// M35-MODE-RELOAD: entrou na família pelo convite → relê modo/papel (as abas mudam; a de "Meus aparelhos" some no parental).
+  Future<void> _onFamilyJoined() async {
+    homeTabNotifier.value = 0;
+    await _checkOnboarding();
+  }
+
+  Future<void> _resetToOnboarding() async {
     await resetOnboardingState();
     homeTabNotifier.value = 0;
     if (mounted) {
@@ -230,28 +455,30 @@ class _ChronosAppState extends State<ChronosApp> {
           locale: locale,
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
-          builder: (context, child) {
-            final mediaQuery = MediaQuery.of(context);
-            return MediaQuery(
-              data: mediaQuery.copyWith(
-                textScaler: mediaQuery.textScaler.clamp(minScaleFactor: 0.9, maxScaleFactor: 1.15),
-              ),
-              child: ChronosAdaptiveTheme(child: ScreenBlockGuard(child: child!)),
-            );
-          },
+          builder: buildChronosAppContent,
           themeMode: themeMode,
           theme: styleSpec.toThemeData(Brightness.light),
           darkTheme: styleSpec.toThemeData(Brightness.dark),
           themeAnimationDuration: Duration.zero,
-          home: _loading
-              ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-              : (!_isOnboarded
-                  ? OnboardingScreen(onOnboardingCompleted: _onCompleted)
-                  : HomeScreen(
-                      isDbReady: widget.isDbReady,
-                      onboardingState: _onboardingState,
-                      onResetOnboarding: _resetToOnboarding,
-                    )),
+          home: ChronosGuideHost(
+            child: _loading
+                ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+                : (_corruptReason != null
+                    ? DbCorruptScreen(
+                        reason: _corruptReason!,
+                        dbPath: _effectiveDbPath,
+                        onRetrySetup: _retryDatabaseSetup,
+                        onStartedFresh: _onStartedFresh,
+                      )
+                    : (!_isOnboarded
+                        ? OnboardingScreen(onOnboardingCompleted: _onCompleted)
+                        : HomeScreen(
+                            isDbReady: _isDbReady,
+                            onboardingState: _onboardingState,
+                            onResetOnboarding: _resetToOnboarding,
+                            onModeChanged: _onFamilyJoined,
+                          ))),
+          ),
         );
       },
       ),
@@ -260,40 +487,147 @@ class _ChronosAppState extends State<ChronosApp> {
   }
 }
 
+/// Hosts the Windows extension-guide dialog handler inside [MaterialApp]'s
+/// [Navigator] so it survives [MaterialApp] key swaps on locale changes
+/// without holding a [GlobalKey<NavigatorState>].
+@visibleForTesting
+class ChronosGuideHost extends StatefulWidget {
+  final Widget child;
+  const ChronosGuideHost({super.key, required this.child});
+
+  @override
+  State<ChronosGuideHost> createState() => _ChronosGuideHostState();
+}
+
+class _ChronosGuideHostState extends State<ChronosGuideHost> {
+  Future<void> _handleShowGuideDialog({
+    DetectedBrowser? browser,
+    bool isEdge = false,
+  }) async {
+    if (!mounted) return;
+    await showChromeGuideDialog(context, browser: browser, isEdge: isEdge);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    BrowserExtensionInstaller.showGuideDialogHandler = _handleShowGuideDialog;
+  }
+
+  @override
+  void dispose() {
+    if (identical(BrowserExtensionInstaller.showGuideDialogHandler, _handleShowGuideDialog)) {
+      BrowserExtensionInstaller.showGuideDialogHandler = null;
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class HomeScreen extends StatefulWidget {
   final bool isDbReady;
   final OnboardingStateDto? onboardingState;
-  final VoidCallback onResetOnboarding;
+  final FutureOr<void> Function() onResetOnboarding;
+  final FutureOr<void> Function()? onModeChanged;
+  final bool? isAndroidOverride;
 
   const HomeScreen({
     super.key,
     required this.isDbReady,
     required this.onboardingState,
     required this.onResetOnboarding,
+    this.onModeChanged,
+    this.isAndroidOverride,
   });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+@visibleForTesting
+Future<void> checkDiskFullNotice({
+  bool Function()? takeNotice,
+  NotificationService? notificationService,
+}) async {
+  final hasNotice = (takeNotice ?? takeDiskFullNotice)();
+  if (hasNotice) {
+    await (notificationService ?? NotificationService()).sendNotification(
+      title: 'Chronos',
+      body: tr.semEspacoContinuaContando,
+      bypassFocusSilence: true,
+    );
+  }
+}
+
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
+
   /// Quarantine (approve / block programs from temp and download folders) is a
   /// parental tool: hidden in self-control mode.
   bool get _showQuarantine => widget.onboardingState?.appMode == 'PARENTAL';
+  /// MULTI: "Meus aparelhos" no auto-controle (no parental fica a aba Família).
+  bool get _showDevices => widget.onboardingState?.appMode != 'PARENTAL';
+  bool get _showFamily =>
+      widget.onboardingState?.appMode == 'PARENTAL' &&
+      widget.onboardingState?.deviceRole == 'PARENT';
   String _activeEntityId = 'auto'; // 100% Automático via engine::tick_auto()
   StreamSubscription<LiveEngineTick>? _trackingSubscription;
   final ValueNotifier<LiveEngineTick?> _tickNotifier = ValueNotifier<LiveEngineTick?>(null);
   final ValueNotifier<bool> _isStreamErrorNotifier = ValueNotifier<bool>(false);
   bool _isOverlayActive = false;
   AntiCheatStateDto? _antiCheatState;
+  Set<String> _guardianManagedRuleIds = const {};
   LiveEngineTick? _latestTick;
   AnalyticsSummaryDto? _analyticsSummary;
   StreakDto? _streak;
   Timer? _nukeTicker;
   Timer? _extensionRepairTimer;
+  Timer? _extensionGuardTimer;
   Timer? _reconnectTimer;
   bool _isReconnectingStream = false;
   int _streamGeneration = 0;
+  int _lastQuotaReminderSeq = 0;
+  bool _quotaCursorSeeded = false;
+  DateTime? _lastAnalyticsRefreshAt;
+  int _lastAnalyticsTickConsumed = -1;
+  StreamSubscription<Map<String, dynamic>>? _focusedBrowserEventSub;
+  StreamSubscription<Map<String, dynamic>>? _tileActionEventSub;
+  late final FocusedBrowserLaunchCoordinator _focusedBrowserCoordinator =
+      FocusedBrowserLaunchCoordinator(
+    consumePendingFn: AndroidPlatformServices().consumePendingFocusedBrowserService,
+  );
+
+  Future<void> _syncFocusSilenceAndQuotaReminders() async {
+    if (!widget.isDbReady || Platform.environment.containsKey('FLUTTER_TEST')) return;
+    try {
+      NotificationService().focusSilencingActive = await shouldSilenceOwnNotifications();
+    } catch (_) {}
+    try {
+      if (!_quotaCursorSeeded) {
+        _quotaCursorSeeded = true;
+        final existing = await getQuotaReminderEventsSince(afterSeq: 0);
+        NotificationService().seedQuotaReminderCursor(existing);
+        for (final ev in existing) {
+          final seq = ev.seq.toInt();
+          if (seq > _lastQuotaReminderSeq) _lastQuotaReminderSeq = seq;
+        }
+        return;
+      }
+      final events = await getQuotaReminderEventsSince(afterSeq: _lastQuotaReminderSeq);
+      for (final ev in events) {
+        final seq = ev.seq.toInt();
+        if (seq > _lastQuotaReminderSeq) _lastQuotaReminderSeq = seq;
+      }
+      if (events.isNotEmpty) {
+        await NotificationService().dispatchQuotaReminderEvents(events);
+      }
+    } catch (_) {}
+    try {
+      await checkDiskFullNotice();
+    } catch (_) {}
+  }
 
   void _notifySiteBlockedInBrowser(String entityId) {
     // A substituição da aba é realizada in-place pela extensão do Chronos no navegador atual.
@@ -322,30 +656,42 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initHomeAndExtensions();
     _startStream();
     _loadAnalyticsSummary();
+    if (!Platform.environment.containsKey('FLUTTER_TEST') && Platform.isAndroid) {
+      _focusedBrowserEventSub = AndroidPlatformServices()
+          .watchSystemEvents()
+          .where((e) => e['type'] == 'open_focused_browser')
+          .listen((_) => unawaited(_checkPendingFocusedBrowser()));
+      _tileActionEventSub = AndroidPlatformServices()
+          .watchSystemEvents()
+          .where((e) => e['type'] == 'tile_action')
+          .listen((_) => unawaited(_checkPendingTileAction()));
+    }
     // Self-update: ask once per app start when a newer signed release exists.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(checkAndPromptForUpdate(context));
+      if (mounted) {
+        unawaited(checkAndPromptForUpdate(context));
+        if (!Platform.environment.containsKey('FLUTTER_TEST') && Platform.isAndroid) {
+          unawaited(_checkPendingFocusedBrowser());
+          unawaited(_checkPendingTileAction());
+        }
+      }
     });
+    // Windows: ensure firewall rule once on first use when parental/sync is active.
+    if (!Platform.environment.containsKey('FLUTTER_TEST') &&
+        Platform.isWindows &&
+        widget.onboardingState?.appMode == 'PARENTAL') {
+      unawaited(ensureWindowsSyncFirewall());
+    }
     // "Desinstalar Chronos…" from the tray menu.
     AppLifecycleService.instance.uninstallRequests.addListener(_onUninstallRequested);
     ChronosDaemonEvents.instance.revision.addListener(_onDaemonStateChanged);
+    homeTabNotifier.addListener(_onHomeTabChanged);
 
-    _nukeTicker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_antiCheatState != null && _antiCheatState!.mode == 'NUKE' && _antiCheatState!.nukeRemainingSeconds > 0) {
-        setState(() {
-          final rem = _antiCheatState!.nukeRemainingSeconds - 1;
-          _antiCheatState = AntiCheatStateDto(
-            isActive: rem > 0,
-            mode: rem > 0 ? 'NUKE' : 'OFF',
-            nukeRemainingSeconds: rem > 0 ? rem : 0,
-            challengeText: _stateTextOrEmpty(_antiCheatState!.challengeText),
-          );
-        });
-      }
-    });
+    _syncNukeTicker();
 
     // Auto-reparo e varredura contínua de todos os navegadores instalados
     if (!Platform.environment.containsKey('FLUTTER_TEST')) {
@@ -361,6 +707,12 @@ class _HomeScreenState extends State<HomeScreen> {
           await ChronosGuardService.syncNewSignedFirefoxXpi();
         } catch (_) {}
       });
+      if (!_isAndroid) {
+        _extensionGuardTimer = Timer.periodic(
+          const Duration(seconds: 3),
+          (_) => unawaited(BrowserExtensionGuard.instance.checkAndEnforce()),
+        );
+      }
     }
   }
 
@@ -370,19 +722,65 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) showUninstallDialog(context);
   }
 
+  void _onHomeTabChanged() {
+    if (mounted && homeTabNotifier.value == 0) {
+      unawaited(_loadAnalyticsSummary());
+    }
+  }
+
   void _onDaemonStateChanged() {
-    if (mounted) _refreshAntiCheat();
+    if (!mounted) return;
+    _refreshAntiCheat();
+    unawaited(_refreshGuardianManagedRules());
+    unawaited(_loadAnalyticsSummary());
+  }
+
+  Future<void> _refreshGuardianManagedRules() async {
+    if (!widget.isDbReady) return;
+    try {
+      final ids = await getGuardianManagedRuleIds();
+      if (!mounted) return;
+      final next = ids.map((id) => id.toLowerCase()).toSet();
+      if (next.length != _guardianManagedRuleIds.length ||
+          !next.containsAll(_guardianManagedRuleIds)) {
+        setState(() {
+          _guardianManagedRuleIds = next;
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _initHomeAndExtensions() async {
     await _refreshAntiCheat();
+    unawaited(_refreshGuardianManagedRules());
     if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    if (Platform.isWindows) {
+      unawaited(ChronosGuardService.syncWindowsPrivacyPolicies());
+    }
     final isAcActive = _antiCheatState?.isActive ?? false;
     if (isAcActive || !BrowserExtensionInstaller.hasUserRemovedExtensionFlag()) {
       await BrowserExtensionInstaller.installAll(
         isAntiCheatActive: isAcActive,
         forceMandatory: isAcActive,
       );
+    }
+    if (!Platform.isAndroid) {
+      final outdated = BrowserExtensionInstaller.findOutdatedReportedBrowsers();
+      if (outdated.isNotEmpty && mounted) {
+        final names = outdated.map((e) => e.displayName).join(', ');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(tr.extensaoDesatualizadaNo(names)),
+            duration: const Duration(seconds: 12),
+            action: SnackBarAction(
+              label: tr.extensaoAusenteNotifBotao,
+              onPressed: () => unawaited(
+                BrowserExtensionInstaller.openReinstallForBrowser(outdated.first.browserKey),
+              ),
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -391,21 +789,117 @@ class _HomeScreenState extends State<HomeScreen> {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.isDbReady && widget.isDbReady) {
       _startStream();
+      unawaited(_refreshGuardianManagedRules());
       _loadAnalyticsSummary();
     }
   }
 
+  void _syncNukeTicker() {
+    final isNuke = _antiCheatState != null &&
+        _antiCheatState!.mode == 'NUKE' &&
+        _antiCheatState!.nukeRemainingSeconds > 0;
+    if (isNuke) {
+      if (_nukeTicker == null || !_nukeTicker!.isActive) {
+        _nukeTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (!mounted) return;
+          if (_antiCheatState != null &&
+              _antiCheatState!.mode == 'NUKE' &&
+              _antiCheatState!.nukeRemainingSeconds > 0) {
+            setState(() {
+              final rem = _antiCheatState!.nukeRemainingSeconds - 1;
+              _antiCheatState = AntiCheatStateDto(
+                isActive: rem > 0,
+                mode: rem > 0 ? 'NUKE' : 'OFF',
+                nukeRemainingSeconds: rem > 0 ? rem : 0,
+                challengeText: _stateTextOrEmpty(_antiCheatState!.challengeText),
+              );
+            });
+            if (_antiCheatState!.nukeRemainingSeconds <= 0) {
+              _nukeTicker?.cancel();
+              _nukeTicker = null;
+            }
+          } else {
+            _nukeTicker?.cancel();
+            _nukeTicker = null;
+          }
+        });
+      }
+    } else {
+      _nukeTicker?.cancel();
+      _nukeTicker = null;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        Platform.isAndroid &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(_syncAndroidTimezoneOnResume());
+      unawaited(_checkPendingFocusedBrowser());
+      unawaited(_checkPendingTileAction());
+    }
+  }
+
+  Future<void> _syncAndroidTimezoneOnResume() async {
+    try {
+      final info = await AndroidPlatformServices().getMonotonicClockInfo();
+      final tzId = info?.timeZoneId;
+      if (tzId != null && tzId.isNotEmpty) {
+        setAndroidSystemTimezone(iana: tzId);
+      }
+      syncLocalTimezoneOffset(offsetSeconds: DateTime.now().timeZoneOffset.inSeconds);
+    } catch (_) {}
+  }
+
+  Future<void> _checkPendingFocusedBrowser() async {
+    if (!mounted) return;
+    await _focusedBrowserCoordinator.checkPending(Navigator.of(context));
+  }
+
+  /// F-11a: the quick-settings tile opened the app (no Dart engine, or Anti-Burla forbids stopping)
+  /// and left an action to run. Shows the Pomodoro and runs it through the same core calls as the
+  /// card's buttons; a refusal shows the usual message.
+  Future<void> _checkPendingTileAction() async {
+    if (!mounted) return;
+    final action = await AndroidPlatformServices().consumePendingTileAction();
+    if (action == null || !mounted) return;
+    homeTabNotifier.value = 0;
+    final r = action == 'start'
+        ? await PomodoroTileBridge.instance.start()
+        : await PomodoroTileBridge.instance.stop();
+    if (r.success || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      context.feedbackSnackBar(
+        r.error == 'anti_cheat' ? tr.pomodoroErroAntiBurla : tr.pomodoroErroGenerico,
+        ok: false,
+      ),
+    );
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _focusedBrowserEventSub?.cancel();
+    _focusedBrowserEventSub = null;
+    _tileActionEventSub?.cancel();
+    _tileActionEventSub = null;
+    homeTabNotifier.removeListener(_onHomeTabChanged);
     ChronosDaemonEvents.instance.revision.removeListener(_onDaemonStateChanged);
     AppLifecycleService.instance.uninstallRequests.removeListener(_onUninstallRequested);
+    _isReconnectingStream = true;
     _trackingSubscription?.cancel();
     _trackingSubscription = null;
     _tickNotifier.dispose();
     _isStreamErrorNotifier.dispose();
     _nukeTicker?.cancel();
+    _nukeTicker = null;
     _extensionRepairTimer?.cancel();
+    _extensionRepairTimer = null;
+    _extensionGuardTimer?.cancel();
+    _extensionGuardTimer = null;
     _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     if (_isOverlayActive) {
       _enforceWindowOverlay(false);
     }
@@ -426,6 +920,7 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _antiCheatState = s;
       });
+      _syncNukeTicker();
     } catch (_) {}
   }
 
@@ -471,18 +966,32 @@ class _HomeScreenState extends State<HomeScreen> {
           // Efeitos colaterais (overlay e bloqueio de abas) acionados no momento do tick
           final isBlocked = tick.isBlocked;
           final isActiveNow = tick.isActiveNow;
-          final isSite = tick.targetType == 'SITE';
+          final isSiteOnly = tick.targetType == 'SITE' ||
+              tick.targetType == 'SITE_GROUP' ||
+              tick.targetType == 'KEYWORD';
 
-          if (!isSite) {
-            _enforceWindowOverlay(isBlocked && isActiveNow);
-          } else {
-            _enforceWindowOverlay(false);
-            if (isBlocked && isActiveNow) {
-              _notifySiteBlockedInBrowser(tick.entityId);
-            }
+          // ScreenBlockGuard handles full-screen blocking for apps and fallback site blocks.
+          // Never steal focus with the dashboard window for site/group ticks.
+          _enforceWindowOverlay(false);
+          if (isSiteOnly && isBlocked && isActiveNow) {
+            _notifySiteBlockedInBrowser(tick.entityId);
           }
 
           // Notificações de sessões ativas
+          unawaited(_syncFocusSilenceAndQuotaReminders());
+          if (homeTabNotifier.value == 0 && tick.isActiveNow) {
+            final now = DateTime.now();
+            final consumed = tick.consumedSeconds.toInt();
+            final crossedMinute =
+                _lastAnalyticsTickConsumed >= 0 && (consumed ~/ 60) != (_lastAnalyticsTickConsumed ~/ 60);
+            final stale = _lastAnalyticsRefreshAt == null ||
+                now.difference(_lastAnalyticsRefreshAt!).abs() >= const Duration(seconds: 5);
+            if (crossedMinute || stale) {
+              _lastAnalyticsRefreshAt = now;
+              _lastAnalyticsTickConsumed = consumed;
+              unawaited(_loadAnalyticsSummary());
+            }
+          }
           if (tick.activeSessionsJson.isNotEmpty &&
               !Platform.environment.containsKey('FLUTTER_TEST')) {
             try {
@@ -518,7 +1027,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _scheduleStreamReconnect() {
-    if (_isReconnectingStream || !mounted) return;
+    if (_isReconnectingStream || !mounted || Platform.environment.containsKey('FLUTTER_TEST')) return;
     _isReconnectingStream = true;
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(const Duration(seconds: 2), () {
@@ -768,10 +1277,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     if (isCompact) {
-      return IconButton(
-        tooltip: label,
-        icon: ChronosIcon(icon, size: 20, color: textColor),
-        onPressed: _openAntiCheatDialog,
+      return A11ySafeTooltip(
+        message: label,
+        child: IconButton(
+          icon: ChronosIcon(icon, size: 20, color: textColor),
+          onPressed: _openAntiCheatDialog,
+        ),
       );
     }
 
@@ -809,6 +1320,25 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _handleAuthorizedResetOnboarding() async {
+    final auth = await authorizeOnboardingReset(
+      context,
+      cachedOnboarding: widget.onboardingState,
+      onAntiCheatChanged: () {
+        _refreshAntiCheat();
+        _startStream();
+      },
+    );
+    if (!auth.authorized || !mounted) return;
+    await Future.sync(widget.onResetOnboarding);
+    if (Platform.isAndroid) {
+      await AndroidPlatformServices().syncParentalDeviceOwnerPolicies(
+        false,
+        guardianAuthorized: auth.guardianAuthorized,
+      );
+    }
+  }
+
   void _handleMenuAction(String value) {
     switch (value) {
       case 'install_extensions':
@@ -838,7 +1368,7 @@ class _HomeScreenState extends State<HomeScreen> {
         });
         break;
       case 'reset_onboarding':
-        widget.onResetOnboarding();
+        _handleAuthorizedResetOnboarding();
         break;
     }
   }
@@ -985,13 +1515,33 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSidebarFooter(BuildContext context) {
+  Widget _buildSidebarFooter(BuildContext context, {bool isCompact = false}) {
     final tokens = context.tokens;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isCompact) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          A11ySafeTooltip(
+            message: isDark ? tr.alternarParaModoClaro : tr.alternarParaModoEscuro,
+            child: IconButton(
+              icon: ChronosIcon(
+                isDark ? ChronosGlyph.sun : ChronosGlyph.moon,
+                size: 20,
+                color: isDark ? tokens.warning : tokens.info,
+              ),
+              onPressed: _toggleQuickTheme,
+            ),
+          ),
+          SizedBox(height: context.space(1)),
+          _buildAntiCheatButton(isCompact: true),
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Tooltip(
+        A11ySafeTooltip(
           message: isDark ? tr.alternarParaModoClaro : tr.alternarParaModoEscuro,
           child: OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
@@ -1026,6 +1576,8 @@ class _HomeScreenState extends State<HomeScreen> {
       tr.estatisticasDeConsumoHistorico,
       tr.regrasDeBloqueioWhitelist,
       tr.configuracoesGeraisNotificacoes,
+      if (_showDevices) tr.meusAparelhosTitulo,
+      if (_showFamily) tr.familiaTitulo,
       if (_showQuarantine) tr.quarentenaModoNuke,
       if (ChronosProfile.isDev) tr.bancoDeDadosTestesSqlite,
     ];
@@ -1070,26 +1622,30 @@ class _HomeScreenState extends State<HomeScreen> {
           // Ações do cabeçalho
           if (ChronosProfile.isDev && _antiCheatState?.isActive == true) ...[
             SizedBox(width: context.space(2)),
-            IconButton(
-              tooltip: tr.debugSairDoAntiCheat,
-              icon: Icon(Icons.bug_report, color: t.info, size: 20),
-              onPressed: () async {
-                final res = await debugDisableAntiCheat();
-                _showSnack(res.message, res.success);
-                await _refreshAntiCheat();
-                _startStream();
-              },
+            A11ySafeTooltip(
+              message: tr.debugSairDoAntiCheat,
+              child: IconButton(
+                icon: Icon(Icons.bug_report, color: t.info, size: 20),
+                onPressed: () async {
+                  final res = await debugDisableAntiCheat();
+                  _showSnack(res.message, res.success);
+                  await _refreshAntiCheat();
+                  _startStream();
+                },
+              ),
             ),
           ],
 
           // Global actions menu: dev only (debug tools); "redo setup" is in Settings.
           if (ChronosProfile.isDev) ...[
             SizedBox(width: context.space(1)),
-            PopupMenuButton<String>(
-              tooltip: tr.acoesGlobais,
-              icon: Icon(Icons.more_vert, color: t.mutedText),
-              onSelected: _handleMenuAction,
-              itemBuilder: (context) => _buildMenuItems(context),
+            A11ySafeTooltip(
+              message: tr.acoesGlobais,
+              child: PopupMenuButton<String>(
+                icon: Icon(Icons.more_vert, color: t.mutedText),
+                onSelected: _handleMenuAction,
+                itemBuilder: (context) => _buildMenuItems(context),
+              ),
             ),
           ],
         ],
@@ -1142,10 +1698,12 @@ class _HomeScreenState extends State<HomeScreen> {
       actions: [
         if (!isHalfScreen) ...[
           if (isCompact)
-            IconButton(
-              tooltip: tr.telaDeCadastro,
-              icon: Icon(Icons.settings_backup_restore, color: brandAccent, size: 18),
-              onPressed: widget.onResetOnboarding,
+            A11ySafeTooltip(
+              message: tr.telaDeCadastro,
+              child: IconButton(
+                icon: Icon(Icons.settings_backup_restore, color: brandAccent, size: 18),
+                onPressed: _handleAuthorizedResetOnboarding,
+              ),
             )
           else ...[
             OutlinedButton.icon(
@@ -1165,10 +1723,27 @@ class _HomeScreenState extends State<HomeScreen> {
                   color: brandAccent,
                 ),
               ),
-              onPressed: widget.onResetOnboarding,
+              onPressed: _handleAuthorizedResetOnboarding,
             ),
             SizedBox(width: context.space(2)),
           ],
+        ],
+
+        // Navegador focado (Android)
+        if (_isAndroid) ...[
+          A11ySafeTooltip(
+            message: tr.navegadorFocadoTitulo,
+            child: IconButton(
+              icon: Icon(Icons.public_rounded, color: brandAccent),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const FocusedBrowserScreen(),
+                  ),
+                );
+              },
+            ),
+          ),
         ],
 
         // Botão Anti-Burla
@@ -1177,23 +1752,27 @@ class _HomeScreenState extends State<HomeScreen> {
 
         // Botão de Debug
         if (ChronosProfile.isDev && _antiCheatState?.isActive == true && !isHalfScreen)
-          IconButton(
-            tooltip: tr.debugSairDoAntiCheatImediatamente,
-            icon: Icon(Icons.bug_report, color: tokens.info),
-            onPressed: () async {
-              final res = await debugDisableAntiCheat();
-              _showSnack(res.message, res.success);
-              await _refreshAntiCheat();
-              _startStream();
-            },
+          A11ySafeTooltip(
+            message: tr.debugSairDoAntiCheatImediatamente,
+            child: IconButton(
+              icon: Icon(Icons.bug_report, color: tokens.info),
+              onPressed: () async {
+                final res = await debugDisableAntiCheat();
+                _showSnack(res.message, res.success);
+                await _refreshAntiCheat();
+                _startStream();
+              },
+            ),
           ),
 
         if (ChronosProfile.isDev)
-          PopupMenuButton<String>(
-            tooltip: tr.acoesConfiguracao,
-            icon: Icon(Icons.more_vert, color: tokens.mutedText),
-            onSelected: _handleMenuAction,
-            itemBuilder: (context) => _buildMenuItems(context, isHalfScreen: isHalfScreen),
+          A11ySafeTooltip(
+            message: tr.acoesConfiguracao,
+            child: PopupMenuButton<String>(
+              icon: Icon(Icons.more_vert, color: tokens.mutedText),
+              onSelected: _handleMenuAction,
+              itemBuilder: (context) => _buildMenuItems(context, isHalfScreen: isHalfScreen),
+            ),
           ),
         SizedBox(width: context.space(2)),
       ],
@@ -1202,7 +1781,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final tabCount = 4 + (_showQuarantine ? 1 : 0) + (ChronosProfile.isDev ? 1 : 0);
+    final tabCount = 4 +
+        (_showDevices ? 1 : 0) +
+        (_showFamily ? 1 : 0) +
+        (_showQuarantine ? 1 : 0) +
+        (ChronosProfile.isDev ? 1 : 0);
 
     final tabViews = [
       _buildDashboardTab(),
@@ -1213,7 +1796,10 @@ class _HomeScreenState extends State<HomeScreen> {
           _switchEntity(id);
           homeTabNotifier.value = 0;
         },
-        onRulesUpdated: () => _startStream(),
+        onRulesUpdated: () {
+          unawaited(_refreshGuardianManagedRules());
+          _startStream();
+        },
       ),
       GeneralSettingsView(
         onResetOnboarding: widget.onResetOnboarding,
@@ -1222,6 +1808,15 @@ class _HomeScreenState extends State<HomeScreen> {
           _startStream();
         },
       ),
+      if (_showDevices) MyDevicesView(activeTab: homeTabNotifier, tabIndex: 4, onJoinedFamily: widget.onModeChanged),
+      if (_showFamily)
+        FamilyView(
+          onRulesUpdated: () {
+            unawaited(_refreshGuardianManagedRules());
+            _startStream();
+          },
+          onLeftFamily: () => Future.sync(widget.onResetOnboarding),
+        ),
       if (_showQuarantine) const QuarantineView(),
       if (ChronosProfile.isDev) SingleChildScrollView(
         padding: EdgeInsets.all(context.space(4)),
@@ -1229,6 +1824,9 @@ class _HomeScreenState extends State<HomeScreen> {
           activeEntityId: _activeEntityId,
           onDbChanged: () => _startStream(),
           onResetOnboarding: widget.onResetOnboarding,
+          tickListenable: _tickNotifier,
+          activeTabListenable: homeTabNotifier,
+          devTabIndex: 4 + (_showDevices ? 1 : 0) + (_showFamily ? 1 : 0) + (_showQuarantine ? 1 : 0),
         ),
       ),
     ];
@@ -1262,6 +1860,22 @@ class _HomeScreenState extends State<HomeScreen> {
         shortLabel: tr.ajustes,
         subtitle: tr.aparenciaEAlertas,
       ),
+      if (_showDevices)
+        ChronosDestination(
+          icon: const Icon(Icons.devices_outlined),
+          selectedIcon: const Icon(Icons.devices),
+          label: tr.meusAparelhosTitulo,
+          shortLabel: tr.meusAparelhosTitulo,
+          subtitle: tr.meusAparelhosTitulo,
+        ),
+      if (_showFamily)
+        ChronosDestination(
+          icon: const ChronosIcon(ChronosGlyph.shieldCheck),
+          selectedIcon: const ChronosIcon(ChronosGlyph.shieldCheck),
+          label: tr.familiaTitulo,
+          shortLabel: tr.familiaTitulo,
+          subtitle: tr.familiaSubtitulo,
+        ),
       if (_showQuarantine)
         ChronosDestination(
           icon: const ChronosIcon(ChronosGlyph.quarantine),
@@ -1297,6 +1911,7 @@ class _HomeScreenState extends State<HomeScreen> {
           appBar: _buildMobileAppBar(context, isHalfScreen: isHalfScreen, isCompact: isCompact),
           sidebarHeader: _buildSidebarHeader(context),
           sidebarFooter: _buildSidebarFooter(context),
+          compactSidebarFooter: _buildSidebarFooter(context, isCompact: true),
         );
       },
     );
@@ -1392,7 +2007,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     // No color: the button foreground must win (textTheme styles carry onSurface).
                     style: TextStyle(fontSize: context.text.labelMedium?.fontSize, fontWeight: FontWeight.bold),
                   ),
-                  onPressed: widget.onResetOnboarding,
+                  onPressed: _handleAuthorizedResetOnboarding,
                 );
 
                 final onboardingBanner = Container(
@@ -1476,10 +2091,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 );
 
+                final isGuardianManaged =
+                    _guardianManagedRuleIds.contains(currentEntity.toLowerCase());
                 final devControls = <Widget>[
                     if (ChronosProfile.isDev) _QuotaControlsCard(
                       activeEntityId: currentEntity,
                       isBlocked: isBlocked,
+                      isGuardianManaged: isGuardianManaged,
                       onQuotaChanged: _showSnack,
                       onStreamRestart: _startStream,
                     ),
@@ -1488,6 +2106,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       activeEntityId: currentEntity,
                       onDbChanged: _startStream,
                       onResetOnboarding: widget.onResetOnboarding,
+                      tickListenable: _tickNotifier,
                     ),
                 ];
                 final controlsContent = Column(
@@ -1496,6 +2115,37 @@ class _HomeScreenState extends State<HomeScreen> {
                     SizedBox(height: context.space(4)),
                     ...devControls,
                   ],
+                );
+
+                final portBusyBanner = ValueListenableBuilder<bool>(
+                  valueListenable: WebBlockServer.portBusyNotifier,
+                  builder: (context, isBusy, _) {
+                    if (!isBusy) return const SizedBox.shrink();
+                    return Container(
+                      margin: EdgeInsets.only(bottom: context.space(3)),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: context.space(3),
+                        vertical: context.space(2),
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.danger.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(tokens.radiusMd),
+                        border: Border.all(color: tokens.danger, width: tokens.borderWidth),
+                      ),
+                      child: Row(
+                        children: [
+                          ChronosIcon(ChronosGlyph.warning, size: 18, color: tokens.danger),
+                          SizedBox(width: context.space(2)),
+                          Expanded(
+                            child: Text(
+                              tr.portaOcupadaAviso(WebBlockServer.port),
+                              style: context.text.bodySmall?.copyWith(color: tokens.danger),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
                 );
 
                 final reconnectBanner = ValueListenableBuilder<bool>(
@@ -1538,6 +2188,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     padding: EdgeInsets.all(context.space(5)),
                     child: Column(
                       children: [
+                        portBusyBanner,
                         reconnectBanner,
                         onboardingBanner,
                         ?multiSessionBanner,
@@ -1578,6 +2229,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   padding: EdgeInsets.all(context.space(4)),
                   child: Column(
                     children: [
+                      portBusyBanner,
                       reconnectBanner,
                       onboardingBanner,
                       sessionsContent,
@@ -1599,6 +2251,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (isBlocked && isActiveNow && tick.targetType != 'SITE')
               FocusOverlay(
                 tick: tick,
+                isGuardianManaged: _guardianManagedRuleIds.contains(tick.entityId.toLowerCase()),
                 onEmergencyTokenUsed: _startStream,
               ),
           ],
@@ -1980,12 +2633,14 @@ class _LiveMonitorCard extends StatelessWidget {
 class _QuotaControlsCard extends StatelessWidget {
   final String activeEntityId;
   final bool isBlocked;
+  final bool isGuardianManaged;
   final void Function(String msg, bool success) onQuotaChanged;
   final VoidCallback onStreamRestart;
 
   const _QuotaControlsCard({
     required this.activeEntityId,
     required this.isBlocked,
+    this.isGuardianManaged = false,
     required this.onQuotaChanged,
     required this.onStreamRestart,
   });
@@ -2048,7 +2703,7 @@ class _QuotaControlsCard extends StatelessWidget {
                     }
                   },
                 ),
-                if (isBlocked)
+                if (isBlocked && !isGuardianManaged)
                   FilledButton.icon(
                     style: FilledButton.styleFrom(
                       backgroundColor: tokens.warning,
@@ -2064,24 +2719,38 @@ class _QuotaControlsCard extends StatelessWidget {
                   ),
               ];
 
-              if (isFullWidth) {
+              final buttonsWidget = isFullWidth
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final btn in btnList)
+                          Padding(
+                            padding: EdgeInsets.only(bottom: context.space(2)),
+                            child: btn,
+                          ),
+                      ],
+                    )
+                  : Wrap(
+                      spacing: context.space(2),
+                      runSpacing: context.space(2),
+                      children: btnList,
+                    );
+
+              if (isBlocked && isGuardianManaged) {
                 return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final btn in btnList)
-                      Padding(
-                        padding: EdgeInsets.only(bottom: context.space(2)),
-                        child: btn,
-                      ),
+                    buttonsWidget,
+                    SizedBox(height: context.space(2)),
+                    Text(
+                      tr.regrasDoResponsavelNaoAceitamToken,
+                      style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                    ),
                   ],
                 );
               }
 
-              return Wrap(
-                spacing: context.space(2),
-                runSpacing: context.space(2),
-                children: btnList,
-              );
+              return buttonsWidget;
             },
           ),
         ],
@@ -2117,8 +2786,7 @@ class _TodaySummaryCard extends StatelessWidget {
     final s = streak;
     final current = s?.current ?? 0;
     final best = s?.best ?? 0;
-    final streakDays = current == 1 ? '1 dia seguido' : '$current dias seguidos';
-    final streakText = '🔥 $streakDays na meta · recorde $best';
+    final streakText = AppLocalizations.of(context).homeStreakLabel(current, best);
 
     return ChronosCard(
       padding: EdgeInsets.all(homeCardPadding(context)),
@@ -2193,4 +2861,24 @@ class _TodaySummaryCard extends StatelessWidget {
       ),
     );
   }
+}
+
+
+/// Wraps the root app content with clamped text scaling, adaptive theme, and
+/// screen-block guard.
+Widget buildChronosAppContent(BuildContext context, Widget? child) {
+  final mediaQuery = MediaQuery.of(context);
+  final Widget inner = ChronosAdaptiveTheme(child: ScreenBlockGuard(child: child!));
+  // CRASH-A11Y-W2: TooltipVisibility fica SEMPRE na árvore (só muda `visible`) para não reconstruir o app ao ligar a semântica.
+  final Widget content = A11yTooltipGate(
+    child: Builder(
+      builder: (ctx) => TooltipVisibility(visible: !tooltipsUnsafeOf(ctx), child: inner),
+    ),
+  );
+  return MediaQuery(
+    data: mediaQuery.copyWith(
+      textScaler: mediaQuery.textScaler.clamp(minScaleFactor: 0.9, maxScaleFactor: 1.15),
+    ),
+    child: content,
+  );
 }

@@ -1,12 +1,15 @@
 import 'dart:io';
 
 import 'package:chronos_app/main.dart';
+import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/widgets/focus_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  setUp(() => appLocale.value = const Locale('pt'));
+
   group('Black Screen & Viewport Regression Tests', () {
     test('resolveBundledRustLibraryPath prefers bundled lib next to executable over CWD target', () {
       final tmpDir = Directory.systemTemp.createTempSync('chronos_bundle_lib_test_');

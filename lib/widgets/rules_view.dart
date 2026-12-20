@@ -1,13 +1,18 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:chronos_app/widgets/a11y_safe_tooltip.dart';
+import 'package:chronos_app/main.dart' show homeTabNotifier;
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
+import 'package:chronos_app/services/chronos_daemon_service.dart';
 import 'package:chronos_app/services/chronos_guard_service.dart';
 import 'package:chronos_app/services/web_block_server.dart';
 import 'package:chronos_app/services/whitelist_service.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
 import 'package:chronos_app/src/rust/api/holidays.dart';
+import 'package:chronos_app/src/rust/api/sync.dart';
 import 'package:chronos_app/widgets/add_block_dialog.dart';
 import 'package:chronos_app/widgets/anti_cheat_dialog.dart';
 import 'package:chronos_app/widgets/browser_protection_panel.dart';
@@ -29,11 +34,15 @@ class RulesView extends StatefulWidget {
   final ValueChanged<String> onSelectEntity;
   final VoidCallback onRulesUpdated;
 
+  @visibleForTesting
+  final bool? isAndroidOverride;
+
   const RulesView({
     super.key,
     required this.activeEntityId,
     required this.onSelectEntity,
     required this.onRulesUpdated,
+    this.isAndroidOverride,
   });
 
   @override
@@ -41,9 +50,13 @@ class RulesView extends StatefulWidget {
 }
 
 class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMixin {
+  bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
+
   late TabController _tabController;
   List<RuleItemDto> _rules = [];
   List<WhitelistGroupDto> _whitelistGroups = [];
+  Set<String> _guardianManagedRuleIds = {};
+  bool _isParentalChild = false;
   final Set<String> _expandedRuleIds = {};
   bool _loading = true;
 
@@ -51,25 +64,54 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    ChronosDaemonEvents.instance.revision.addListener(_onExternalStateChanged);
+    homeTabNotifier.addListener(_onHomeTabChanged);
     _loadAll();
   }
 
   @override
   void dispose() {
+    homeTabNotifier.removeListener(_onHomeTabChanged);
+    ChronosDaemonEvents.instance.revision.removeListener(_onExternalStateChanged);
     _tabController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadAll() async {
-    setState(() => _loading = true);
+  void _onExternalStateChanged() {
+    if (!mounted) return;
+    _loadAll(showSpinner: false);
+  }
+
+  void _onHomeTabChanged() {
+    if (mounted && homeTabNotifier.value == 2) {
+      _loadAll(showSpinner: false);
+    }
+  }
+
+  Future<void> _loadAll({bool showSpinner = true}) async {
+    if (showSpinner) {
+      setState(() => _loading = true);
+    }
     try {
       final rules = await getAllRules().timeout(const Duration(seconds: 4), onTimeout: () => _rules);
       final rawWl = await getAllWhitelistGroups().timeout(const Duration(seconds: 4), onTimeout: () => _whitelistGroups);
       final wl = await WhitelistService.migrateIfNeeded(rawWl);
+      var isChild = false;
+      var managed = <String>{};
+      try {
+        final onb = await getOnboardingState();
+        isChild = onb.appMode.toUpperCase() == 'PARENTAL' &&
+            onb.deviceRole.toUpperCase() == 'CHILD';
+        if (isChild) {
+          managed = (await getGuardianManagedRuleIds()).toSet();
+        }
+      } catch (_) {}
       if (mounted) {
         setState(() {
           _rules = rules;
           _whitelistGroups = wl;
+          _isParentalChild = isChild;
+          _guardianManagedRuleIds = managed;
           _loading = false;
         });
       }
@@ -186,6 +228,10 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
   }
 
   Future<void> _toggleBlock(String entityId, bool current) async {
+    if (current && _isParentalChild && _guardianManagedRuleIds.contains(entityId)) {
+      _showFeedback(ActionFeedback(success: false, message: tr.regraResponsavelNaoAfrouxa));
+      return;
+    }
     if (current) {
       final allowed = await _ensureAntiCheatAllowed(tr.desbloquearEntidades);
       if (!allowed) return;
@@ -197,6 +243,10 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
   }
 
   Future<void> _deleteRule(String entityId) async {
+    if (_isParentalChild && _guardianManagedRuleIds.contains(entityId)) {
+      _showFeedback(ActionFeedback(success: false, message: tr.regraResponsavelNaoAfrouxa));
+      return;
+    }
     final allowed = await _ensureAntiCheatAllowed(tr.removerRegrasDeBloqueio);
     if (!allowed) return;
     final res = await deleteRule(entityId: entityId);
@@ -225,6 +275,19 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     );
     if (result == null) return;
 
+    if (rule.isBlockedCompletely && !result.isCompletelyBlocked) {
+      final unblockRes = await toggleEntityBlock(
+        entityId: result.entityId,
+        blocked: false,
+      );
+      if (!unblockRes.success) {
+        _showFeedback(unblockRes);
+        await _loadAll();
+        widget.onRulesUpdated();
+        return;
+      }
+    }
+
     final res = await saveRule(
       entityId: result.entityId,
       displayName: result.displayName,
@@ -235,15 +298,17 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
       weekendQuotaSeconds: result.weekendQuotaSeconds,
       scheduleJson: result.scheduleJson,
     );
-    // Motivo e ícone são sempre permitidos mesmo com Anti-Burla ativo.
+    // Motivo, ícone, respiro e lembretes de cota seguem regras próprias sob Anti-Burla.
     await _saveReason(result);
     await _saveIcon(result);
+    final breathFb = await _saveBreath(result, previous: rule.breathSeconds.toInt());
+    await _saveQuotaReminders(result);
 
-    var finalFb = res;
-    if (res.success && result.isCompletelyBlocked != rule.isBlockedCompletely) {
+    var finalFb = res.success ? (breathFb ?? res) : res;
+    if (res.success && !rule.isBlockedCompletely && result.isCompletelyBlocked) {
       final toggleRes = await toggleEntityBlock(
         entityId: result.entityId,
-        blocked: result.isCompletelyBlocked,
+        blocked: true,
       );
       if (!toggleRes.success) {
         finalFb = toggleRes;
@@ -297,6 +362,37 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     } catch (_) {}
   }
 
+  /// Breath countdown is stored separately (increasing/enabling allowed under Anti-Burla).
+  Future<ActionFeedback?> _saveBreath(
+    BlockConfigResult result, {
+    int? previous,
+  }) async {
+    if (previous != null && previous == result.breathSeconds) return null;
+    if (previous == null && result.breathSeconds == 0) return null;
+    try {
+      final fb = await setRuleBreathSeconds(
+        entityId: result.entityId,
+        breathSeconds: result.breathSeconds,
+      );
+      return fb.success ? null : fb;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Per-rule quota reminder thresholds never loosen blocking (always allowed).
+  Future<void> _saveQuotaReminders(BlockConfigResult result) async {
+    final cfg = result.quotaReminderConfig;
+    if (cfg == null) return;
+    try {
+      await setRuleQuotaReminders(
+        entityId: result.entityId,
+        useGlobal: cfg.useGlobal,
+        config: cfg.config,
+      );
+    } catch (_) {}
+  }
+
   Future<void> _openAddRuleDialog() async {
     final result = await AddBlockDialog.show(context);
     if (result == null) return;
@@ -313,6 +409,8 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
     );
     await _saveReason(result);
     await _saveIcon(result);
+    await _saveBreath(result);
+    await _saveQuotaReminders(result);
 
     if (result.isCompletelyBlocked) {
       await toggleEntityBlock(entityId: result.entityId, blocked: true);
@@ -809,11 +907,41 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
   }
 
   Future<void> _showExtensionDialog() async {
+    final tokens = context.tokens;
+    if (_isAndroid) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              Icon(Icons.extension, color: tokens.info),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  tr.extensaoProtecaoDosNavegadores,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            tr.extensaoProtecaoAndroidDesc,
+            style: context.text.bodyMedium?.copyWith(color: tokens.text),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(tr.entendi),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
     var browsers = await BrowserExtensionInstaller.detectInstalledBrowsers();
     var guardStatus = await ChronosGuardService.checkStatus();
     if (!mounted) return;
-
-    final tokens = context.tokens;
 
     void showSnack(String msg, bool ok) {
       if (!mounted) return;
@@ -886,6 +1014,7 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                     const SizedBox(height: 8),
                     BrowserStatusChipsWrap(
                       browsers: browsers,
+                      guardStatus: guardStatus,
                       onFeedback: showSnack,
                       onRequestRelaunch: (browser) async {
                         await showConfirmRelaunchBrowsersDialog(
@@ -913,16 +1042,10 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                     const SizedBox(height: 8),
                     ManualBrowserFallbackTile(
                       browsers: browsers,
+                      guardStatus: guardStatus,
                       onFeedback: showSnack,
-                      onShowChromeGuide: () async {
-                        final path = BrowserExtensionInstaller.getCanonicalExtensionDir();
-                        await Clipboard.setData(ClipboardData(text: path));
-                        await BrowserExtensionInstaller.launchGoogleChromeWithExtensionGuide();
-                        showSnack(
-                          tr.chromeAbertoEmChromeExtensionsCole,
-                          true,
-                        );
-                      },
+                      onShowChromeGuide: () => showChromeGuideDialog(context, isEdge: false),
+                      onShowEdgeGuide: () => showChromeGuideDialog(context, isEdge: true),
                       onShowFirefoxGuide: () async {
                         await BrowserExtensionInstaller.launchFirefoxWithExtensionGuide();
                         showSnack(
@@ -1122,14 +1245,15 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                   runSpacing: context.space(2),
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    OutlinedButton.icon(
-                      icon: Icon(Icons.extension, size: 16, color: tokens.info),
-                      label: Text(
-                        tr.extensaoWeb,
-                        style: context.text.labelLarge?.copyWith(color: tokens.info),
+                    if (!_isAndroid)
+                      OutlinedButton.icon(
+                        icon: Icon(Icons.extension, size: 16, color: tokens.info),
+                        label: Text(
+                          tr.extensaoWeb,
+                          style: context.text.labelLarge?.copyWith(color: tokens.info),
+                        ),
+                        onPressed: _showExtensionDialog,
                       ),
-                      onPressed: _showExtensionDialog,
-                    ),
                     FilledButton.icon(
                       icon: const Icon(Icons.add, size: 18),
                       label: Text(tr.novaSessaoDeBloqueio),
@@ -1164,6 +1288,8 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                     final typeColor = _getColorForType(rule.targetType, tokens);
                     final (appsList, sitesList) = _parseRuleAppsAndSites(rule);
                     final twBadge = _extractTimeWindowBadge(rule.scheduleJson);
+                    final isGuardianManaged =
+                        _isParentalChild && _guardianManagedRuleIds.contains(rule.entityId);
 
                     return ChronosCard(
                       key: ValueKey('rule_card_${rule.entityId}'),
@@ -1261,6 +1387,23 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                                         ),
                                                       ),
                                                     ),
+                                                  if (isGuardianManaged)
+                                                    Container(
+                                                      key: ValueKey('guardian_badge_${rule.entityId}'),
+                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                      decoration: BoxDecoration(
+                                                        color: tokens.accent.withValues(alpha: 0.15),
+                                                        borderRadius: BorderRadius.circular(tokens.radiusSm),
+                                                        border: Border.all(color: tokens.accent, width: tokens.borderWidth),
+                                                      ),
+                                                      child: Text(
+                                                        tr.definidaPeloResponsavel,
+                                                        style: context.text.labelSmall?.copyWith(
+                                                          fontWeight: FontWeight.bold,
+                                                          color: tokens.accent,
+                                                        ),
+                                                      ),
+                                                    ),
                                                   if (isSelected)
                                                     Container(
                                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1296,6 +1439,20 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                                 _ruleQuotaSummary(rule),
                                                 style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
                                               ),
+                                              if (rule.breathSeconds.toInt() > 0)
+                                                Padding(
+                                                  padding: const EdgeInsets.only(top: 4),
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(Icons.hourglass_bottom_rounded, size: 14, color: tokens.warning),
+                                                      const SizedBox(width: 4),
+                                                      Text(
+                                                        '${tr.respiroAntesDeAbrir}: ${tr.respiroSegundos(rule.breathSeconds.toInt())}',
+                                                        style: context.text.labelSmall?.copyWith(color: tokens.warning),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
                                               if (isRatchetActive)
                                                 Padding(
                                                   padding: const EdgeInsets.only(top: 4),
@@ -1330,29 +1487,33 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                       return Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          IconButton(
-                                            key: ValueKey('rule_expand_${rule.entityId}'),
-                                            tooltip: isExpanded ? tr.recolher : tr.expandir,
-                                            icon: Icon(
-                                              isExpanded ? Icons.expand_less : Icons.expand_more,
-                                              color: tokens.primary,
-                                              size: 20,
+                                          A11ySafeTooltip(
+                                            message: isExpanded ? tr.recolher : tr.expandir,
+                                            child: IconButton(
+                                              key: ValueKey('rule_expand_${rule.entityId}'),
+                                              icon: Icon(
+                                                isExpanded ? Icons.expand_less : Icons.expand_more,
+                                                color: tokens.primary,
+                                                size: 20,
+                                              ),
+                                              onPressed: () {
+                                                setState(() {
+                                                  if (isExpanded) {
+                                                    _expandedRuleIds.remove(rule.entityId);
+                                                  } else {
+                                                    _expandedRuleIds.add(rule.entityId);
+                                                  }
+                                                });
+                                              },
                                             ),
-                                            onPressed: () {
-                                              setState(() {
-                                                if (isExpanded) {
-                                                  _expandedRuleIds.remove(rule.entityId);
-                                                } else {
-                                                  _expandedRuleIds.add(rule.entityId);
-                                                }
-                                              });
-                                            },
                                           ),
-                                          IconButton(
-                                            key: ValueKey('rule_edit_${rule.entityId}'),
-                                            tooltip: _editarGrupoLabel(context),
-                                            icon: Icon(Icons.edit_outlined, color: tokens.primary, size: 20),
-                                            onPressed: () => _editRule(rule),
+                                          A11ySafeTooltip(
+                                            message: _editarGrupoLabel(context),
+                                            child: IconButton(
+                                              key: ValueKey('rule_edit_${rule.entityId}'),
+                                              icon: Icon(Icons.edit_outlined, color: tokens.primary, size: 20),
+                                              onPressed: () => _editRule(rule),
+                                            ),
                                           ),
                                           PopupMenuButton<String>(
                                             icon: Icon(Icons.more_vert, color: tokens.mutedText, size: 20),
@@ -1392,30 +1553,32 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                                   ],
                                                 ),
                                               ),
-                                              PopupMenuItem(
-                                                value: 'block',
-                                                child: Row(
-                                                  children: [
-                                                    Icon(
-                                                      rule.isBlockedCompletely ? Icons.lock_open : Icons.lock,
-                                                      color: rule.isBlockedCompletely ? tokens.success : tokens.danger,
-                                                      size: 16,
-                                                    ),
-                                                    const SizedBox(width: 8),
-                                                    Text(rule.isBlockedCompletely ? tr.desbloquear : tr.bloquearCompletamente),
-                                                  ],
+                                              if (!(isGuardianManaged && rule.isBlockedCompletely))
+                                                PopupMenuItem(
+                                                  value: 'block',
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(
+                                                        rule.isBlockedCompletely ? Icons.lock_open : Icons.lock,
+                                                        color: rule.isBlockedCompletely ? tokens.success : tokens.danger,
+                                                        size: 16,
+                                                      ),
+                                                      const SizedBox(width: 8),
+                                                      Text(rule.isBlockedCompletely ? tr.desbloquear : tr.bloquearCompletamente),
+                                                    ],
+                                                  ),
                                                 ),
-                                              ),
-                                              PopupMenuItem(
-                                                value: 'delete',
-                                                child: Row(
-                                                  children: [
-                                                    Icon(Icons.delete_outline, color: tokens.danger, size: 16),
-                                                    const SizedBox(width: 8),
-                                                    Text(tr.removerSessao),
-                                                  ],
+                                              if (!isGuardianManaged)
+                                                PopupMenuItem(
+                                                  value: 'delete',
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(Icons.delete_outline, color: tokens.danger, size: 16),
+                                                      const SizedBox(width: 8),
+                                                      Text(tr.removerSessao),
+                                                    ],
+                                                  ),
                                                 ),
-                                              ),
                                             ],
                                           ),
                                         ],
@@ -1425,50 +1588,63 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                     return Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        IconButton(
-                                          key: ValueKey('rule_expand_${rule.entityId}'),
-                                          tooltip: isExpanded ? tr.recolherItensDaSessao : tr.expandirParaVerTodosOsApps,
-                                          icon: Icon(
-                                            isExpanded ? Icons.expand_less : Icons.expand_more,
-                                            color: tokens.primary,
+                                        A11ySafeTooltip(
+                                          message: isExpanded ? tr.recolherItensDaSessao : tr.expandirParaVerTodosOsApps,
+                                          child: IconButton(
+                                            key: ValueKey('rule_expand_${rule.entityId}'),
+                                            icon: Icon(
+                                              isExpanded ? Icons.expand_less : Icons.expand_more,
+                                              color: tokens.primary,
+                                            ),
+                                            onPressed: () {
+                                              setState(() {
+                                                if (isExpanded) {
+                                                  _expandedRuleIds.remove(rule.entityId);
+                                                } else {
+                                                  _expandedRuleIds.add(rule.entityId);
+                                                }
+                                              });
+                                            },
                                           ),
-                                          onPressed: () {
-                                            setState(() {
-                                              if (isExpanded) {
-                                                _expandedRuleIds.remove(rule.entityId);
-                                              } else {
-                                                _expandedRuleIds.add(rule.entityId);
-                                              }
-                                            });
-                                          },
                                         ),
-                                        IconButton(
-                                          key: ValueKey('rule_edit_${rule.entityId}'),
-                                          tooltip: _editarGrupoLabel(context),
-                                          icon: Icon(Icons.edit_outlined, color: tokens.primary),
-                                          onPressed: () => _editRule(rule),
-                                        ),
-                                        IconButton(
-                                          tooltip: isSelected ? tr.sessaoSelecionada : tr.focarNoDashboard,
-                                          icon: Icon(
-                                            isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-                                            color: isSelected ? tokens.primary : tokens.mutedText,
+                                        A11ySafeTooltip(
+                                          message: _editarGrupoLabel(context),
+                                          child: IconButton(
+                                            key: ValueKey('rule_edit_${rule.entityId}'),
+                                            icon: Icon(Icons.edit_outlined, color: tokens.primary),
+                                            onPressed: () => _editRule(rule),
                                           ),
-                                          onPressed: () => widget.onSelectEntity(rule.entityId),
                                         ),
-                                        IconButton(
-                                          tooltip: rule.isBlockedCompletely ? tr.desbloquear : tr.bloquearCompletamente,
-                                          icon: Icon(
-                                            rule.isBlockedCompletely ? Icons.lock : Icons.lock_open,
-                                            color: rule.isBlockedCompletely ? tokens.danger : tokens.success,
+                                        A11ySafeTooltip(
+                                          message: isSelected ? tr.sessaoSelecionada : tr.focarNoDashboard,
+                                          child: IconButton(
+                                            icon: Icon(
+                                              isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                                              color: isSelected ? tokens.primary : tokens.mutedText,
+                                            ),
+                                            onPressed: () => widget.onSelectEntity(rule.entityId),
                                           ),
-                                          onPressed: () => _toggleBlock(rule.entityId, rule.isBlockedCompletely),
                                         ),
-                                        IconButton(
-                                          tooltip: tr.removerSessao,
-                                          icon: Icon(Icons.delete_outline, color: tokens.mutedText),
-                                          onPressed: () => _deleteRule(rule.entityId),
-                                        ),
+                                        if (!(isGuardianManaged && rule.isBlockedCompletely))
+                                          A11ySafeTooltip(
+                                            message: rule.isBlockedCompletely ? tr.desbloquear : tr.bloquearCompletamente,
+                                            child: IconButton(
+                                              icon: Icon(
+                                                rule.isBlockedCompletely ? Icons.lock : Icons.lock_open,
+                                                color: rule.isBlockedCompletely ? tokens.danger : tokens.success,
+                                              ),
+                                              onPressed: () => _toggleBlock(rule.entityId, rule.isBlockedCompletely),
+                                            ),
+                                          ),
+                                        if (!isGuardianManaged)
+                                          A11ySafeTooltip(
+                                            message: tr.removerSessao,
+                                            child: IconButton(
+                                              key: ValueKey('rule_delete_${rule.entityId}'),
+                                              icon: Icon(Icons.delete_outline, color: tokens.mutedText),
+                                              onPressed: () => _deleteRule(rule.entityId),
+                                            ),
+                                          ),
                                       ],
                                     );
                                   },
@@ -1513,10 +1689,12 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                               overflow: TextOverflow.ellipsis,
                                             ),
                                           ),
-                                          IconButton(
-                                            tooltip: tr.removerP0DoGrupoAntiCheat(appItem.name),
-                                            icon: Icon(Icons.delete_outline, size: 18, color: tokens.danger),
-                                            onPressed: () => _removeAppFromRule(rule, appItem.raw, appItem.name),
+                                          A11ySafeTooltip(
+                                            message: tr.removerP0DoGrupoAntiCheat(appItem.name),
+                                            child: IconButton(
+                                              icon: Icon(Icons.delete_outline, size: 18, color: tokens.danger),
+                                              onPressed: () => _removeAppFromRule(rule, appItem.raw, appItem.name),
+                                            ),
                                           ),
                                         ],
                                       ),
@@ -1686,10 +1864,12 @@ class _RulesViewState extends State<RulesView> with SingleTickerProviderStateMix
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              IconButton(
-                                tooltip: tr.removerP0DaListaBranca(appItem.name),
-                                icon: Icon(Icons.delete_outline, size: 18, color: tokens.danger),
-                                onPressed: () => _removeAppFromWhitelist(appItem),
+                              A11ySafeTooltip(
+                                message: tr.removerP0DaListaBranca(appItem.name),
+                                child: IconButton(
+                                  icon: Icon(Icons.delete_outline, size: 18, color: tokens.danger),
+                                  onPressed: () => _removeAppFromWhitelist(appItem),
+                                ),
                               ),
                             ],
                           ),

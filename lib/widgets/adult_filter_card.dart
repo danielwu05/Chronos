@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
 import '../theme/theme_context.dart';
@@ -5,8 +8,9 @@ import '../theme/theme_context.dart';
 import '../services/browser_extension_installer.dart';
 import '../services/chronos_daemon_service.dart';
 import '../services/chronos_guard_service.dart';
+import '../services/locked_time_format.dart';
 import '../src/rust/api/adult.dart';
-import '../src/rust/api/simple.dart';
+import '../src/rust/api/simple.dart' hide formatLockedTs, lockedDayStartUtc;
 import 'anti_cheat_dialog.dart';
 import 'collapsible_section.dart';
 
@@ -16,10 +20,14 @@ class AdultFilterCard extends StatefulWidget {
   final bool forceExpanded;
   final bool initiallyExpanded;
 
+  @visibleForTesting
+  final bool? isAndroidOverride;
+
   const AdultFilterCard({
     super.key,
     this.forceExpanded = false,
     this.initiallyExpanded = true,
+    this.isAndroidOverride,
   });
 
   @override
@@ -27,11 +35,14 @@ class AdultFilterCard extends StatefulWidget {
 }
 
 class _AdultFilterCardState extends State<AdultFilterCard> {
+  bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
+
   late AdultFilterDto _f;
   bool _busy = false;
   bool _advancedThresholdsOpen = false;
   final Map<String, double> _draftThresholds = {};
   final _allowCtl = TextEditingController();
+  Timer? _domainListPoll;
 
   @override
   void initState() {
@@ -42,6 +53,7 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
     antiCheatStateRevision.addListener(_loadAntiCheat);
     ChronosDaemonEvents.instance.revision.addListener(_onDaemonStateChanged);
     _loadAntiCheat();
+    _syncDomainListPoll();
     networkDnsFiltersAdult().then((v) {
       if (mounted) setState(() => _networkFilters = v);
     }).catchError((_) {});
@@ -49,10 +61,41 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
 
   @override
   void dispose() {
+    _domainListPoll?.cancel();
+    _domainListPoll = null;
     ChronosDaemonEvents.instance.revision.removeListener(_onDaemonStateChanged);
     antiCheatStateRevision.removeListener(_loadAntiCheat);
     _allowCtl.dispose();
     super.dispose();
+  }
+
+  void _syncDomainListPoll() {
+    final waitingForList = _f.enabled && _f.useDomainList && _f.domainListSize <= 0;
+    if (!waitingForList) {
+      _domainListPoll?.cancel();
+      _domainListPoll = null;
+      return;
+    }
+    if (_domainListPoll != null && _domainListPoll!.isActive) return;
+    _domainListPoll = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!mounted) {
+        _domainListPoll?.cancel();
+        _domainListPoll = null;
+        return;
+      }
+      try {
+        final next = getAdultFilter();
+        if (next.domainListSize != _f.domainListSize ||
+            next.enabled != _f.enabled ||
+            next.useDomainList != _f.useDomainList) {
+          setState(() => _f = next);
+        }
+        if (!next.enabled || !next.useDomainList || next.domainListSize > 0) {
+          _domainListPoll?.cancel();
+          _domainListPoll = null;
+        }
+      } catch (_) {}
+    });
   }
 
   void _onDaemonStateChanged() {
@@ -67,6 +110,7 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
         _guestBlock = guest;
         _draftThresholds.clear();
       });
+      _syncDomainListPoll();
     } catch (_) {}
     _loadAntiCheat();
   }
@@ -340,16 +384,17 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
       _draftThresholds.clear();
       _busy = false;
     });
+    _syncDomainListPoll();
   }
 
-  /// Family DNS replaces the network's DNS for the whole computer: warn before enabling.
+  /// Family DNS replaces the network's DNS for the whole computer/device: warn before enabling.
   Future<bool> _confirmDnsRisk() async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(tr.ativarProtecaoPorDns),
         content: Text(
-          tr.oDnsFamiliaPassaAValer,
+          _isAndroid ? tr.oDnsFamiliaPassaAValerAparelho : tr.oDnsFamiliaPassaAValer,
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr.cancelar)),
@@ -360,11 +405,7 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
     return ok == true;
   }
 
-  String _fmtTime(int utc) {
-    final d = DateTime.fromMillisecondsSinceEpoch(utc * 1000);
-    String two(int n) => n.toString().padLeft(2, '0');
-    return '${two(d.day)}/${two(d.month)} ${two(d.hour)}:${two(d.minute)}';
-  }
+  String _fmtTime(int utc) => formatLockedTs(utc, '%d/%m %H:%M');
 
   @override
   Widget build(BuildContext context) {
@@ -385,7 +426,12 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
           onChanged: _busy ? null : onChanged,
         );
 
-    final summaryStr = on ? (_f.parentalForced ? tr.parentalPai : tr.antiCheatAtivo) : tr.antiCheatOff;
+    final activeLabel = switch (appLocale.value.languageCode) {
+      'pt' => 'Ativo',
+      'zh' => '已开启',
+      _ => 'On',
+    };
+    final summaryStr = on ? (_f.parentalForced ? tr.parentalPai : activeLabel) : tr.respiroDesligado;
 
     return CollapsibleSection(
       id: 'adult_filter',
@@ -404,42 +450,44 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
             else
               sw(tr.ativarFiltro, tr.bloqueiaSitesAdultosComATela, on,
                   (v) => _save(_copy(enabled: v))),
-            sw(
-              l10n.bloquearGuiaAnonima,
-              l10n.impedeJanelasAnonimasPrivadas(parentalSuffix),
-              _privateBlock,
-              _setPrivateBlock,
-              key: const ValueKey('private_browsing_switch'),
-            ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                icon: const Icon(Icons.open_in_new, size: 16),
-                label: Text(tr.permitirAExtensaoNoAnonimoAbrir),
-                onPressed: _openIncognitoPermission,
+            if (!_isAndroid) ...[
+              sw(
+                l10n.bloquearGuiaAnonima,
+                l10n.impedeJanelasAnonimasPrivadas(parentalSuffix),
+                _privateBlock,
+                _setPrivateBlock,
+                key: const ValueKey('private_browsing_switch'),
               ),
-            ),
-            Builder(builder: (_) {
-              final acc = getIncognitoAccess();
-              if (acc.browsers == 0) return const SizedBox.shrink();
-              final ok = acc.denied == 0;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Text(
-                  ok
-                      ? tr.extensaoPermitidaNoAnonimoEmP0(acc.browsers)
-                      : tr.extensaoSemPermissaoNoAnonimoEm(acc.denied, acc.browsers, _privateBlock ? '' : tr.guiaAnonimaSeraBloqueadaSuffix),
-                  style: context.text.bodySmall?.copyWith(color: ok ? context.tokens.mutedText : context.tokens.warning),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.open_in_new, size: 16),
+                  label: Text(tr.permitirAExtensaoNoAnonimoAbrir),
+                  onPressed: _openIncognitoPermission,
                 ),
-              );
-            }),
-            sw(
-              l10n.bloquearModoConvidado,
-              l10n.impedeModoConvidadoENovosPerfis(parentalSuffix),
-              _guestBlock,
-              _setGuestBlock,
-              key: const ValueKey('guest_mode_switch'),
-            ),
+              ),
+              Builder(builder: (_) {
+                final acc = getIncognitoAccess();
+                if (acc.browsers == 0) return const SizedBox.shrink();
+                final ok = acc.denied == 0;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    ok
+                        ? tr.extensaoPermitidaNoAnonimoEmP0(acc.browsers)
+                        : tr.extensaoSemPermissaoNoAnonimoEm(acc.denied, acc.browsers, _privateBlock ? '' : tr.guiaAnonimaSeraBloqueadaSuffix),
+                    style: context.text.bodySmall?.copyWith(color: ok ? context.tokens.mutedText : context.tokens.warning),
+                  ),
+                );
+              }),
+              sw(
+                l10n.bloquearModoConvidado,
+                l10n.impedeModoConvidadoENovosPerfis(parentalSuffix),
+                _guestBlock,
+                _setGuestBlock,
+                key: const ValueKey('guest_mode_switch'),
+              ),
+            ],
             if (on && !_f.useDomainList && !_f.safeSearch && !_f.dnsProtection)
               Padding(
                 padding: EdgeInsets.symmetric(vertical: 6),
@@ -465,13 +513,17 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
               ),
               sw(
                 tr.iaDeImagensLocal,
-                tr.desfocaImagensAteUmModeloDe,
+                _isAndroid
+                    ? '${tr.desfocaImagensAteUmModeloDe}\n• ${tr.funcionaApenasNoFirefoxAndroidComExtensao}'
+                    : tr.desfocaImagensAteUmModeloDe,
                 _f.imageAi,
                 (v) => _save(_copy(imageAi: v)),
               ),
               sw(
                 tr.iaDeImagensNaTelaInteira,
-                _screenAiSupported ? tr.iaTelaInteiraDescricao : tr.iaTelaInteiraNaoSuportada,
+                _screenAiSupported
+                    ? tr.iaTelaInteiraDescricao
+                    : (_isAndroid ? tr.disponivelApenasNoComputador : tr.iaTelaInteiraNaoSuportada),
                 _f.screenAi,
                 (v) {
                   if (v && !_screenAiSupported) return;
@@ -648,10 +700,16 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
                   );
                 }),
               ],
-              sw(tr.safesearchForcado, tr.googleBingEDuckduckgoEmModo,
-                  _f.safeSearch, (v) => _save(_copy(safeSearch: v))),
               sw(
-                tr.protecaoPorDnsComputadorInteiro,
+                tr.safesearchForcado,
+                _isAndroid
+                    ? '${tr.googleBingEDuckduckgoEmModo}\n• ${tr.funcionaApenasNoFirefoxAndroidComExtensao}'
+                    : tr.googleBingEDuckduckgoEmModo,
+                _f.safeSearch,
+                (v) => _save(_copy(safeSearch: v)),
+              ),
+              sw(
+                _isAndroid ? tr.protecaoPorDnsAparelhoInteiro : tr.protecaoPorDnsComputadorInteiro,
                 tr.usaUmDnsFamiliaEmTodo,
                 _f.dnsProtection,
                 (v) async {
@@ -767,15 +825,13 @@ class _AttemptHistoryDialogState extends State<_AttemptHistoryDialog> {
   @override
   Widget build(BuildContext context) {
     final days = _periods[_period].$2;
-    final now = DateTime.now();
-    final from = days == null
+    final nowUtc = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final fromUtc = days == null
         ? null
-        : DateTime(now.year, now.month, now.day).subtract(Duration(days: days == 0 ? 0 : days - 1));
-    final items = _all.where((a) {
-      if (from == null) return true;
-      return DateTime.fromMillisecondsSinceEpoch(a.atUtc.toInt() * 1000).isAfter(from);
-    }).toList();
-    String two(int n) => n.toString().padLeft(2, '0');
+        : lockedDayStartUtc(nowUtc) - (days == 0 ? 0 : days - 1) * 86400;
+    final items = _all
+        .where((a) => fromUtc == null || a.atUtc.toInt() >= fromUtc)
+        .toList();
     return AlertDialog(
       title: Text(tr.historicoDeTentativas),
       content: SizedBox(
@@ -805,14 +861,13 @@ class _AttemptHistoryDialogState extends State<_AttemptHistoryDialog> {
                       itemCount: items.length,
                       itemBuilder: (_, i) {
                         final a = items[i];
-                        final d = DateTime.fromMillisecondsSinceEpoch(a.atUtc.toInt() * 1000);
                         return ListTile(
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           leading: Icon(Icons.block, size: 18, color: context.tokens.danger),
                           title: Text(a.site, style: context.text.bodyMedium),
                           subtitle: Text(
-                            '${two(d.day)}/${two(d.month)}/${d.year} ${two(d.hour)}:${two(d.minute)} • ${_method(a.method)}',
+                            '${formatLockedTs(a.atUtc.toInt(), '%d/%m/%Y %H:%M')} • ${_method(a.method)}',
                             style: context.text.labelSmall,
                           ),
                         );

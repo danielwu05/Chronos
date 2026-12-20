@@ -1,18 +1,38 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:chronos_app/platform/android_platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:chronos_app/services/browser_extension_installer.dart';
 import 'package:chronos_app/services/chronos_guard_service.dart';
 import 'package:chronos_app/src/rust/api/simple.dart';
+import 'package:chronos_app/src/rust/api/sync.dart';
 import 'package:chronos_app/theme/theme_context.dart';
+import 'package:chronos_app/widgets/a11y_safe_tooltip.dart';
 import 'package:chronos_app/widgets/add_block_dialog.dart';
 import 'package:chronos_app/widgets/browser_protection_panel.dart';
 import 'package:chronos_app/widgets/chronos_card.dart';
+import 'package:chronos_app/widgets/family_invite.dart';
+import 'package:chronos_app/widgets/qr_scanner_dialog.dart';
 
 class OnboardingScreen extends StatefulWidget {
   final VoidCallback onOnboardingCompleted;
 
-  const OnboardingScreen({super.key, required this.onOnboardingCompleted});
+  @visibleForTesting
+  final bool? isAndroidOverride;
+
+  @visibleForTesting
+  final AndroidPlatformServices? androidPlatformOverride;
+
+  const OnboardingScreen({
+    super.key,
+    required this.onOnboardingCompleted,
+    this.isAndroidOverride,
+    this.androidPlatformOverride,
+  });
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -42,12 +62,28 @@ class _AppRuleDraft {
   });
 }
 
-class _OnboardingScreenState extends State<OnboardingScreen> {
-  // Steps: 0: Modo, 1: Papel Parental, 2: Pareamento, 3: Personalização de Bloqueio (Pessoal)
+class _OnboardingScreenState extends State<OnboardingScreen>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+  static const String _deviceOwnerAdbCommand =
+      'adb shell dpm set-device-owner io.github.danielwu05.chronos/.ChronosDeviceAdminReceiver';
+
+  // Steps: 0: Modo, 1: Papel Parental, 2: Pareamento, 3: Personalização de Bloqueio (Pessoal),
+  //        4: Proteção Parental Android (Device Admin vs Device Owner), 5: Permissões Android
   int _currentStep = 0;
   String _deviceRole = 'NONE'; // 'NONE', 'PARENT' ou 'CHILD'
-  OnboardingStateDto? _initialState;
   bool _loading = true;
+
+  // Android onboarding state
+  Map<String, bool> _androidPermissions = const {};
+  bool _isDeviceOwner = false;
+  String _parentalProtectionType = 'DEVICE_ADMIN'; // 'DEVICE_ADMIN' ou 'DEVICE_OWNER'
+  String _pendingAndroidMode = 'SELF_CONTROL'; // 'SELF_CONTROL' ou 'PARENTAL'
+  int _androidPermIndex = 0;
+  bool _loadingAndroidPerms = false;
+
+  bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
+  AndroidPlatformServices get _androidPlatform =>
+      widget.androidPlatformOverride ?? AndroidPlatformServices();
 
   // Personalização de Bloqueio (Modo Pessoal)
   bool _enableRatchet24h = true;
@@ -62,15 +98,61 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   // Controllers para pareamento parental
   final TextEditingController _passwordController = TextEditingController();
-  final TextEditingController _codeInputController = TextEditingController();
+  final TextEditingController _confirmPasswordController = TextEditingController();
+  final TextEditingController _qrCodeController = TextEditingController();
+  final TextEditingController _qrManualAddrController = TextEditingController();
+  final TextEditingController _pinCodeController = TextEditingController();
+  final TextEditingController _pinManualAddrController = TextEditingController();
+  late final TabController _pairingTabController;
+  PairingSessionDto? _childPairingSession;
+  SyncStatusDto? _syncStatus;
+  Timer? _pairingPollTimer;
+  bool _pairingBusy = false;
   bool _isPairedSuccess = false;
   String _pairingMessage = '';
 
   @override
   void initState() {
     super.initState();
+    _pairingTabController = TabController(length: 2, vsync: this);
+    WidgetsBinding.instance.addObserver(this);
     _loadState();
-    _checkBrowsers();
+    if (_isAndroid) {
+      _refreshAndroidState();
+    } else {
+      _checkBrowsers();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isAndroid) {
+      _refreshAndroidState();
+    }
+  }
+
+  Future<void> _refreshAndroidState() async {
+    if (!_isAndroid) return;
+    if (mounted) setState(() => _loadingAndroidPerms = true);
+    try {
+      final results = await Future.wait<dynamic>([
+        _androidPlatform.getPermissionsStatus(),
+        _androidPlatform.isDeviceOwnerApp(),
+      ]);
+      final perms = results[0] as Map<String, bool>;
+      final isOwner = (results[1] as bool) || (perms['deviceOwner'] ?? false);
+      if (!mounted) return;
+      setState(() {
+        _androidPermissions = perms;
+        _isDeviceOwner = isOwner;
+        if (isOwner) {
+          _parentalProtectionType = 'DEVICE_OWNER';
+        }
+        _loadingAndroidPerms = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingAndroidPerms = false);
+    }
   }
 
   Future<void> _checkBrowsers() async {
@@ -92,17 +174,23 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   void dispose() {
+    _pairingPollTimer?.cancel();
+    _pairingTabController.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     _passwordController.dispose();
-    _codeInputController.dispose();
+    _confirmPasswordController.dispose();
+    _qrCodeController.dispose();
+    _qrManualAddrController.dispose();
+    _pinCodeController.dispose();
+    _pinManualAddrController.dispose();
     super.dispose();
   }
 
   Future<void> _loadState() async {
     try {
-      final s = await getOnboardingState();
+      await getOnboardingState();
       if (mounted) {
         setState(() {
-          _initialState = s;
           _loading = false;
         });
       }
@@ -112,8 +200,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<void> _finishSelfControlWithCustomization() async {
-    // 0. Instalação obrigatória da extensão e políticas em todos os navegadores do dispositivo
-    await BrowserExtensionInstaller.installAll(forceMandatory: true);
+    // 0. Instalação obrigatória da extensão e políticas em todos os navegadores do dispositivo (desktop)
+    if (!_isAndroid) {
+      await BrowserExtensionInstaller.installAll(forceMandatory: true);
+    }
 
     // 1. Salva cada regra personalizada no SQLite
     for (final draft in _personalRules) {
@@ -148,6 +238,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       deviceRole: 'NONE',
       pairingSecret: null,
     );
+    if (res.success && _isAndroid) {
+      await _androidPlatform.syncParentalDeviceOwnerPolicies(false);
+    }
 
     if (!mounted) return;
     if (res.success) {
@@ -197,16 +290,32 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<void> _finishParentalSetup() async {
-    await BrowserExtensionInstaller.installAll(forceMandatory: true);
+    if (!_isPairedSuccess) {
+      setState(() {
+        _pairingMessage = tr.pareamentoObrigatorioAviso;
+      });
+      return;
+    }
+    if (!_isAndroid && _deviceRole == 'CHILD') {
+      await BrowserExtensionInstaller.installAll(forceMandatory: true);
+    }
     // Keep the language shown during the setup.
     await setPrimaryLanguage(lang: kAppLanguages.firstWhere((l) => localeForCode(l.$1) == appLocale.value, orElse: () => kAppLanguages.first).$1);
     final res = await saveOnboardingChoice(
       appMode: 'PARENTAL',
       deviceRole: _deviceRole,
-      pairingSecret: _passwordController.text.trim().isNotEmpty
-          ? _passwordController.text.trim()
-          : null,
+      pairingSecret: null,
     );
+    if (res.success && _isAndroid) {
+      try {
+        await _androidPlatform.syncParentalDeviceOwnerPolicies(_deviceRole == 'CHILD');
+      } catch (_) {}
+    }
+    if (res.success && Platform.isWindows) {
+      try {
+        await ensureWindowsSyncFirewall();
+      } catch (_) {}
+    }
     if (!mounted) return;
     if (res.success) {
       widget.onOnboardingCompleted();
@@ -217,14 +326,182 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     }
   }
 
-  Future<void> _tryPairCode(String codeOrPassword) async {
-    if (codeOrPassword.trim().isEmpty) return;
-    final res = await verifyAndPairDevice(codeOrPassword: codeOrPassword.trim());
-    if (!mounted) return;
+  void _enterPairingStep(String role) {
+    _pairingPollTimer?.cancel();
+    _pairingTabController.index = 0;
     setState(() {
-      _isPairedSuccess = res.success;
-      _pairingMessage = res.message;
+      _deviceRole = role;
+      _currentStep = 2;
+      _isPairedSuccess = false;
+      _pairingMessage = '';
+      _pairingBusy = false;
+      _childPairingSession = null;
     });
+    _initPairingRole(role);
+  }
+
+  Future<void> _initPairingRole(String role) async {
+    try {
+      final status = await getSyncStatus();
+      if (!mounted || _deviceRole != role || _currentStep != 2) return;
+      final alreadyPairedForRole = status.pairedDevices.any(
+        (d) => role == 'CHILD' ? d.role == 'PARENT' : d.role == 'CHILD',
+      );
+      setState(() {
+        _syncStatus = status;
+        if (alreadyPairedForRole) {
+          final peer = status.pairedDevices.firstWhere(
+            (d) => role == 'CHILD' ? d.role == 'PARENT' : d.role == 'CHILD',
+          );
+          _isPairedSuccess = true;
+          _pairingMessage = tr.pareamentoConcluidoCom(
+            peer.displayName.isNotEmpty ? peer.displayName : peer.deviceId,
+          );
+        }
+      });
+
+      if (role == 'CHILD') {
+        if (_isAndroid) {
+          unawaited(_publishAndroidInstalledAppsForSync());
+        }
+        final session = await startChildPairing();
+        if (!mounted || _deviceRole != 'CHILD' || _currentStep != 2) return;
+        setState(() {
+          _childPairingSession = session;
+          if (!session.active && (session.error?.isNotEmpty ?? false)) {
+            _pairingMessage = session.error!;
+          }
+        });
+      } else {
+        await stopChildPairing();
+      }
+    } catch (_) {}
+
+    if (!mounted || _currentStep != 2) return;
+    _pairingPollTimer?.cancel();
+    _pairingPollTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) {
+      _pollSyncStatus();
+    });
+  }
+
+  Future<void> _pollSyncStatus() async {
+    if (!mounted || _currentStep != 2) return;
+    try {
+      final status = await getSyncStatus();
+      if (!mounted || _currentStep != 2) return;
+      final matched = status.pairedDevices.where(
+        (d) => _deviceRole == 'CHILD' ? d.role == 'PARENT' : d.role == 'CHILD',
+      );
+      setState(() {
+        _syncStatus = status;
+        if (matched.isNotEmpty && !_isPairedSuccess) {
+          final peer = matched.first;
+          _isPairedSuccess = true;
+          _pairingMessage = tr.pareamentoConcluidoCom(
+            peer.displayName.isNotEmpty ? peer.displayName : peer.deviceId,
+          );
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _regenerateChildCode() async {
+    setState(() => _pairingBusy = true);
+    try {
+      final session = await regenerateChildPairing();
+      if (!mounted) return;
+      setState(() {
+        _childPairingSession = session;
+        _pairingBusy = false;
+        if (session.error != null && session.error!.isNotEmpty) {
+          _pairingMessage = session.error!;
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pairingBusy = false;
+        _pairingMessage = e.toString();
+      });
+    }
+  }
+
+  Future<void> _publishAndroidInstalledAppsForSync() async {
+    try {
+      final apps = await _androidPlatform.getInstalledApps(includeIcons: false);
+      if (apps.isEmpty) return;
+      await publishLocalInstalledApps(
+        apps: [
+          for (final a in apps)
+            SyncInstalledAppInput(
+              id: a.packageName,
+              name: a.name,
+              exec: a.packageName,
+            ),
+        ],
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _openQrScanner() async {
+    final scanned = await QrScannerDialog.show(context);
+    if (!mounted || scanned == null || scanned.trim().isEmpty) return;
+    _qrCodeController.text = scanned.trim();
+    await _tryPairParent(
+      scanned.trim(),
+      manualAddress: _qrManualAddrController.text,
+    );
+  }
+
+  Future<void> _tryPairParent(String qrOrCode, {String manualAddress = ''}) async {
+    final cleanCode = qrOrCode.trim();
+    if (cleanCode.isEmpty) return;
+
+    final pass = _passwordController.text.trim();
+    final confirm = _confirmPasswordController.text.trim();
+    if (pass.length < 4) {
+      setState(() {
+        _isPairedSuccess = false;
+        _pairingMessage = tr.senhaResponsavelCurta;
+      });
+      return;
+    }
+    if (pass != confirm) {
+      setState(() {
+        _isPairedSuccess = false;
+        _pairingMessage = tr.senhasNaoConferem;
+      });
+      return;
+    }
+
+    setState(() {
+      _pairingBusy = true;
+      _pairingMessage = '';
+    });
+    try {
+      final manual = manualAddress.trim();
+      final res = await pairWithChild(
+        qrOrCode: cleanCode,
+        manualAddress: manual.isNotEmpty ? manual : null,
+        guardianPassword: pass,
+      );
+      if (!mounted) return;
+      setState(() {
+        _pairingBusy = false;
+        _isPairedSuccess = res.success;
+        _pairingMessage = res.message;
+      });
+      if (res.success) {
+        await _pollSyncStatus();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pairingBusy = false;
+        _isPairedSuccess = false;
+        _pairingMessage = e.toString();
+      });
+    }
   }
 
   @override
@@ -267,6 +544,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         return _buildStep3Pairing();
       case 3:
         return _buildStepPersonalBlockCustomization();
+      case 4:
+        return _buildStepAndroidParentalProtection();
+      case 5:
+        return _buildStepAndroidPermission();
       default:
         return _buildStep1ModeSelection();
     }
@@ -426,10 +707,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         ),
         SizedBox(height: context.space(4)),
 
-        // Card Obrigatório: Varredura e Instalação em Todos os Navegadores do Dispositivo
-        _buildMandatoryBrowserCard(),
-
-        SizedBox(height: context.space(5)),
+        // Card Obrigatório: Varredura e Instalação em Todos os Navegadores do Dispositivo (apenas desktop)
+        if (!_isAndroid) ...[
+          _buildMandatoryBrowserCard(),
+          SizedBox(height: context.space(5)),
+        ],
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -647,9 +929,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               vertical: context.space(4),
             ),
           ),
-          onPressed: _finishSelfControlWithCustomization,
+          onPressed: _isAndroid
+              ? () {
+                  setState(() {
+                    _pendingAndroidMode = 'SELF_CONTROL';
+                    _androidPermIndex = 0;
+                    _currentStep = 5;
+                  });
+                  _refreshAndroidState();
+                }
+              : _finishSelfControlWithCustomization,
           child: Text(
-            tr.salvarBloqueiosEIniciarChronos,
+            _isAndroid
+                ? tr.androidContinuarParaPermissoes
+                : tr.salvarBloqueiosEIniciarChronos,
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: context.text.titleMedium?.fontSize,
@@ -704,12 +997,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ],
           buttonText: tr.configurarComoDispositivoPai,
           buttonColor: tokens.warning,
-          onPressed: () {
-            setState(() {
-              _deviceRole = 'PARENT';
-              _currentStep = 2;
-            });
-          },
+          onPressed: () => _enterPairingStep('PARENT'),
         ),
 
         SizedBox(height: context.space(5)),
@@ -727,23 +1015,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ],
           buttonText: tr.configurarComoDispositivoFilho,
           buttonColor: tokens.info,
-          onPressed: () {
-            setState(() {
-              _deviceRole = 'CHILD';
-              _currentStep = 2;
-            });
-          },
+          onPressed: () => _enterPairingStep('CHILD'),
         ),
       ],
     );
   }
 
-  // STEP 3: Pareamento (QR Code ou Senha)
+  // STEP 3: Pareamento (QR Code ou Código + Endereço)
   Widget _buildStep3Pairing() {
     final tokens = context.tokens;
     final isChild = _deviceRole == 'CHILD';
-    final pairCode = _initialState?.pairingCode ?? 'CHR-8492';
-    final qrData = _initialState?.pairingPayloadQr ?? 'chronos://pair?code=$pairCode';
+    final session = _childPairingSession;
+    final pairCode = session?.formattedPin ?? '';
+    final qrData = session?.qrPayload ?? '';
     final pairingStatusColor = _isPairedSuccess ? tokens.success : tokens.danger;
 
     return Column(
@@ -755,7 +1039,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           children: [
             IconButton(
               icon: const Icon(Icons.arrow_back),
-              onPressed: () => setState(() => _currentStep = 1),
+              onPressed: () {
+                _pairingPollTimer?.cancel();
+                setState(() {
+                  _currentStep = 1;
+                  _isPairedSuccess = false;
+                  _pairingMessage = '';
+                });
+              },
             ),
             SizedBox(width: context.space(2)),
             Expanded(
@@ -773,46 +1064,88 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               : tr.escaneieOQrCodeOuInsira,
           style: context.text.bodyLarge?.copyWith(color: tokens.mutedText),
         ),
-        SizedBox(height: context.space(6)),
+        SizedBox(height: context.space(5)),
+
+        if (!isChild) ...[
+          ChronosCard(
+            padding: EdgeInsets.all(context.space(4)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  tr.definirSenhaResponsavelTitulo,
+                  style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                ),
+                SizedBox(height: context.space(3)),
+                TextField(
+                  key: const Key('parent_guardian_password_field'),
+                  controller: _passwordController,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: tr.definirSenhaResponsavelTitulo,
+                    hintText: tr.definirSenhaResponsavelHint,
+                  ),
+                ),
+                SizedBox(height: context.space(3)),
+                TextField(
+                  key: const Key('parent_guardian_confirm_field'),
+                  controller: _confirmPasswordController,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: tr.confirmarSenhaResponsavelHint,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(height: context.space(4)),
+        ],
 
         ChronosCard(
-          padding: EdgeInsets.all(context.space(6)),
-          child: DefaultTabController(
-            length: 2,
-            child: Builder(
-              builder: (tabContext) {
-                final tabController = DefaultTabController.of(tabContext);
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TabBar(
-                      tabs: [
-                        Tab(icon: const Icon(Icons.qr_code_2), text: tr.viaQrCode),
-                        Tab(icon: const Icon(Icons.password), text: tr.viaSenhaPin),
-                      ],
-                    ),
-                    SizedBox(height: context.space(5)),
-                    AnimatedBuilder(
-                      animation: tabController,
-                      builder: (context, _) {
-                        if (tabController.index == 0) {
-                          return isChild
-                              ? _buildChildQrTab(qrData, pairCode)
-                              : _buildParentQrTab();
-                        }
-                        return isChild
-                            ? _buildChildPasswordTab(pairCode)
-                            : _buildParentPasswordTab();
-                      },
-                    ),
-                  ],
-                );
-              },
-            ),
+          padding: EdgeInsets.all(context.space(5)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TabBar(
+                controller: _pairingTabController,
+                tabs: [
+                  Tab(icon: const Icon(Icons.qr_code_2), text: tr.viaQrCode),
+                  Tab(icon: const Icon(Icons.password), text: tr.viaSenhaPin),
+                ],
+              ),
+              SizedBox(height: context.space(5)),
+              AnimatedBuilder(
+                animation: _pairingTabController,
+                builder: (context, _) {
+                  if (_pairingTabController.index == 0) {
+                    return isChild
+                        ? _buildChildQrTab(qrData, pairCode, session)
+                        : _buildParentQrTab();
+                  }
+                  return isChild
+                      ? _buildChildPasswordTab(pairCode, session)
+                      : _buildParentPasswordTab();
+                },
+              ),
+            ],
           ),
         ),
 
-        SizedBox(height: context.space(6)),
+        SizedBox(height: context.space(3)),
+        // MULTI M3-4: entrar pela nuvem do responsável, sem estar na mesma rede.
+        if (isChild && !_isPairedSuccess) ...[
+          OutlinedButton.icon(
+            key: const Key('onboarding_accept_invite_btn'),
+            icon: const Icon(Icons.link),
+            label: Text(tr.tenhoUmConvite),
+            onPressed: () async {
+              final joined = await FamilyAcceptInviteDialog.show(context, isAndroid: _isAndroid);
+              if (joined == true) await _pollSyncStatus();
+            },
+          ),
+          SizedBox(height: context.space(3)),
+        ],
+        SizedBox(height: context.space(2)),
 
         if (_pairingMessage.isNotEmpty)
           Container(
@@ -833,13 +1166,37 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 Expanded(child: Text(_pairingMessage, style: context.text.bodyMedium)),
               ],
             ),
+          )
+        else if (!_isPairedSuccess)
+          Container(
+            padding: EdgeInsets.all(context.space(3)),
+            margin: EdgeInsets.only(bottom: context.space(4)),
+            decoration: BoxDecoration(
+              color: tokens.warning.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              border: Border.all(color: tokens.warning, width: tokens.borderWidth),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.info_outline, color: tokens.warning),
+                SizedBox(width: context.space(3)),
+                Expanded(
+                  child: Text(
+                    isChild ? tr.aguardandoConexaoDoResponsavel : tr.pareamentoObrigatorioAviso,
+                    style: context.text.bodySmall,
+                  ),
+                ),
+              ],
+            ),
           ),
 
-        _buildMandatoryBrowserCard(),
-
-        SizedBox(height: context.space(5)),
+        if (!_isAndroid && isChild) ...[
+          _buildMandatoryBrowserCard(),
+          SizedBox(height: context.space(5)),
+        ],
 
         FilledButton(
+          key: const Key('parental_pairing_finish_btn'),
           style: FilledButton.styleFrom(
             backgroundColor: tokens.accent,
             foregroundColor: context.onColor(tokens.accent),
@@ -848,9 +1205,22 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               vertical: context.space(4),
             ),
           ),
-          onPressed: _finishParentalSetup,
+          onPressed: !_isPairedSuccess
+              ? null
+              : ((_isAndroid && isChild)
+                  ? () {
+                      _pairingPollTimer?.cancel();
+                      setState(() {
+                        _pendingAndroidMode = 'PARENTAL';
+                        _currentStep = 4;
+                      });
+                      _refreshAndroidState();
+                    }
+                  : _finishParentalSetup),
           child: Text(
-            isChild ? tr.concluirEIniciarProtecao : tr.concluirEAbrirPainelDoResponsavel,
+            (_isAndroid && isChild)
+                ? tr.androidContinuar
+                : (isChild ? tr.concluirEIniciarProtecao : tr.concluirEAbrirPainelDoResponsavel),
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: context.text.titleMedium?.fontSize,
@@ -975,6 +1345,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             SizedBox(height: context.space(3)),
             BrowserStatusChipsWrap(
               browsers: browsers,
+              guardStatus: _guardStatus,
               onFeedback: showSnack,
               onRequestRelaunch: (browser) async {
                 await showConfirmRelaunchBrowsersDialog(
@@ -989,6 +1360,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           SizedBox(height: context.space(2)),
           ManualBrowserFallbackTile(
             browsers: browsers,
+            guardStatus: _guardStatus,
             onFeedback: showSnack,
             onShowGuardTerminal: () async {
               final launched = await ChronosGuardService.launchInstallerInTerminal();
@@ -1005,36 +1377,90 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
-  Widget _buildChildQrTab(String qrData, String pairCode) {
+  Widget _buildChildQrTab(String qrData, String pairCode, PairingSessionDto? session) {
     final tokens = context.tokens;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final qrBg = isDark ? tokens.text : tokens.cardBg;
     final qrFg = isDark ? tokens.background : tokens.text;
+    final addrs = session?.addresses ?? _syncStatus?.localAddresses ?? const <String>[];
+    final expSecs = session == null
+        ? 0
+        : (session.expiresAtUtc.toInt() - (DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000)).clamp(0, 600);
+    final expMins = ((expSecs + 59) ~/ 60).clamp(1, 10);
+
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Container(
-          padding: EdgeInsets.all(context.space(3)),
-          decoration: BoxDecoration(
-            color: qrBg,
-            borderRadius: BorderRadius.circular(tokens.radiusMd),
-            border: Border.all(color: tokens.border, width: tokens.borderWidth),
+        if (qrData.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: CircularProgressIndicator(),
+          )
+        else
+          Container(
+            padding: EdgeInsets.all(context.space(3)),
+            decoration: BoxDecoration(
+              color: qrBg,
+              borderRadius: BorderRadius.circular(tokens.radiusMd),
+              border: Border.all(color: tokens.border, width: tokens.borderWidth),
+            ),
+            child: QrImageView(
+              data: qrData,
+              version: QrVersions.auto,
+              size: 180,
+              backgroundColor: qrBg,
+              eyeStyle: QrEyeStyle(eyeShape: QrEyeShape.square, color: qrFg),
+              dataModuleStyle: QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: qrFg),
+            ),
           ),
-          child: QrImageView(
-            data: qrData,
-            version: QrVersions.auto,
-            size: 160,
-            backgroundColor: qrBg,
-            eyeStyle: QrEyeStyle(eyeShape: QrEyeShape.square, color: qrFg),
-            dataModuleStyle: QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: qrFg),
-          ),
-        ),
         SizedBox(height: context.space(3)),
         Text(
           tr.aponteODispositivoDoResponsavelPara,
           style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
           textAlign: TextAlign.center,
         ),
+        if (session != null && session.active) ...[
+          SizedBox(height: context.space(2)),
+          Text(
+            tr.codigoExpiraEm(expMins),
+            style: context.text.labelMedium?.copyWith(color: tokens.mutedText),
+          ),
+        ],
+        if (addrs.isNotEmpty) ...[
+          SizedBox(height: context.space(3)),
+          Text(
+            '${tr.enderecosLocaisDisponiveis}: ${addrs.join(', ')}',
+            style: context.text.labelSmall?.copyWith(
+              color: tokens.mutedText,
+              fontFamily: tokens.fontMono,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
+        if (qrData.isNotEmpty) ...[
+          SizedBox(height: context.space(3)),
+          Wrap(
+            spacing: context.space(2),
+            runSpacing: context.space(2),
+            alignment: WrapAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('child_copy_qr_uri_btn'),
+                icon: const Icon(Icons.copy, size: 16),
+                label: Text(tr.copiarComando),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: qrData));
+                },
+              ),
+              OutlinedButton.icon(
+                key: const Key('child_regenerate_pairing_btn'),
+                icon: const Icon(Icons.refresh, size: 16),
+                label: Text(tr.gerarNovoCodigoPareamento),
+                onPressed: _pairingBusy ? null : _regenerateChildCode,
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -1043,32 +1469,65 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final tokens = context.tokens;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Icon(Icons.qr_code_scanner, size: 64, color: tokens.accent),
+        Center(child: Icon(Icons.qr_code_scanner, size: 56, color: tokens.accent)),
         SizedBox(height: context.space(3)),
-        Text(
-          tr.seEstiverUsandoAVersaoMobile,
-          style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
-          textAlign: TextAlign.center,
-        ),
-        SizedBox(height: context.space(4)),
+        if (_isAndroid) ...[
+          FilledButton.icon(
+            key: const Key('parent_scan_qr_camera_btn'),
+            icon: const Icon(Icons.camera_alt_outlined),
+            label: Text(tr.escanearQrComCamera),
+            onPressed: _pairingBusy ? null : _openQrScanner,
+          ),
+          SizedBox(height: context.space(3)),
+        ] else ...[
+          Text(
+            tr.seEstiverUsandoAVersaoMobile,
+            style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+            textAlign: TextAlign.center,
+          ),
+          SizedBox(height: context.space(3)),
+        ],
         TextField(
-          controller: _codeInputController,
+          key: const Key('parent_qr_uri_field'),
+          controller: _qrCodeController,
           decoration: InputDecoration(
             labelText: tr.ouColeAChaveUriDo,
             hintText: tr.chronosPairId,
-            suffixIcon: IconButton(
-              icon: const Icon(Icons.arrow_forward),
-              onPressed: () => _tryPairCode(_codeInputController.text),
-            ),
           ),
+        ),
+        SizedBox(height: context.space(3)),
+        TextField(
+          key: const Key('parent_qr_manual_addr_field'),
+          controller: _qrManualAddrController,
+          decoration: InputDecoration(
+            labelText: tr.enderecoManualLabel,
+            hintText: tr.enderecoManualHint,
+          ),
+        ),
+        SizedBox(height: context.space(4)),
+        FilledButton.icon(
+          key: const Key('parent_pair_qr_submit_btn'),
+          icon: _pairingBusy
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.link),
+          label: Text(tr.validarEParear),
+          onPressed: _pairingBusy
+              ? null
+              : () => _tryPairParent(
+                    _qrCodeController.text,
+                    manualAddress: _qrManualAddrController.text,
+                  ),
         ),
       ],
     );
   }
 
-  Widget _buildChildPasswordTab(String pairCode) {
+  Widget _buildChildPasswordTab(String pairCode, PairingSessionDto? session) {
     final tokens = context.tokens;
+    final words = session?.wordCode ?? '';
+    final addrs = session?.addresses ?? _syncStatus?.localAddresses ?? const <String>[];
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
@@ -1091,8 +1550,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               width: tokens.borderWidth,
             ),
           ),
-          child: Text(
-            pairCode,
+          child: SelectableText(
+            pairCode.isNotEmpty ? pairCode : '...',
             style: context.text.headlineLarge?.copyWith(
               fontWeight: FontWeight.bold,
               letterSpacing: 4,
@@ -1101,14 +1560,40 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
           ),
         ),
-        SizedBox(height: context.space(4)),
-        TextField(
-          controller: _passwordController,
-          obscureText: true,
-          decoration: InputDecoration(
-            labelText: tr.definirSenhaMestraDeDesbloqueioLocal,
-            hintText: tr.digiteUmaSenhaParaAlterarTempo,
+        if (words.isNotEmpty) ...[
+          SizedBox(height: context.space(3)),
+          Text(
+            tr.codigoSeisPalavrasLabel,
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
           ),
+          SizedBox(height: context.space(1)),
+          SelectableText(
+            words,
+            style: context.text.titleSmall?.copyWith(
+              fontFamily: tokens.fontMono,
+              fontWeight: FontWeight.w600,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
+        if (addrs.isNotEmpty) ...[
+          SizedBox(height: context.space(3)),
+          Text(
+            tr.enderecosLocaisDisponiveis,
+            style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+          ),
+          SizedBox(height: context.space(1)),
+          SelectableText(
+            addrs.join('\n'),
+            style: context.text.bodySmall?.copyWith(fontFamily: tokens.fontMono),
+            textAlign: TextAlign.center,
+          ),
+        ],
+        SizedBox(height: context.space(4)),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.refresh, size: 16),
+          label: Text(tr.gerarNovoCodigoPareamento),
+          onPressed: _pairingBusy ? null : _regenerateChildCode,
         ),
       ],
     );
@@ -1116,8 +1601,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   Widget _buildParentPasswordTab() {
     final tokens = context.tokens;
+    final discovered = (_syncStatus?.discoveredPeers ?? const <DiscoveredPeerDto>[])
+        .where((p) => p.addresses.isNotEmpty)
+        .toList();
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
           tr.digiteOCodigoPinOuSenha,
@@ -1126,19 +1615,56 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         ),
         SizedBox(height: context.space(4)),
         TextField(
-          controller: _codeInputController,
+          key: const Key('parent_pin_input_field'),
+          controller: _pinCodeController,
           textAlign: TextAlign.center,
-          style: context.text.headlineSmall?.copyWith(
-            letterSpacing: 3,
+          style: context.text.titleLarge?.copyWith(
+            letterSpacing: 2,
             fontFamily: tokens.fontMono,
           ),
           decoration: InputDecoration(
-            hintText: tr.chrXxxxOuSenha,
+            hintText: '1234-5678 / 6 palavras',
           ),
         ),
+        SizedBox(height: context.space(3)),
+        TextField(
+          key: const Key('parent_pin_manual_addr_field'),
+          controller: _pinManualAddrController,
+          decoration: InputDecoration(
+            labelText: tr.enderecoManualLabel,
+            hintText: tr.enderecoManualHint,
+          ),
+        ),
+        if (discovered.isNotEmpty) ...[
+          SizedBox(height: context.space(3)),
+          Text(
+            tr.dispositivosNaRedeLocal,
+            style: context.text.labelMedium?.copyWith(color: tokens.mutedText),
+          ),
+          SizedBox(height: context.space(1)),
+          Wrap(
+            spacing: context.space(2),
+            runSpacing: context.space(2),
+            children: [
+              for (final peer in discovered)
+                ActionChip(
+                  avatar: const Icon(Icons.devices, size: 16),
+                  label: Text('${peer.displayName} (${peer.addresses.first})'),
+                  onPressed: () {
+                    setState(() {
+                      _pinManualAddrController.text = peer.addresses.first;
+                    });
+                  },
+                ),
+            ],
+          ),
+        ],
         SizedBox(height: context.space(4)),
         FilledButton.icon(
-          icon: const Icon(Icons.link),
+          key: const Key('parent_pair_pin_submit_btn'),
+          icon: _pairingBusy
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.link),
           label: Text(
             tr.validarEParear,
             style: TextStyle(
@@ -1146,7 +1672,532 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               fontWeight: FontWeight.w600,
             ),
           ),
-          onPressed: () => _tryPairCode(_codeInputController.text),
+          onPressed: _pairingBusy
+              ? null
+              : () => _tryPairParent(
+                    _pinCodeController.text,
+                    manualAddress: _pinManualAddrController.text,
+                  ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStepAndroidParentalProtection() {
+    final tokens = context.tokens;
+    final isOwnerSelected = _parentalProtectionType == 'DEVICE_OWNER';
+
+    return Column(
+      key: const ValueKey('step_4_android_parental_protection'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => setState(() => _currentStep = 2),
+            ),
+            SizedBox(width: context.space(2)),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tr.androidParentalProtecaoTitulo,
+                    style: context.text.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    tr.androidParentalProtecaoDesc,
+                    style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        SizedBox(height: context.space(4)),
+        Container(
+          padding: EdgeInsets.all(context.space(3)),
+          decoration: BoxDecoration(
+            color: (_isDeviceOwner ? tokens.success : tokens.info).withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(tokens.radiusSm),
+            border: Border.all(
+              color: _isDeviceOwner ? tokens.success : tokens.info,
+              width: tokens.borderWidth,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                _isDeviceOwner ? Icons.verified_user : Icons.shield_outlined,
+                color: _isDeviceOwner ? tokens.success : tokens.info,
+              ),
+              SizedBox(width: context.space(3)),
+              Expanded(
+                child: Text(
+                  _isDeviceOwner
+                      ? tr.androidDeviceOwnerAtivoBadge
+                      : tr.androidDeviceOwnerInativoBadge,
+                  style: context.text.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: tokens.text,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(height: context.space(4)),
+        _buildParentalProtectionOption(
+          key: const Key('parental_option_device_admin'),
+          selected: !isOwnerSelected,
+          icon: Icons.admin_panel_settings_outlined,
+          accentColor: tokens.primary,
+          title: tr.androidDeviceAdminOpcaoTitulo,
+          description: tr.androidDeviceAdminOpcaoDesc,
+          onTap: () => setState(() => _parentalProtectionType = 'DEVICE_ADMIN'),
+        ),
+        SizedBox(height: context.space(3)),
+        _buildParentalProtectionOption(
+          key: const Key('parental_option_device_owner'),
+          selected: isOwnerSelected,
+          icon: Icons.security,
+          accentColor: tokens.accent,
+          title: tr.androidDeviceOwnerOpcaoTitulo,
+          description: tr.androidDeviceOwnerOpcaoDesc,
+          onTap: () => setState(() => _parentalProtectionType = 'DEVICE_OWNER'),
+        ),
+        if (isOwnerSelected && !_isDeviceOwner) ...[
+          SizedBox(height: context.space(4)),
+          ChronosCard(
+            color: tokens.mutedBg,
+            padding: EdgeInsets.all(context.space(4)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tr.androidDeviceOwnerGuiaTitulo,
+                  style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                ),
+                SizedBox(height: context.space(2)),
+                Text(tr.androidDeviceOwnerPasso1, style: context.text.bodySmall),
+                SizedBox(height: context.space(1)),
+                Text(tr.androidDeviceOwnerPasso2, style: context.text.bodySmall),
+                SizedBox(height: context.space(1)),
+                Text(tr.androidDeviceOwnerPasso3, style: context.text.bodySmall),
+                SizedBox(height: context.space(2)),
+                Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: context.space(3),
+                    vertical: context.space(2),
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.cardBg,
+                    borderRadius: BorderRadius.circular(tokens.radiusSm),
+                    border: Border.all(color: tokens.border, width: tokens.borderWidth),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SelectableText(
+                          _deviceOwnerAdbCommand,
+                          style: context.text.labelSmall?.copyWith(
+                            fontFamily: tokens.fontMono,
+                            color: tokens.text,
+                          ),
+                        ),
+                      ),
+                      A11ySafeTooltip(
+                        message: tr.copiarComando,
+                        child: IconButton(
+                          key: const Key('copy_device_owner_adb_btn'),
+                          icon: Icon(Icons.copy, size: 18, color: tokens.primary),
+                          onPressed: () async {
+                          await _androidPlatform.copyToClipboard(_deviceOwnerAdbCommand);
+                          await Clipboard.setData(const ClipboardData(text: _deviceOwnerAdbCommand));
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            context.feedbackSnackBar(tr.androidComandoAdbCopiado, ok: true),
+                          );
+                        },
+                      ),
+                      ),
+                    ],
+                  ),
+                ),
+                SizedBox(height: context.space(2)),
+                Text(tr.androidDeviceOwnerPasso4, style: context.text.bodySmall),
+                SizedBox(height: context.space(3)),
+                OutlinedButton.icon(
+                  key: const Key('verify_device_owner_btn'),
+                  icon: _loadingAndroidPerms
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh, size: 18),
+                  label: Text(tr.androidPermVerificarNovamente),
+                  onPressed: _loadingAndroidPerms ? null : _refreshAndroidState,
+                ),
+              ],
+            ),
+          ),
+        ],
+        SizedBox(height: context.space(6)),
+        FilledButton(
+          key: const Key('parental_protection_continue_btn'),
+          style: FilledButton.styleFrom(
+            backgroundColor: tokens.accent,
+            foregroundColor: context.onColor(tokens.accent),
+            padding: EdgeInsets.symmetric(
+              horizontal: context.space(4),
+              vertical: context.space(4),
+            ),
+          ),
+          onPressed: () {
+            setState(() {
+              _pendingAndroidMode = 'PARENTAL';
+              _androidPermIndex = 0;
+              _currentStep = 5;
+            });
+            _refreshAndroidState();
+          },
+          child: Text(
+            tr.androidContinuarParaPermissoes,
+            textAlign: TextAlign.center,
+            style: context.text.titleMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: context.onColor(tokens.accent),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildParentalProtectionOption({
+    required Key key,
+    required bool selected,
+    required IconData icon,
+    required Color accentColor,
+    required String title,
+    required String description,
+    required VoidCallback onTap,
+  }) {
+    final tokens = context.tokens;
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(tokens.radiusMd),
+      onTap: onTap,
+      child: ChronosCard(
+        color: selected ? accentColor.withValues(alpha: 0.12) : tokens.cardBg,
+        padding: EdgeInsets.all(context.space(4)),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+              color: selected ? accentColor : tokens.mutedText,
+            ),
+            SizedBox(width: context.space(3)),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(icon, size: 18, color: accentColor),
+                      SizedBox(width: context.space(2)),
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ),
+                  SizedBox(height: context.space(1)),
+                  Text(
+                    description,
+                    style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStepAndroidPermission() {
+    final tokens = context.tokens;
+    final steps = [
+      (
+        statusKey: 'accessibility',
+        openKey: 'accessibility',
+        icon: Icons.accessibility_new,
+        title: tr.androidPermAcessibilidadeTitulo,
+        description: tr.androidPermAcessibilidadeDesc,
+        isAccessibility: true,
+      ),
+      (
+        statusKey: 'usageStats',
+        openKey: 'usageStats',
+        icon: Icons.query_stats,
+        title: tr.androidPermUsoTitulo,
+        description: tr.androidPermUsoDesc,
+        isAccessibility: false,
+      ),
+      (
+        statusKey: 'notifications',
+        openKey: 'notifications',
+        icon: Icons.notifications_active_outlined,
+        title: tr.androidPermNotifTitulo,
+        description: tr.androidPermNotifDesc,
+        isAccessibility: false,
+      ),
+      (
+        statusKey: 'batteryOptimizationIgnored',
+        openKey: 'batteryOptimization',
+        icon: Icons.battery_saver_outlined,
+        title: tr.androidPermBateriaTitulo,
+        description: tr.androidPermBateriaDesc,
+        isAccessibility: false,
+      ),
+      (
+        statusKey: 'vpn',
+        openKey: 'vpn',
+        icon: Icons.vpn_lock_outlined,
+        title: tr.androidPermVpnTitulo,
+        description: tr.androidPermVpnDesc,
+        isAccessibility: false,
+      ),
+      (
+        statusKey: 'deviceAdmin',
+        openKey: 'deviceAdmin',
+        icon: Icons.admin_panel_settings_outlined,
+        title: tr.androidPermDeviceAdminTitulo,
+        description: tr.androidPermDeviceAdminDesc,
+        isAccessibility: false,
+      ),
+    ];
+
+    final idx = _androidPermIndex.clamp(0, steps.length - 1);
+    final step = steps[idx];
+    final accessibilityGranted = _androidPermissions['accessibility'] ?? false;
+    final granted = step.statusKey == 'deviceAdmin'
+        ? ((_androidPermissions['deviceAdmin'] ?? false) ||
+            _isDeviceOwner ||
+            (_androidPermissions['deviceOwner'] ?? false))
+        : (_androidPermissions[step.statusKey] ?? false);
+    final statusColor = granted ? tokens.success : tokens.warning;
+    final isLast = idx == steps.length - 1;
+
+    return Column(
+      key: ValueKey('step_5_android_perm_${step.statusKey}'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            IconButton(
+              key: const Key('android_perm_back_btn'),
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () {
+                if (idx > 0) {
+                  setState(() => _androidPermIndex = idx - 1);
+                } else {
+                  setState(() => _currentStep = _pendingAndroidMode == 'PARENTAL' ? 4 : 3);
+                }
+              },
+            ),
+            SizedBox(width: context.space(2)),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tr.androidPermissoesTitulo,
+                    style: context.text.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    tr.androidPermissoesProgresso(idx + 1, steps.length),
+                    style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        SizedBox(height: context.space(3)),
+        LinearProgressIndicator(value: (idx + 1) / steps.length),
+        SizedBox(height: context.space(5)),
+        ChronosCard(
+          padding: EdgeInsets.all(context.space(5)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    backgroundColor: statusColor.withValues(alpha: 0.16),
+                    child: Icon(step.icon, color: statusColor),
+                  ),
+                  SizedBox(width: context.space(3)),
+                  Expanded(
+                    child: Text(
+                      step.title,
+                      style: context.text.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  Container(
+                    key: Key('perm_status_${step.statusKey}'),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: context.space(3),
+                      vertical: context.space(1),
+                    ),
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(tokens.radiusSm),
+                      border: Border.all(color: statusColor, width: tokens.borderWidth),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          granted ? Icons.check_circle : Icons.error_outline,
+                          size: 16,
+                          color: statusColor,
+                        ),
+                        SizedBox(width: context.space(1)),
+                        Text(
+                          granted ? tr.androidPermStatusFeito : tr.androidPermStatusFalta,
+                          style: context.text.labelMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: statusColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: context.space(4)),
+              Text(
+                step.description,
+                style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
+              ),
+              if (step.isAccessibility && !granted) ...[
+                SizedBox(height: context.space(4)),
+                Container(
+                  key: const Key('accessibility_only_usage_warning'),
+                  padding: EdgeInsets.all(context.space(3)),
+                  decoration: BoxDecoration(
+                    color: tokens.warning.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(tokens.radiusSm),
+                    border: Border.all(color: tokens.warning, width: tokens.borderWidth),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: tokens.warning, size: 20),
+                      SizedBox(width: context.space(2)),
+                      Expanded(
+                        child: Text(
+                          tr.androidPermSemAcessibilidadeAviso,
+                          style: context.text.bodySmall?.copyWith(
+                            color: tokens.text,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              SizedBox(height: context.space(5)),
+              Wrap(
+                spacing: context.space(3),
+                runSpacing: context.space(2),
+                children: [
+                  FilledButton.icon(
+                    key: Key('open_perm_${step.openKey}_btn'),
+                    icon: const Icon(Icons.open_in_new, size: 18),
+                    label: Text(tr.androidPermAbrirConfig),
+                    onPressed: () async {
+                      await _androidPlatform.openPermissionScreen(step.openKey);
+                      await _refreshAndroidState();
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    key: Key('refresh_perm_${step.statusKey}_btn'),
+                    icon: _loadingAndroidPerms
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh, size: 18),
+                    label: Text(tr.androidPermVerificarNovamente),
+                    onPressed: _loadingAndroidPerms ? null : _refreshAndroidState,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (isLast && !accessibilityGranted) ...[
+          SizedBox(height: context.space(4)),
+          Container(
+            padding: EdgeInsets.all(context.space(3)),
+            decoration: BoxDecoration(
+              color: tokens.warning.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              border: Border.all(color: tokens.warning, width: tokens.borderWidth),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.info_outline, color: tokens.warning, size: 18),
+                SizedBox(width: context.space(2)),
+                Expanded(
+                  child: Text(
+                    tr.androidPermSemAcessibilidadeAviso,
+                    style: context.text.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        SizedBox(height: context.space(6)),
+        FilledButton(
+          key: const Key('android_perm_next_btn'),
+          style: FilledButton.styleFrom(
+            padding: EdgeInsets.symmetric(
+              horizontal: context.space(4),
+              vertical: context.space(4),
+            ),
+          ),
+          onPressed: isLast
+              ? (_pendingAndroidMode == 'PARENTAL'
+                  ? _finishParentalSetup
+                  : _finishSelfControlWithCustomization)
+              : () {
+                  setState(() => _androidPermIndex = idx + 1);
+                  _refreshAndroidState();
+                },
+          child: Text(
+            isLast ? tr.androidPermConcluir : tr.androidPermPularPorEnquanto,
+            textAlign: TextAlign.center,
+            style: context.text.titleMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: tokens.onPrimary,
+            ),
+          ),
         ),
       ],
     );

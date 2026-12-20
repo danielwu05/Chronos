@@ -1,4 +1,5 @@
 import 'package:chronos_app/services/app_locale.dart';
+import 'package:chronos_app/widgets/a11y_safe_tooltip.dart';
 import 'package:flutter/material.dart';
 import '../theme/theme_context.dart';
 
@@ -124,7 +125,7 @@ class _HolidaysCardState extends State<HolidaysCard> {
                 Expanded(
                   child: Text(tr.feriadosPersonalizados, style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
                 ),
-                Tooltip(
+                A11ySafeTooltip(
                   message: _antiCheatActive
                       ? tr.comOAntiBurlaLigadoNao
                       : tr.adicionarUmaDataComACota,
@@ -149,11 +150,13 @@ class _HolidaysCardState extends State<HolidaysCard> {
                   Expanded(
                     child: Text('${_fmtDate(h.date)} — ${h.name}', style: context.text.bodySmall),
                   ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: tr.remover,
-                    icon: Icon(Icons.close, size: 16, color: context.tokens.danger),
-                    onPressed: () => _removeCustom(h),
+                  A11ySafeTooltip(
+                    message: tr.remover,
+                    child: IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(Icons.close, size: 16, color: context.tokens.danger),
+                      onPressed: () => _removeCustom(h),
+                    ),
                   ),
                 ],
               ),

@@ -80,6 +80,11 @@
     ".c-dot.is-danger{background:#ff5252;}",
     ".c-pill-hide{display:inline-flex;align-items:center;justify-content:center;background:transparent;border:0;border-left:1px solid rgba(255,255,255,0.14);color:#94a3b8;padding:2px 4px 2px 7px;margin:0;cursor:pointer;line-height:1;}",
     ".c-pill-hide:hover{color:#fff;}",
+    "@keyframes chronosQuotaFlash{0%,100%{opacity:1;transform:scale(1);}25%,75%{opacity:0.42;transform:scale(1.05);}50%{opacity:1;transform:scale(1.02);}}",
+    ".c-pill.is-quota-flash,.c-hero-clock.is-quota-flash{animation:chronosQuotaFlash 0.75s ease-in-out infinite;}",
+    ".c-pill.is-quota-flash[data-quota-level='danger']{border-color:#ff5252;box-shadow:0 0 18px rgba(255,82,82,0.55);}",
+    ".c-pill.is-quota-flash[data-quota-level='warning']{border-color:#ffb300;box-shadow:0 0 18px rgba(255,179,0,0.55);}",
+    ".c-pill.is-quota-flash[data-quota-level='info']{border-color:#64ffda;box-shadow:0 0 18px rgba(100,255,218,0.45);}",
     // Bolinha com olho fechado arrastável (diâmetro igual à altura da pílula)
     ".c-eye{position:relative;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;background:rgba(18,20,23,0.94);color:#64ffda;border:1px solid rgba(100,255,218,0.45);box-shadow:0 6px 18px rgba(0,0,0,0.5);backdrop-filter:blur(8px);cursor:grab;user-select:none;touch-action:none;padding:0;margin:0;transition:border-color 0.15s ease,transform 0.15s ease;}",
     ".c-eye:hover{border-color:#64ffda;transform:scale(1.05);}",
@@ -433,6 +438,9 @@
     let dragState = null;
     let suppressClickUntil = 0;
     let toastTimer = null;
+    let lastQuotaNoticeSeq = 0;
+    let quotaFlashTimer = null;
+    let quotaFlashing = false;
 
     let hudHost = null;
     let hudShadow = null;
@@ -1093,6 +1101,9 @@
             renderSitesList(lastSites);
             renderHeroMonitor();
           }
+          if (res.quotaNotice) {
+            triggerQuotaFlash(res.quotaNotice);
+          }
           if (!savingFilters) {
             applyIdleBadge();
           }
@@ -1393,6 +1404,11 @@
         clearInterval(liveTimer);
         liveTimer = null;
       }
+      if (quotaFlashTimer) {
+        clearTimeout(quotaFlashTimer);
+        quotaFlashTimer = null;
+      }
+      quotaFlashing = false;
       hideToast();
       unbindGlobalListeners();
       dragState = null;
@@ -2174,6 +2190,42 @@
       }
     }
 
+    function triggerQuotaFlash(notice) {
+      if (!notice || typeof notice !== "object") return false;
+      const seq = Number(notice.seq || 0);
+      if (!seq || seq <= lastQuotaNoticeSeq) return false;
+      if (notice.atMs && Math.abs(Date.now() - Number(notice.atMs)) > 15000) {
+        lastQuotaNoticeSeq = seq;
+        return false;
+      }
+      lastQuotaNoticeSeq = seq;
+      const level = notice.level === "danger" || notice.level === "warning" ? notice.level : "info";
+      quotaFlashing = true;
+      if (pillWrapEl) {
+        pillWrapEl.classList.add("is-quota-flash");
+        pillWrapEl.setAttribute("data-quota-level", level);
+      }
+      if (heroClockEl) {
+        heroClockEl.classList.add("is-quota-flash");
+      }
+      if (quotaFlashTimer) clearTimeout(quotaFlashTimer);
+      quotaFlashTimer = setTimeout(() => {
+        quotaFlashTimer = null;
+        quotaFlashing = false;
+        if (pillWrapEl) {
+          pillWrapEl.classList.remove("is-quota-flash");
+          pillWrapEl.removeAttribute("data-quota-level");
+        }
+        if (heroClockEl) {
+          heroClockEl.classList.remove("is-quota-flash");
+        }
+      }, 3000);
+      if (quotaFlashTimer && typeof quotaFlashTimer.unref === "function") {
+        quotaFlashTimer.unref();
+      }
+      return true;
+    }
+
     function pollIfPanelOpen() {
       if (!panelOpen || viewMode !== "pill" || (typeof document !== "undefined" && document.hidden)) return;
       requestStatus();
@@ -2186,6 +2238,8 @@
       syncFilters,
       setConnectionState,
       pollIfPanelOpen,
+      triggerQuotaFlash,
+      isQuotaFlashing: () => quotaFlashing,
       setActiveTab,
       setViewMode,
       setHidden,

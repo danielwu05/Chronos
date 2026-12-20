@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.chronos_app"
+    namespace = "io.github.danielwu05.chronos"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -15,11 +15,8 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.chronos_app"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        applicationId = "io.github.danielwu05.chronos"
+        minSdk = 26
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -29,12 +26,53 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("CHRONOS_ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+            val ksPass = System.getenv("CHRONOS_ANDROID_KEYSTORE_PASSWORD").orEmpty()
+            val kAlias = System.getenv("CHRONOS_ANDROID_KEY_ALIAS")?.trim().orEmpty()
+            val kPass = System.getenv("CHRONOS_ANDROID_KEY_PASSWORD").orEmpty()
+            val anySet = listOf(ksPath, ksPass, kAlias, kPass).any { it.isNotEmpty() }
+            val allSet = listOf(ksPath, ksPass, kAlias, kPass).all { it.isNotEmpty() }
+            if (anySet && !allSet) {
+                throw org.gradle.api.GradleException(
+                    "Configuração parcial de assinatura Android: defina todas as 4 variáveis CHRONOS_ANDROID_*.",
+                )
+            }
+            if (allSet) {
+                val ksFile = file(ksPath)
+                if (!ksFile.exists()) {
+                    throw org.gradle.api.GradleException(
+                        "Keystore Android não encontrado em CHRONOS_ANDROID_KEYSTORE_PATH.",
+                    )
+                }
+                storeFile = ksFile
+                storePassword = ksPass
+                keyAlias = kAlias
+                keyPassword = kPass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            val hasReleaseSigning = !System.getenv("CHRONOS_ANDROID_KEYSTORE_PATH").isNullOrBlank()
+            if (!hasReleaseSigning && System.getenv("CHRONOS_ANDROID_REQUIRE_RELEASE_SIGNING") == "true") {
+                throw org.gradle.api.GradleException(
+                    "CHRONOS_ANDROID_REQUIRE_RELEASE_SIGNING=true mas as variáveis de assinatura Android estão ausentes.",
+                )
+            }
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                // Local dev release builds fall back to debug signing when no keystore env vars are set.
+                signingConfigs.getByName("debug")
+            }
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
@@ -46,4 +84,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }

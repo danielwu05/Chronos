@@ -109,12 +109,15 @@ pub fn save_youtube_custom_rules(rules: Vec<YtCustomRuleDto>) -> crate::api::sim
 
 /// Exempt (not quota-consuming) YouTube time per type over the last `days` days (1 = today).
 pub fn get_youtube_exempt_totals(days: i64) -> Vec<YtExemptTotalDto> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    let day_start = now - (now % 86400);
-    let since = day_start - (days.max(1) - 1) * 86400;
+    let now = crate::trusted_time::now_secs();
+    let since = if let Some(conn) = crate::db::try_get_conn() {
+        let guard = conn.lock();
+        let (today_start, _, _) = crate::db::local_day_bounds_and_date(&guard, now);
+        crate::db::local_day_bounds_and_date(&guard, today_start + 43200 - (days.max(1) - 1) * 86400).0
+    } else {
+        let day_start = now - now.rem_euclid(86400);
+        day_start - (days.max(1) - 1) * 86400
+    };
     crate::youtube::exempt_totals_since(since)
         .into_iter()
         .map(|(type_id, seconds)| YtExemptTotalDto {
@@ -123,4 +126,45 @@ pub fn get_youtube_exempt_totals(days: i64) -> Vec<YtExemptTotalDto> {
             seconds,
         })
         .collect()
+}
+
+/// Non-blocking YouTube video classification: returns cached types if available,
+/// otherwise schedules a background lookup and returns `None`.
+#[flutter_rust_bridge::frb(sync)]
+pub fn classify_youtube_cached_or_spawn(video_id: String) -> Option<Vec<String>> {
+    if !crate::youtube::is_valid_video_id(&video_id) {
+        return None;
+    }
+    let yt = crate::youtube::YtRef {
+        video_id,
+        ..Default::default()
+    };
+    crate::youtube::classify_cached_or_spawn(&yt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_youtube_cached_or_spawn_returns_cached_types_and_rejects_invalid_id() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = format!("/tmp/chronos_api_yt_classify_{}.db", std::process::id());
+        let _ = std::fs::remove_file(&db_file);
+        crate::db::init_db(&db_file).expect("init temp db");
+
+        assert!(classify_youtube_cached_or_spawn("invalid".to_string()).is_none());
+
+        crate::youtube::save_cached_video(&crate::youtube::YtVideoMeta {
+            video_id: "EduVid99999".to_string(),
+            category: "Education".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(
+            classify_youtube_cached_or_spawn("EduVid99999".to_string()),
+            Some(vec![crate::youtube::TYPE_EDUCATIONAL.to_string()])
+        );
+
+        let _ = std::fs::remove_file(db_file);
+    }
 }
