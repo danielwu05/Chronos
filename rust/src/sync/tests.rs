@@ -127,10 +127,17 @@ fn vault_device_keys_roundtrip_dh_and_tamper_detection() {
         k2.diffie_hellman(k1.x25519_public_bytes())
     );
 
-    // Adulteração da chave pública salva deve ser detectada ao carregar
+    // Adulteração do arquivo salvo deve ser detectada ao carregar (DPAPI envelope no Windows ou JSON em claro no Unix/Android)
     let mut raw: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&key_file).unwrap()).unwrap();
-    raw["ed25519_public"][0] = serde_json::json!(raw["ed25519_public"][0].as_u64().unwrap() ^ 1);
+    if let Some(hex_ct) = raw.get("ciphertext_hex").and_then(|v| v.as_str()) {
+        let mut bytes = hex_ct.as_bytes().to_vec();
+        bytes[0] = if bytes[0] == b'0' { b'1' } else { b'0' };
+        raw["ciphertext_hex"] = serde_json::Value::String(String::from_utf8(bytes).unwrap());
+    } else {
+        raw["ed25519_public"][0] =
+            serde_json::json!(raw["ed25519_public"][0].as_u64().unwrap() ^ 1);
+    }
     std::fs::write(&key_file, serde_json::to_vec(&raw).unwrap()).unwrap();
     assert!(matches!(
         DeviceKeys::load_or_create_at(&key_file),

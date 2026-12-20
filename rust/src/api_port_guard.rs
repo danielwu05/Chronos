@@ -704,7 +704,7 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            for owner in [
+            let mut owners = vec![
                 PortOwner {
                     pid: Some(5001),
                     name: Some("chronos_app".to_string()),
@@ -713,20 +713,24 @@ mod tests {
                     exe: Some(PathBuf::from("/usr/local/lib/chronos/bundle/chronos_app")),
                 },
                 PortOwner {
-                    pid: Some(5002),
-                    name: Some("chronos-guard".to_string()),
-                    uid: Some(0),
-                    inode: 2,
-                    exe: Some(PathBuf::from("/usr/bin/bash")),
-                },
-                PortOwner {
                     pid: Some(5003),
                     name: Some("renamed_old_bin".to_string()),
                     uid: Some(1000),
                     inode: 3,
                     exe: Some(PathBuf::from("/opt/custom/chronos_proxy (deleted)")),
                 },
-            ] {
+            ];
+            // Unix-only: is_shell_exe checks current_uid() (#[cfg(unix)] geteuid, None on Windows),
+            // and chronos-guard running as root under /usr/bin/bash only exists on Unix/Linux.
+            #[cfg(unix)]
+            owners.push(PortOwner {
+                pid: Some(5002),
+                name: Some("chronos-guard".to_string()),
+                uid: Some(0),
+                inode: 2,
+                exe: Some(PathBuf::from("/usr/bin/bash")),
+            });
+            for owner in owners {
                 let base = Instant::now();
                 let clock = Rc::new(RefCell::new(0u64));
                 let clock_s = Rc::clone(&clock);

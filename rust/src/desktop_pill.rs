@@ -4511,12 +4511,33 @@ mod tests {
         }
     }
 
+    /// Resolves `assets/fonts` across native builds, relocated test binaries (`rust/testbin`),
+    /// and cross-compiled Windows binaries where `CARGO_MANIFEST_DIR` is a Linux path.
+    fn test_fonts_dir() -> std::path::PathBuf {
+        let mut roots = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            roots.push(exe);
+        }
+        for root in roots {
+            for ancestor in root.ancestors() {
+                let candidate = ancestor.join("assets/fonts");
+                if candidate.join("Inter/Inter-400.ttf").is_file() {
+                    return candidate;
+                }
+            }
+        }
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/fonts")
+    }
+
     #[test]
     fn style_font_file_finds_inter_and_returns_none_for_missing() {
         let _lock = crate::tests::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let repo_fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/fonts");
+        let repo_fonts = test_fonts_dir();
         let _env = EnvVarGuard::set("CHRONOS_FONTS_DIR", &repo_fonts);
 
         let inter = style_font_file("Inter", 400).expect("Inter-400.ttf must load via CHRONOS_FONTS_DIR");
@@ -4551,8 +4572,7 @@ mod tests {
         let family_dir = bundle_dir.join("data/flutter_assets/assets/fonts/BundleOnlyFont");
         std::fs::create_dir_all(&family_dir).unwrap();
 
-        let sample_ttf = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../assets/fonts/Inter/Inter-400.ttf");
+        let sample_ttf = test_fonts_dir().join("Inter/Inter-400.ttf");
         let expected_bytes = std::fs::read(&sample_ttf).unwrap();
         std::fs::write(family_dir.join("BundleOnlyFont-400.ttf"), &expected_bytes).unwrap();
 
@@ -4573,7 +4593,7 @@ mod tests {
         let _lock = crate::tests::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let repo_fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/fonts");
+        let repo_fonts = test_fonts_dir();
         let _env = EnvVarGuard::set("CHRONOS_FONTS_DIR", &repo_fonts);
 
         let db = std::env::temp_dir().join(format!(
@@ -5347,7 +5367,7 @@ mod tests {
     #[test]
     fn appearance_expand_and_style_switches_do_not_block() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let repo_fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/fonts");
+        let repo_fonts = test_fonts_dir();
         let _env = EnvVarGuard::set("CHRONOS_FONTS_DIR", &repo_fonts);
         let db = std::env::temp_dir().join(format!(
             "chronos_pill_appearance_fast_{}.db",
@@ -5413,6 +5433,7 @@ mod tests {
     #[test]
     fn hide_button_respects_hide_to_eye_option() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("CHRONOS_FONTS_DIR", &test_fonts_dir());
         let db = std::env::temp_dir().join(format!(
             "chronos_pill_hide_to_eye_{}.db",
             std::time::SystemTime::now()

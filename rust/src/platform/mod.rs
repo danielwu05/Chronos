@@ -1005,7 +1005,12 @@ mod tests {
             assert!(p.overlay().is_supported());
             assert!(p.pill_host().is_supported());
             assert!(p.admin_contract().is_supported());
-            assert!(!p.screen_shader().is_supported());
+            // Windows tem WindowsScreenShader (Magnification API); em sessão headless sem desktop MagInitialize pode falhar, mas nunca é UnsupportedBackend.
+            if p.screen_shader().is_supported() {
+                assert!(p.screen_shader().clear().is_ok());
+            } else {
+                assert_ne!(p.screen_shader().clear().unwrap_err(), UNSUPPORTED_MSG);
+            }
         }
     }
 

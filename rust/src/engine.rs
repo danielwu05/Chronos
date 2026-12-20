@@ -12539,6 +12539,9 @@ mod breath_tests {
             std::fs::set_permissions(&guard.db_dir, std::fs::Permissions::from_mode(0o555))
                 .expect("chmod 0555 dir");
         }
+        // No Windows chmod/set_readonly em pasta não impede criação de arquivos; criar um diretório em chronos.reserve bloqueia a criação do arquivo de reserva.
+        #[cfg(not(unix))]
+        std::fs::create_dir(&reserve_path).expect("create dir blocking reserve file");
 
         let res = db::init_db(&guard.db_file);
 
@@ -12550,7 +12553,10 @@ mod breath_tests {
         drop(keep_wal);
 
         assert!(res.is_ok(), "app deve abrir mesmo sem conseguir criar reserva: {:?}", res);
+        #[cfg(unix)]
         assert!(!reserve_path.exists());
+        #[cfg(not(unix))]
+        assert!(!reserve_path.is_file());
     }
 
     struct DiskFullVaultGuard {

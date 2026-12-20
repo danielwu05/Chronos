@@ -3267,9 +3267,18 @@ mod tests {
         use super::ActivityDetector;
         let mut d = ActivityDetector::new();
         assert!(!d.is_process_running("chronos-wcs-nao-existe-xyz"));
-        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        #[cfg(windows)]
+        let (prog, args): (&str, &[&str]) = ("ping", &["-n", "6", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let (prog, args): (&str, &[&str]) = ("sleep", &["5"]);
+        let mut child = std::process::Command::new(prog)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         std::thread::sleep(super::RUNNING_REFRESH_TTL + std::time::Duration::from_millis(50));
-        let found = d.is_process_running("sleep");
+        let found = d.is_process_running(prog);
         let _ = child.kill();
         let _ = child.wait();
         assert!(found, "depois do TTL a lista é nova e acha o processo recém-aberto");
