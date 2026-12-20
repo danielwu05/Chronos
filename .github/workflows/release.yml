@@ -207,10 +207,7 @@ jobs:
       - name: Verify signed Firefox XPI artifact
         if: needs.linux-x64.outputs.has_signed_xpi == 'true'
         shell: bash
-        run: |
-          test -f chronos_extension_firefox/signed.xpi
-          test -s chronos_extension_firefox/signed.xpi
-          unzip -l chronos_extension_firefox/signed.xpi | grep -q 'META-INF/mozilla.rsa'
+        run: python scripts/ci-check-xpi.py chronos_extension_firefox/signed.xpi
 
       - name: Resolve version from tag
         id: ver
