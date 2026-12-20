@@ -3361,5 +3361,7 @@
   },
   "conviteFoiRecusado": "O responsável recusou o pedido.",
   "cancelarPedido": "Cancelar pedido",
-  "verPedido": "Ver pedido"
+  "verPedido": "Ver pedido",
+  "erroNomeRegraVazio": "Informe um nome para a regra.",
+  "erroNomeRegraDuplicado": "Já existe outra regra com esse nome."
 }

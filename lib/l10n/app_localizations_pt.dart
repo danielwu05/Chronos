@@ -5614,4 +5614,10 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get verPedido => 'Ver pedido';
+
+  @override
+  String get erroNomeRegraVazio => 'Informe um nome para a regra.';
+
+  @override
+  String get erroNomeRegraDuplicado => 'Já existe outra regra com esse nome.';
 }

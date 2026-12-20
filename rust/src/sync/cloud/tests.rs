@@ -3066,6 +3066,7 @@ fn pgj_sibling_joins_parental_from_invite_in_real_cloud_round() {
         guardian_password_hash: "pbkdf2-sha256:1000:abcd:ef01".into(),
         cloud_account: None,
         created_at_utc: NOW + 3,
+        parent_now_utc: Some(NOW + 3),
     };
     let blob = seal_invite(&old_group, &a.ctx.keys, &invite).unwrap();
     rt.block_on(backend.put(GROUP_FOLDER, &invite_file("DEV-A"), blob)).unwrap();

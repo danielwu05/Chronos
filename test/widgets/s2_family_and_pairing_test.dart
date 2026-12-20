@@ -1,5 +1,9 @@
+import 'dart:io';
+
 import 'package:chronos_app/main.dart';
 import 'package:chronos_app/platform/android_platform_services.dart';
+import 'package:chronos_app/platform/linux_platform_services.dart';
+import 'package:chronos_app/platform/platform_services.dart';
 import 'package:chronos_app/screens/onboarding_screen.dart';
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/services/app_profile.dart';
@@ -266,6 +270,11 @@ void main() {
   });
 
   setUp(() {
+    PlatformServices.setTestOverride(
+      LinuxPlatformServices(
+        processRunner: (_, _) async => ProcessResult(0, 1, '', ''),
+      ),
+    );
     homeTabNotifier.value = 0;
     ChronosProfile.isDevOverride = null;
     setAppLanguageCode('pt-BR');
@@ -294,6 +303,7 @@ void main() {
   });
 
   tearDown(() {
+    PlatformServices.setTestOverride(null);
     homeTabNotifier.value = 0;
     ChronosProfile.isDevOverride = null;
   });

@@ -1,3 +1,7 @@
+import 'dart:io';
+
+import 'package:chronos_app/platform/linux_platform_services.dart';
+import 'package:chronos_app/platform/platform_services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:chronos_app/l10n/app_localizations.dart';
@@ -34,6 +38,14 @@ void main() {
     streak: const StreakDto(current: 3, best: 7),
   );
   setUpAll(() => RustLib.initMock(api: fakeApi));
+  setUp(() {
+    PlatformServices.setTestOverride(
+      LinuxPlatformServices(
+        processRunner: (_, _) async => ProcessResult(0, 1, '', ''),
+      ),
+    );
+  });
+  tearDown(() => PlatformServices.setTestOverride(null));
 
   testWidgets('displays default streak on home screen today card', (tester) async {
     addTearDown(() async {

@@ -58,6 +58,10 @@ pub struct PairInitRequest {
     /// pai e filho em redes diferentes continuem sincronizando pela nuvem do pai.
     #[serde(default)]
     pub cloud_account: Option<super::cloud::account::CloudAccount>,
+    /// Hora do responsável no momento do pareamento (S31-9), para não comparar futuras trocas
+    /// de conta com o relógio do filho.
+    #[serde(default)]
+    pub parent_now_utc: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -354,6 +358,7 @@ pub fn build_pair_init_request(
         key_epoch: group_key_state.key_epoch,
         guardian_password_hash: guardian_password_hash.to_string(),
         cloud_account: None,
+        parent_now_utc: None,
     })
 }
 
@@ -568,14 +573,9 @@ pub fn handle_pair_init_request_ex(
         // qualquer cópia antiga no usuário é apagada).
         let _ = super::cloud::save_cloud_account_for_mode(conn, group_key_path, account, now_utc);
     }
-    // S3-1: contas publicadas no diário do responsável antes deste pareamento já estão
-    // superadas pela que veio (ou não veio) no PairInit.
-    set_app_config(
-        conn,
-        super::cloud::ACCOUNT_REV_APPLIED_KEY,
-        &now_utc.to_string(),
-        now_utc,
-    )?;
+    // S3-1 / S31-9: usa a hora do responsável (nunca o relógio do filho) como marco inicial
+    // para superar contas publicadas no diário do pai antes deste pareamento.
+    super::cloud::record_pairing_account_revision(conn, req.parent_now_utc, now_utc)?;
     let _ = super::merge::clear_left_parental_peer_hash(conn, &req.parent_x25519_public);
 
     let child_ed = child_keys.ed25519_public_bytes();

@@ -1,4 +1,8 @@
+import 'dart:io';
+
 import 'package:chronos_app/main.dart';
+import 'package:chronos_app/platform/linux_platform_services.dart';
+import 'package:chronos_app/platform/platform_services.dart';
 import 'package:chronos_app/screens/db_corrupt_screen.dart';
 import 'package:chronos_app/screens/onboarding_screen.dart';
 import 'package:chronos_app/services/app_locale.dart';
@@ -18,6 +22,11 @@ void main() {
   });
 
   setUp(() {
+    PlatformServices.setTestOverride(
+      LinuxPlatformServices(
+        processRunner: (_, _) async => ProcessResult(0, 1, '', ''),
+      ),
+    );
     appLocale.value = const Locale('pt');
     chronosDbPath = '/home/user/Documents/chronos.db';
     fakeApi.databaseHealthValue = 'ok';
@@ -33,6 +42,8 @@ void main() {
     fakeApi.startFreshCalls = 0;
     fakeApi.reportDbCorruptTamperCalls = 0;
   });
+
+  tearDown(() => PlatformServices.setTestOverride(null));
 
   Future<void> pumpCorruptApp(WidgetTester tester, {Size size = const Size(800, 800)}) async {
     tester.view.physicalSize = size;

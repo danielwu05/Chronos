@@ -458,6 +458,8 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
   Map<String, List<_AppRuleUsage>> _partialAppUsages = {};
   String? _appConflictNotice;
   String? _saveConflictNotice;
+  String? _nameError;
+  Set<String> _otherRuleNamesLower = const {};
   String? _appsLoadError;
   bool _loadingApps = false;
   final List<_SavedAppRef> _pendingAppEntries = [];
@@ -1065,9 +1067,12 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
     final own = widget.initialRule?.entityId ?? widget.initialWhitelistGroup?.groupId;
     final hidden = <String>{};
     final usages = <String, List<_AppRuleUsage>>{};
+    final otherNames = <String>{};
     try {
       for (final r in await getAllRules()) {
         if (r.entityId == own) continue;
+        final normName = r.displayName.trim().toLowerCase();
+        if (normName.isNotEmpty) otherNames.add(normName);
         final fallback = r.pattern.trim().isEmpty ? r.entityId : r.displayName;
         final keys = _appKeysFromRaw(
           r.pattern,
@@ -1112,6 +1117,7 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
     setState(() {
       _hiddenAppKeys = hidden;
       _partialAppUsages = usages;
+      _otherRuleNamesLower = otherNames;
       _applyAppFilters();
     });
   }
@@ -1536,6 +1542,45 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
         _keywordGroupItems.toSet().containsAll(_initialKeywordItems);
   }
 
+  String _autoBaseName(AppLocalizations loc) {
+    if (_selectedAppObjects.length == 1 &&
+        _siteGroupItems.isEmpty &&
+        _keywordGroupItems.isEmpty) {
+      final appName = _selectedAppObjects.values.first.name.trim();
+      if (appName.isNotEmpty) return appName;
+    }
+    return loc.sessaoDeFoco;
+  }
+
+  String _uniqueAutoName(String base) {
+    final trimmedBase = base.trim();
+    if (!_otherRuleNamesLower.contains(trimmedBase.toLowerCase())) {
+      return trimmedBase;
+    }
+    var n = 2;
+    while (_otherRuleNamesLower.contains('$trimmedBase $n'.toLowerCase())) {
+      n++;
+    }
+    return '$trimmedBase $n';
+  }
+
+  String? _validateGroupName(AppLocalizations loc) {
+    final trimmed = _groupNameController.text.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    if (_otherRuleNamesLower.contains(trimmed.toLowerCase())) {
+      return loc.erroNomeRegraDuplicado;
+    }
+    return null;
+  }
+
+  String _resolveGroupName(AppLocalizations loc) {
+    final trimmed = _groupNameController.text.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    return _uniqueAutoName(_autoBaseName(loc));
+  }
+
   void _onUnifiedGroupContinue() {
     if (_selectedAppKeys.isEmpty &&
         _siteGroupItems.isEmpty &&
@@ -1543,9 +1588,14 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       return;
     }
 
-    final name = _groupNameController.text.trim().isEmpty
-        ? tr.sessaoDeFoco
-        : _groupNameController.text.trim();
+    final loc = Localizations.of<AppLocalizations>(context, AppLocalizations) ?? tr;
+    final nameErr = _validateGroupName(loc);
+    if (nameErr != null) {
+      setState(() => _nameError = nameErr);
+      return;
+    }
+
+    final name = _resolveGroupName(loc);
     final entityId =
         widget.initialRule?.entityId ??
         'group_${DateTime.now().millisecondsSinceEpoch}_${name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '_')}';
@@ -1658,9 +1708,14 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
       return;
     }
 
-    final name = _groupNameController.text.trim().isEmpty
-        ? (_selectedName.isEmpty ? tr.sessaoDeFoco : _selectedName)
-        : _groupNameController.text.trim();
+    final loc = Localizations.of<AppLocalizations>(context, AppLocalizations) ?? tr;
+    final nameErr = _validateGroupName(loc);
+    if (nameErr != null) {
+      setState(() => _nameError = nameErr);
+      return;
+    }
+
+    final name = _resolveGroupName(loc);
 
     final preserveInitial = _itemsUnchangedFromInitial();
     final patternJson = preserveInitial
@@ -2107,9 +2162,15 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                     if (!widget.isWhitelist) ...[
                       TextField(
                         controller: _groupNameController,
+                        onChanged: (_) {
+                          if (_nameError != null) {
+                            setState(() => _nameError = null);
+                          }
+                        },
                         decoration: InputDecoration(
                           hintText: tr.digiteONomeDaSessaoDe,
                           labelText: tr.nomeDaSessaoDeFoco,
+                          errorText: _nameError,
                           prefixIcon: Icon(
                             Icons.label,
                             color: tokens.accent,
@@ -3250,20 +3311,20 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                // Tambor de Horas (0 a 12 horas)
+                                // Tambor de Horas (0 a 23 horas)
                                 SizedBox(
                                   width: 90,
                                   child: ChronosWheelPicker(
                                     width: 90,
-                                    itemCount: 13,
-                                    initialIndex: _quotaMinutes ~/ 60,
+                                    itemCount: 24,
+                                    initialIndex: (_quotaMinutes ~/ 60).clamp(0, 23),
                                     label: (i) => '$i h',
                                     onChanged: (h) {
                                       setState(() {
                                         final m = _quotaMinutes % 60;
                                         _quotaMinutes = (h * 60 + m).clamp(
                                           1,
-                                          720,
+                                          1439,
                                         );
                                       });
                                     },
@@ -3290,7 +3351,7 @@ class _AddBlockDialogState extends State<AddBlockDialog> {
                                         final m = idx * 5;
                                         _quotaMinutes = (h * 60 + m).clamp(
                                           1,
-                                          720,
+                                          1439,
                                         );
                                       });
                                     },

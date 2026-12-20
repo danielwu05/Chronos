@@ -658,7 +658,18 @@ class _DeviceEditDialogState extends State<_DeviceEditDialog> {
   late String _kind = widget.kind;
 
   @override
+  void initState() {
+    super.initState();
+    _name.addListener(_onNameChanged);
+  }
+
+  void _onNameChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    _name.removeListener(_onNameChanged);
     _name.dispose();
     super.dispose();
   }
@@ -707,11 +718,13 @@ class _DeviceEditDialogState extends State<_DeviceEditDialog> {
         TextButton(onPressed: () => Navigator.pop(context), child: Text(tr.cancelar)),
         FilledButton(
           key: const Key('device_edit_save'),
-          onPressed: () {
-            final n = _name.text.trim();
-            if (n.isEmpty) return;
-            Navigator.pop(context, (n, _kind));
-          },
+          onPressed: _name.text.trim().isEmpty
+              ? null
+              : () {
+                  final n = _name.text.trim();
+                  if (n.isEmpty) return;
+                  Navigator.pop(context, (n, _kind));
+                },
           child: Text(tr.salvar),
         ),
       ],

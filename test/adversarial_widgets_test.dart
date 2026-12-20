@@ -140,7 +140,6 @@ void main() {
   testWidgets('adv3_ab_dialog_a11y_close: botao fechar do dialogo AB tem rotulo para leitor de tela',
       (tester) async {
     final semantics = tester.ensureSemantics();
-    addTearDown(semantics.dispose);
 
     await tester.pumpWidget(
       _wrapPt(
@@ -180,12 +179,12 @@ void main() {
       isNotEmpty,
       reason: 'AB-DIALOG-A11Y: botao fechar (X) do dialogo AB nao tem tooltip/Semantics label',
     );
+    semantics.dispose();
   });
 
   testWidgets('adv3_ab_dialog_a11y_field: campo do desafio AB possui rotulo semantico',
       (tester) async {
     final semantics = tester.ensureSemantics();
-    addTearDown(semantics.dispose);
 
     await tester.pumpWidget(
       _wrapPt(
@@ -223,6 +222,7 @@ void main() {
       isTrue,
       reason: 'AB-DIALOG-A11Y: campo de digitacao do desafio AB nao possui rotulo/Semantics label',
     );
+    semantics.dispose();
   });
 
   // ───────────────────────── EC-M5 (Widget) ─────────────────────────
@@ -381,5 +381,214 @@ void main() {
       reason: 'EC-E1 / RULE-LIMITS: tambor de horas para em ${hourWheel.itemCount - 1}h em vez de 23h59',
     );
     expect(saved, isNull);
+  });
+
+  testWidgets('adv3_ece1_widget_name_validation: nome vazio gera automatico unico e digitado duplicado mostra erro',
+      (tester) async {
+    final prevOnError = FlutterError.onError;
+    FlutterError.onError = (details) {
+      if (details.exceptionAsString().contains('ListTile background color')) return;
+      prevOnError?.call(details);
+    };
+    addTearDown(() => FlutterError.onError = prevOnError);
+
+    fakeApi.rules = [
+      RuleItemDto(
+        entityId: 'r_exist',
+        displayName: 'Redes',
+        dailyQuotaSeconds: PlatformInt64Util.from(1800),
+        isBlockedCompletely: false,
+        mode: 'SELF_CONTROL',
+        updatedAtUtc: PlatformInt64Util.from(0),
+        targetType: 'SITE',
+        pattern: 'reddit.com',
+        breathSeconds: 0,
+      ),
+    ];
+
+    tester.view.physicalSize = const Size(1366, 950);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    BlockConfigResult? lastSaved;
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('pt'),
+        theme: styleSpecFor(ChronosStyleId.minimalSlate).toThemeData(Brightness.light),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => ElevatedButton(
+              onPressed: () async {
+                lastSaved = await AddBlockDialog.show(ctx);
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 1. Nome digitado duplicado (com espaços e caixa diferente) -> mensagem visível de duplicado.
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Firefox'));
+    await tester.pumpAndSettle();
+    final nameField = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.labelText == tr.nomeDaSessaoDeFoco,
+    );
+    await tester.enterText(nameField, '  redes  ');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.avancarTempoDeTelaRegras));
+    await tester.pumpAndSettle();
+    expect(find.text(tr.erroNomeRegraDuplicado), findsOneWidget);
+
+    // 2. Nome só com espaços -> tratado como em branco -> nome automático do app ('Firefox').
+    await tester.enterText(nameField, '   ');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.avancarTempoDeTelaRegras));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.salvarGrupoDeFoco));
+    await tester.pumpAndSettle();
+    expect(lastSaved?.displayName, 'Firefox');
+
+    // 3. App escolhido sem nome cujo nome já existe -> 'Firefox 2'.
+    fakeApi.rules = [
+      ...fakeApi.rules!,
+      RuleItemDto(
+        entityId: 'r_ff',
+        displayName: 'Firefox',
+        dailyQuotaSeconds: PlatformInt64Util.from(1800),
+        isBlockedCompletely: false,
+        mode: 'SELF_CONTROL',
+        updatedAtUtc: PlatformInt64Util.from(0),
+        targetType: 'GROUP',
+        pattern: '{}',
+        breathSeconds: 0,
+      ),
+    ];
+    lastSaved = null;
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Firefox'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.avancarTempoDeTelaRegras));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.salvarGrupoDeFoco));
+    await tester.pumpAndSettle();
+    expect(lastSaved?.displayName, 'Firefox 2');
+
+    // 4. Duas sessões seguidas sem app e sem nome -> 'Sessão de Foco' e 'Sessão de Foco 2'.
+    lastSaved = null;
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.sitesEPalavrasP0(0)));
+    await tester.pumpAndSettle();
+    final siteField = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.hintText == tr.digiteDominioOuPalavraChaveEx,
+    );
+    await tester.enterText(siteField, 'example.com');
+    await tester.tap(find.text(tr.adicionar));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.avancarTempoDeTelaRegras));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.salvarGrupoDeFoco));
+    await tester.pumpAndSettle();
+    expect(lastSaved?.displayName, tr.sessaoDeFoco);
+
+    fakeApi.rules = [
+      ...fakeApi.rules!,
+      RuleItemDto(
+        entityId: 'r_focus1',
+        displayName: tr.sessaoDeFoco,
+        dailyQuotaSeconds: PlatformInt64Util.from(1800),
+        isBlockedCompletely: false,
+        mode: 'SELF_CONTROL',
+        updatedAtUtc: PlatformInt64Util.from(0),
+        targetType: 'GROUP',
+        pattern: '{}',
+        breathSeconds: 0,
+      ),
+    ];
+    lastSaved = null;
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.sitesEPalavrasP0(0)));
+    await tester.pumpAndSettle();
+    await tester.enterText(siteField, 'example.org');
+    await tester.tap(find.text(tr.adicionar));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.avancarTempoDeTelaRegras));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tr.salvarGrupoDeFoco));
+    await tester.pumpAndSettle();
+    expect(lastSaved?.displayName, '${tr.sessaoDeFoco} 2');
+  });
+
+  test('adv3_bp8_scheme_extra: https:// preservado e URL sem esquema nao ganha http://', () {
+    expect(
+      AndroidEnforcementService.resolveOriginalBlockedUrl('https://example.com/a', 'example.com'),
+      'https://example.com/a',
+    );
+    expect(
+      AndroidEnforcementService.resolveOriginalBlockedUrl('info.cern.ch', 'info.cern.ch'),
+      'https://info.cern.ch',
+    );
+    expect(
+      AndroidEnforcementService.resolveOriginalBlockedUrl(null, 'info.cern.ch'),
+      'https://info.cern.ch',
+    );
+  });
+
+  testWidgets('adv3_ecm5_extra: exatamente 60 e 61 grafemas com emoji', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      _wrapPt(
+        MyDevicesView(
+          loadDevicesOverride: () async => [
+            MyDeviceDto(
+              appVersion: '',
+              needsUpdate: false,
+              deviceId: 'DEV-A',
+              name: 'Meu PC',
+              kind: 'desktop',
+              platform: 'linux',
+              isThis: true,
+              lastSeenUtc: PlatformInt64Util.from(1700000000),
+              online: true,
+              todaySeconds: PlatformInt64Util.from(120),
+            ),
+          ],
+          loadStatusOverride: () async => const SyncGroupStatusDto(
+            cloudConnected: true,
+            joined: true,
+            cloudHasGroup: true,
+            isParental: false,
+          ),
+          loadProviderOverride: () async => 'WebDAV',
+          labelOverride: (_, _, _) async => const ActionFeedback(success: true, message: 'ok'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('rename_device_DEV-A')));
+    await tester.pumpAndSettle();
+
+    final exactly60 = '🚀' * 60;
+    await tester.enterText(find.byKey(const Key('device_edit_name')), exactly60);
+    await tester.pump();
+    var tf = tester.widget<TextField>(find.byKey(const Key('device_edit_name')));
+    expect(tf.controller!.text.characters.length, 60);
+
+    final sixtyOne = '🚀' * 61;
+    await tester.enterText(find.byKey(const Key('device_edit_name')), sixtyOne);
+    await tester.pump();
+    tf = tester.widget<TextField>(find.byKey(const Key('device_edit_name')));
+    expect(tf.controller!.text.characters.length, 60);
   });
 }

@@ -206,12 +206,23 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     }
 
     // 1. Salva cada regra personalizada no SQLite
+    final usedNamesLower = <String>{};
     for (final draft in _personalRules) {
       if (!draft.isEnabled) continue;
+      final baseName = draft.displayName.trim().isEmpty
+          ? draft.entityId
+          : draft.displayName.trim();
+      var uniqueName = baseName;
+      var suffix = 2;
+      while (usedNamesLower.contains(uniqueName.toLowerCase())) {
+        uniqueName = '$baseName $suffix';
+        suffix++;
+      }
+      usedNamesLower.add(uniqueName.toLowerCase());
       final quotaSec = draft.isCompletelyBlocked ? 0 : draft.quotaMinutes * 60;
       await saveRule(
         entityId: draft.entityId,
-        displayName: draft.displayName,
+        displayName: uniqueName,
         dailyQuotaSeconds: quotaSec,
         mode: 'SELF_CONTROL',
         targetType: draft.targetType,

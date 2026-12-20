@@ -569,6 +569,358 @@ fn adv3_s31_9_child_clock_10min_ahead_accepts_parent_account_switch_right_after_
     let _ = std::fs::remove_file(c_path);
 }
 
+/// S31-9b: Filho com relógio 10 min ATRASADO no pareamento real TCP:
+/// - atualização anterior ao re-pareamento (entre t_child e t_parent) é ignorada;
+/// - troca de conta logo após o pareamento é aceita mesmo com relógio do filho atrasado.
+#[cfg(target_os = "linux")]
+#[test]
+fn adv3_s31_9b_child_clock_10min_behind_accepts_parent_switch_and_ignores_pre_pairing() {
+    use crate::sync::cloud::account::load_privileged_account;
+    use crate::sync::cloud::guard_ipc::{start_linux_test_guard_server, TestGuardScope};
+    let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (parent_db_raw, parent_path) = open_sync_db("s319b_p", "DEV-PAI", "PARENTAL", "PARENT");
+    let (child_db_raw, child_path) = open_sync_db("s319b_c", "DEV-FILHO", "PARENTAL", "CHILD");
+    let parent_db = Arc::new(Mutex::new(parent_db_raw));
+    let child_db = Arc::new(Mutex::new(child_db_raw));
+
+    let parent_keys = DeviceKeys::generate().unwrap();
+    let child_keys = DeviceKeys::generate().unwrap();
+    let parent_gk_dir = TempDirGuard::new("s319b_pgk");
+    let child_gk_dir = TempDirGuard::new("s319b_cgk");
+    let parent_gk = parent_gk_dir.path("group_key.json");
+    let child_gk = child_gk_dir.path("group_key.json");
+
+    let srv_dir = TempDirGuard::new("s319b_srv");
+    let srv = start_linux_test_guard_server(srv_dir.0.clone(), "child", child_path.clone());
+    let _scope = TestGuardScope::install(srv.client());
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let (pl, pp, cl, cp) = rt.block_on(async {
+        let pl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pp = pl.local_addr().unwrap().port();
+        let cl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cp = cl.local_addr().unwrap().port();
+        (pl, pp, cl, cp)
+    });
+
+    let parent_ctx = Arc::new(SyncContext {
+        db: SyncDb::Isolated(Arc::clone(&parent_db)),
+        keys: parent_keys.clone(),
+        live_keys: None,
+        group_key_path: parent_gk.clone(),
+        listen_port: pp,
+        on_remote_change: None,
+    });
+    let child_ctx = Arc::new(SyncContext {
+        db: SyncDb::Isolated(Arc::clone(&child_db)),
+        keys: child_keys.clone(),
+        live_keys: None,
+        group_key_path: child_gk.clone(),
+        listen_port: cp,
+        on_remote_change: None,
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let _hp = rt.spawn(run_sync_server(pl, Arc::clone(&parent_ctx), Arc::clone(&stop)));
+    let _hc = rt.spawn(run_sync_server(cl, Arc::clone(&child_ctx), Arc::clone(&stop)));
+
+    let t_parent = 2_000_000_000i64;
+    let t_child_behind = t_parent - 600;
+    let child_addr = format!("127.0.0.1:{cp}");
+
+    // 1. Pai teve conta A antes do re-pareamento, em t_parent - 100 (ainda > t_child_behind!).
+    let acc_old = CloudAccount::webdav("https://antiga.exemplo/dav", "pai", "pw-old");
+    {
+        let _c = ClockAt::set(t_parent - 200);
+        crate::sync::cloud::save_cloud_account_for_mode(&parent_db.lock(), &parent_gk, &acc_old, t_parent - 200).unwrap();
+        let sess1 = start_pairing_session(&child_db.lock(), &child_keys, std::slice::from_ref(&child_addr), t_child_behind - 200).unwrap();
+        let _c2 = ClockAt::set(t_child_behind - 200);
+        rt.block_on(pair_with_child_over_tcp(&parent_ctx, &sess1.qr_payload, None, "SenhaPai123", t_parent - 200)).unwrap();
+        publish_account_update(&parent_db.lock(), &parent_keys, Some(&acc_old), t_parent - 100).unwrap();
+        rt.block_on(unpair_device_over_tcp(&parent_ctx, "DEV-FILHO", Some("SenhaPai123"), t_parent - 50)).unwrap();
+    }
+
+    // 2. Pai troca para conta B e re-pareia em t_parent; filho está 10 min atrasado (t_child_behind).
+    let acc_b = CloudAccount::webdav("https://atual-b.exemplo/dav", "pai", "pw-b");
+    crate::sync::cloud::save_cloud_account_for_mode(&parent_db.lock(), &parent_gk, &acc_b, t_parent - 10).unwrap();
+    {
+        let _c = ClockAt::set(t_child_behind);
+        let sess2 = start_pairing_session(&child_db.lock(), &child_keys, std::slice::from_ref(&child_addr), t_child_behind).unwrap();
+        rt.block_on(pair_with_child_over_tcp(&parent_ctx, &sess2.qr_payload, None, "SenhaPai123", t_parent)).unwrap();
+    }
+    for _ in 0..50 {
+        if load_privileged_account(&srv.cloud_account_file()).unwrap() == Some(acc_b.clone()) {
+            break;
+        }
+        rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(10)).await });
+    }
+    assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(acc_b.clone()));
+
+    // Sincroniza diário antigo (contém acc_old em t_parent - 100 > t_child_behind): NÃO pode voltar para acc_old!
+    {
+        let _c = ClockAt::set(t_child_behind + 10);
+        let _ = rt.block_on(crate::sync::net::sync_with_peer_over_tcp(&parent_ctx, "DEV-FILHO", &child_addr, t_parent + 10));
+        let reverted = apply_guardian_account_update(&child_db.lock(), &child_gk, t_child_behind + 10).unwrap();
+        assert!(!reverted, "atualização anterior ao re-pareamento não pode sobrescrever conta atual");
+        assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(acc_b));
+    }
+
+    // 3. Pai troca para conta C 1 min depois (t_parent + 60); filho com relógio atrasado DEVE aceitar.
+    let acc_c = CloudAccount::webdav("https://nova-c.exemplo/dav", "pai", "pw-c");
+    {
+        let _c = ClockAt::set(t_child_behind + 60);
+        assert!(publish_account_update(&parent_db.lock(), &parent_keys, Some(&acc_c), t_parent + 60).unwrap());
+        let _ = rt.block_on(crate::sync::net::sync_with_peer_over_tcp(&parent_ctx, "DEV-FILHO", &child_addr, t_parent + 60));
+        let _ = apply_guardian_account_update(&child_db.lock(), &child_gk, t_child_behind + 60).unwrap();
+        assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(acc_c));
+    }
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = std::fs::remove_file(parent_path);
+    let _ = std::fs::remove_file(child_path);
+}
+
+/// S31-9c: Replay da mesma atualização, revisão antiga após nova, assinatura inválida e não-responsável são ignorados/recusados.
+#[cfg(target_os = "linux")]
+#[test]
+fn adv3_s31_9c_replay_stale_and_untrusted_updates_rejected() {
+    use crate::sync::cloud::account::load_privileged_account;
+    use crate::sync::cloud::guard_ipc::{start_linux_test_guard_server, TestGuardScope};
+    let parent1_keys = DeviceKeys::generate().unwrap();
+    let parent2_keys = DeviceKeys::generate().unwrap();
+    let child_keys = DeviceKeys::generate().unwrap();
+    let sib_keys = DeviceKeys::generate().unwrap();
+    let (p1, p1_path) = open_sync_db("s319c_p1", "DEV-P1", "PARENTAL", "PARENT");
+    let (p2, p2_path) = open_sync_db("s319c_p2", "DEV-P2", "PARENTAL", "PARENT");
+    let (sib, sib_path) = open_sync_db("s319c_sib", "DEV-SIB", "PARENTAL", "CHILD");
+    let (child, c_path) = open_sync_db("s319c_c", "DEV-C", "PARENTAL", "CHILD");
+
+    let t_parent = 2_000_000_000i64;
+    let t_child = t_parent + 600;
+    register_paired_device(&child, "DEV-P1", "Pai 1", "PARENT", &parent1_keys.public_keys(), t_child).unwrap();
+    register_paired_device(&child, "DEV-P2", "Pai 2", "PARENT", &parent2_keys.public_keys(), t_child).unwrap();
+    register_paired_device(&child, "DEV-SIB", "Irmão", "CHILD", &sib_keys.public_keys(), t_child).unwrap();
+    register_paired_device(&p1, "DEV-C", "Filho", "CHILD", &child_keys.public_keys(), t_parent).unwrap();
+    register_paired_device(&p2, "DEV-C", "Filho", "CHILD", &child_keys.public_keys(), t_parent).unwrap();
+
+    let gk_dir = TempDirGuard::new("s319c_gk");
+    let child_gk = gk_dir.path("group_key.json");
+    let srv_dir = TempDirGuard::new("s319c_srv");
+    let srv = start_linux_test_guard_server(srv_dir.0.clone(), "child", c_path.clone());
+    let _scope = TestGuardScope::install(srv.client());
+
+    // 1. Pai 1 publica acc_1 em t_parent + 60 -> aceito.
+    let acc_1 = CloudAccount::webdav("https://acc1.exemplo/dav", "pai", "pw1");
+    assert!(publish_account_update(&p1, &parent1_keys, Some(&acc_1), t_parent + 60).unwrap());
+    let b1 = export_local_batch(&p1, "DEV-P1", 1, 1).unwrap().unwrap();
+    apply_remote_batch(&child, &b1, t_child + 60).unwrap();
+    assert!(apply_guardian_account_update(&child, &child_gk, t_child + 60).unwrap());
+    assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(acc_1.clone()));
+
+    // 2. Replay da mesma atualização (re-execução e reentrega do lote) -> changed == false.
+    let _ = apply_remote_batch(&child, &b1, t_child + 70).unwrap();
+    assert!(!apply_guardian_account_update(&child, &child_gk, t_child + 70).unwrap());
+    assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(acc_1));
+
+    // 3. Pai 1 publica acc_2 em t_parent + 120 -> aceito.
+    let acc_2 = CloudAccount::webdav("https://acc2.exemplo/dav", "pai", "pw2");
+    assert!(publish_account_update(&p1, &parent1_keys, Some(&acc_2), t_parent + 120).unwrap());
+    let b2 = export_local_batch(&p1, "DEV-P1", 2, 2).unwrap().unwrap();
+    apply_remote_batch(&child, &b2, t_child + 120).unwrap();
+    assert!(apply_guardian_account_update(&child, &child_gk, t_child + 120).unwrap());
+    assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(acc_2.clone()));
+
+    // 4. Revisão mais antiga (t_parent + 90 < t_parent + 120) de outro responsável -> ignorada.
+    let acc_stale = CloudAccount::webdav("https://stale.exemplo/dav", "pai", "old");
+    assert!(publish_account_update(&p2, &parent2_keys, Some(&acc_stale), t_parent + 90).unwrap());
+    let b_stale = export_local_batch(&p2, "DEV-P2", 1, 1).unwrap().unwrap();
+    apply_remote_batch(&child, &b_stale, t_child + 130).unwrap();
+    assert!(!apply_guardian_account_update(&child, &child_gk, t_child + 130).unwrap());
+    assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(acc_2.clone()));
+
+    // 5. Lote sem assinatura válida do pai -> recusado em apply_remote_batch, conta preservada.
+    let acc_forged = CloudAccount::webdav("https://forged.exemplo/dav", "atk", "x");
+    assert!(publish_account_update(&p1, &parent1_keys, Some(&acc_forged), t_parent + 500).unwrap());
+    let mut b_forged = export_local_batch(&p1, "DEV-P1", 3, 3).unwrap().unwrap();
+    b_forged.entries[0].sig[0] ^= 0xff;
+    assert!(apply_remote_batch(&child, &b_forged, t_child + 500).is_err());
+    assert!(!apply_guardian_account_update(&child, &child_gk, t_child + 500).unwrap());
+    assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(acc_2.clone()));
+
+    // 6. Outro aparelho que não é responsável (CHILD) tentando trocar conta -> ignorado.
+    append_local_entry(
+        &sib,
+        &sib_keys,
+        "DEV-SIB",
+        t_parent + 999,
+        false,
+        JournalPayload::CloudAccountUpdate {
+            revision_utc: t_parent + 999,
+            account: Some(CloudAccount::webdav("https://sib.exemplo/dav", "sib", "x")),
+        },
+    )
+    .unwrap();
+    let b_sib = export_local_batch(&sib, "DEV-SIB", 1, 1).unwrap().unwrap();
+    apply_remote_batch(&child, &b_sib, t_child + 999).unwrap();
+    assert!(!apply_guardian_account_update(&child, &child_gk, t_child + 999).unwrap());
+    assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(acc_2));
+
+    for p in [p1_path, p2_path, sib_path, c_path] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// S31-9d: Dados antigos (ACCOUNT_REV_APPLIED_KEY gravado com relógio adiantado do filho por versão anterior)
+/// não travam a próxima troca do pai, mas revisão já aplicada no diário continua bloqueando replay/regressão.
+#[cfg(target_os = "linux")]
+#[test]
+fn adv3_s31_9d_legacy_child_clock_mark_unblocked_and_applied_rev_preserved() {
+    use crate::sync::cloud::account::load_privileged_account;
+    use crate::sync::cloud::guard_ipc::{start_linux_test_guard_server, TestGuardScope};
+    let parent_keys = DeviceKeys::generate().unwrap();
+    let parent2_keys = DeviceKeys::generate().unwrap();
+    let child_keys = DeviceKeys::generate().unwrap();
+
+    // Caso A: marca legada gravada no pareamento com relógio do filho 10 min adiantado (sem entrada aplicada nessa marca).
+    let (p_a, pa_path) = open_sync_db("s319d_pa", "DEV-PA", "PARENTAL", "PARENT");
+    let (c_a, ca_path) = open_sync_db("s319d_ca", "DEV-CA", "PARENTAL", "CHILD");
+    let t_parent = 2_000_000_000i64;
+    let t_child_ahead = t_parent + 600;
+    set_cfg(&c_a, ACCOUNT_REV_APPLIED_KEY, &t_child_ahead.to_string());
+    register_paired_device(&c_a, "DEV-PA", "Pai", "PARENT", &parent_keys.public_keys(), t_child_ahead).unwrap();
+    register_paired_device(&p_a, "DEV-CA", "Filho", "CHILD", &child_keys.public_keys(), t_parent).unwrap();
+
+    let gk_a_dir = TempDirGuard::new("s319d_gka");
+    let gk_a = gk_a_dir.path("group_key.json");
+    let srv_a_dir = TempDirGuard::new("s319d_srva");
+    let srv_a = start_linux_test_guard_server(srv_a_dir.0.clone(), "child", ca_path.clone());
+    let _scope_a = TestGuardScope::install(srv_a.client());
+
+    let acc_1 = CloudAccount::webdav("https://legado-ok.exemplo/dav", "pai", "pw1");
+    assert!(publish_account_update(&p_a, &parent_keys, Some(&acc_1), t_parent + 60).unwrap());
+    let b1 = export_local_batch(&p_a, "DEV-PA", 1, 1).unwrap().unwrap();
+    apply_remote_batch(&c_a, &b1, t_child_ahead + 60).unwrap();
+    assert!(apply_guardian_account_update(&c_a, &gk_a, t_child_ahead + 60).unwrap());
+    assert_eq!(load_privileged_account(&srv_a.cloud_account_file()).unwrap(), Some(acc_1));
+    assert!(!apply_guardian_account_update(&c_a, &gk_a, t_child_ahead + 70).unwrap());
+    drop(_scope_a);
+
+    // Caso B: banco legado já tinha aplicado atualização real do pai (t_parent + 50) -> não reaplica e ignora mais antiga.
+    let (p_b1, pb1_path) = open_sync_db("s319d_pb1", "DEV-PB1", "PARENTAL", "PARENT");
+    let (p_b2, pb2_path) = open_sync_db("s319d_pb2", "DEV-PB2", "PARENTAL", "PARENT");
+    let (c_b, cb_path) = open_sync_db("s319d_cb", "DEV-CB", "PARENTAL", "CHILD");
+    register_paired_device(&c_b, "DEV-PB1", "Pai 1", "PARENT", &parent_keys.public_keys(), t_parent).unwrap();
+    register_paired_device(&c_b, "DEV-PB2", "Pai 2", "PARENT", &parent2_keys.public_keys(), t_parent).unwrap();
+    register_paired_device(&p_b1, "DEV-CB", "Filho", "CHILD", &child_keys.public_keys(), t_parent).unwrap();
+    register_paired_device(&p_b2, "DEV-CB", "Filho", "CHILD", &child_keys.public_keys(), t_parent).unwrap();
+
+    let gk_b_dir = TempDirGuard::new("s319d_gkb");
+    let gk_b = gk_b_dir.path("group_key.json");
+    let srv_b_dir = TempDirGuard::new("s319d_srvb");
+    let srv_b = start_linux_test_guard_server(srv_b_dir.0.clone(), "child", cb_path.clone());
+    let _scope_b = TestGuardScope::install(srv_b.client());
+
+    let acc_prev = CloudAccount::webdav("https://prev.exemplo/dav", "pai", "pw");
+    assert!(publish_account_update(&p_b1, &parent_keys, Some(&acc_prev), t_parent + 50).unwrap());
+    let b_prev = export_local_batch(&p_b1, "DEV-PB1", 1, 1).unwrap().unwrap();
+    apply_remote_batch(&c_b, &b_prev, t_parent + 55).unwrap();
+    // Simula versão antiga que só gravou ACCOUNT_REV_APPLIED_KEY (sem ACCOUNT_PARENT_REV_KEY).
+    set_cfg(&c_b, ACCOUNT_REV_APPLIED_KEY, &(t_parent + 50).to_string());
+    assert!(!apply_guardian_account_update(&c_b, &gk_b, t_parent + 60).unwrap(), "replay de marca legada aplicada deve dar false");
+
+    let acc_older = CloudAccount::webdav("https://older.exemplo/dav", "pai", "old");
+    assert!(publish_account_update(&p_b2, &parent2_keys, Some(&acc_older), t_parent + 20).unwrap());
+    let b_older = export_local_batch(&p_b2, "DEV-PB2", 1, 1).unwrap().unwrap();
+    apply_remote_batch(&c_b, &b_older, t_parent + 65).unwrap();
+    assert!(!apply_guardian_account_update(&c_b, &gk_b, t_parent + 65).unwrap(), "revisão mais antiga que marca legada aplicada deve ser ignorada");
+
+    let acc_newer = CloudAccount::webdav("https://newer.exemplo/dav", "pai", "new");
+    assert!(publish_account_update(&p_b1, &parent_keys, Some(&acc_newer), t_parent + 100).unwrap());
+    let b_newer = export_local_batch(&p_b1, "DEV-PB1", 2, 2).unwrap().unwrap();
+    apply_remote_batch(&c_b, &b_newer, t_parent + 105).unwrap();
+    assert!(apply_guardian_account_update(&c_b, &gk_b, t_parent + 105).unwrap());
+    assert_eq!(load_privileged_account(&srv_b.cloud_account_file()).unwrap(), Some(acc_newer));
+
+    for p in [pa_path, ca_path, pb1_path, pb2_path, cb_path] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// S31-9e: Pareamento real TCP com filho 10 min adiantado aceita troca de conta do pai logo em seguida.
+#[cfg(target_os = "linux")]
+#[test]
+fn adv3_s31_9e_real_tcp_pairing_child_clock_10min_ahead_accepts_parent_switch() {
+    use crate::sync::cloud::account::load_privileged_account;
+    use crate::sync::cloud::guard_ipc::{start_linux_test_guard_server, TestGuardScope};
+    let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (parent_db_raw, parent_path) = open_sync_db("s319e_p", "DEV-PAI", "PARENTAL", "PARENT");
+    let (child_db_raw, child_path) = open_sync_db("s319e_c", "DEV-FILHO", "PARENTAL", "CHILD");
+    let parent_db = Arc::new(Mutex::new(parent_db_raw));
+    let child_db = Arc::new(Mutex::new(child_db_raw));
+
+    let parent_keys = DeviceKeys::generate().unwrap();
+    let child_keys = DeviceKeys::generate().unwrap();
+    let parent_gk_dir = TempDirGuard::new("s319e_pgk");
+    let child_gk_dir = TempDirGuard::new("s319e_cgk");
+    let parent_gk = parent_gk_dir.path("group_key.json");
+    let child_gk = child_gk_dir.path("group_key.json");
+
+    let srv_dir = TempDirGuard::new("s319e_srv");
+    let srv = start_linux_test_guard_server(srv_dir.0.clone(), "child", child_path.clone());
+    let _scope = TestGuardScope::install(srv.client());
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let (pl, pp, cl, cp) = rt.block_on(async {
+        let pl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pp = pl.local_addr().unwrap().port();
+        let cl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cp = cl.local_addr().unwrap().port();
+        (pl, pp, cl, cp)
+    });
+
+    let parent_ctx = Arc::new(SyncContext {
+        db: SyncDb::Isolated(Arc::clone(&parent_db)),
+        keys: parent_keys.clone(),
+        live_keys: None,
+        group_key_path: parent_gk.clone(),
+        listen_port: pp,
+        on_remote_change: None,
+    });
+    let child_ctx = Arc::new(SyncContext {
+        db: SyncDb::Isolated(Arc::clone(&child_db)),
+        keys: child_keys.clone(),
+        live_keys: None,
+        group_key_path: child_gk.clone(),
+        listen_port: cp,
+        on_remote_change: None,
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let _hp = rt.spawn(run_sync_server(pl, Arc::clone(&parent_ctx), Arc::clone(&stop)));
+    let _hc = rt.spawn(run_sync_server(cl, Arc::clone(&child_ctx), Arc::clone(&stop)));
+
+    let t_parent = 2_000_000_000i64;
+    let t_child_ahead = t_parent + 600;
+    let child_addr = format!("127.0.0.1:{cp}");
+
+    {
+        let _c = ClockAt::set(t_child_ahead);
+        let sess = start_pairing_session(&child_db.lock(), &child_keys, std::slice::from_ref(&child_addr), t_child_ahead).unwrap();
+        rt.block_on(pair_with_child_over_tcp(&parent_ctx, &sess.qr_payload, None, "SenhaPai123", t_parent)).unwrap();
+    }
+
+    let new_acc = CloudAccount::webdav("https://nova-tcp.exemplo/dav", "pai", "pw");
+    {
+        let _c = ClockAt::set(t_child_ahead + 60);
+        assert!(publish_account_update(&parent_db.lock(), &parent_keys, Some(&new_acc), t_parent + 60).unwrap());
+        let _ = rt.block_on(crate::sync::net::sync_with_peer_over_tcp(&parent_ctx, "DEV-FILHO", &child_addr, t_parent + 60));
+        let _ = apply_guardian_account_update(&child_db.lock(), &child_gk, t_child_ahead + 60).unwrap();
+        assert_eq!(load_privileged_account(&srv.cloud_account_file()).unwrap(), Some(new_acc));
+    }
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = std::fs::remove_file(parent_path);
+    let _ = std::fs::remove_file(child_path);
+}
+
 // ───────────────────────────── S4-9 / S4-12 / S4-15 / S4-16 ─────────────────────────────
 
 /// S4-9: Evento `cloud_*` (ex.: `cloud_folder_wiped`) no filho chega ao `list_alerts` do pai
@@ -617,6 +969,7 @@ fn adv3_s4_9_child_cloud_tamper_appears_in_parent_list_alerts() {
     let _ = std::fs::remove_file(p_path);
     let _ = std::fs::remove_file(c_path);
 }
+
 
 /// S4-12: Limite exato de agrupamento de notificações (> 3 alertas -> 1 notificação resumida;
 /// 3 alertas -> 3 notificações individuais).
@@ -683,6 +1036,7 @@ fn adv3_s4_12_more_than_three_alerts_grouped_into_single_notification() {
     let _ = std::fs::remove_file(p_path);
     let _ = std::fs::remove_file(c_path);
 }
+
 
 /// S4-15: 2 pais (L + A) recebem o mesmo alerta do filho; marcar como visto em P1 não marca em P2.
 #[test]
@@ -813,6 +1167,7 @@ fn adv3_s4_16_weekly_report_counts_days_in_parent_local_timezone() {
     let _ = std::fs::remove_file(p_path);
     let _ = std::fs::remove_file(c_path);
 }
+
 
 // ───────────────────────────── V-4 ─────────────────────────────
 
@@ -1017,11 +1372,37 @@ fn adv3_ece1_save_rule_rejects_empty_name_duplicate_name_and_over_24h_quota() {
     );
     crate::engine::save_rule("r_2359", "Max2359", 86_340, "SELF_CONTROL", "SITE", "max.example", None, None).unwrap();
 
-    // Nome duplicado em outra regra deve ser recusado (decisão RULE-LIMITS).
+    // Nome duplicado em outra regra deve ser recusado (decisão RULE-LIMITS),
+    // inclusive com espaços nas pontas e diferença de maiúsculas/minúsculas.
     assert!(
         crate::engine::save_rule("r_dup", "Max2359", 600, "SELF_CONTROL", "SITE", "dup.example", None, None).is_err(),
         "EC-E1: nome de regra repetido deveria ser recusado"
     );
+    assert!(
+        crate::engine::save_rule("r_dup_ws", "  max2359  ", 600, "SELF_CONTROL", "SITE", "dup2.example", None, None).is_err(),
+        "EC-E1: nome repetido com espaços nas pontas/caixa diferente deveria ser recusado"
+    );
+
+    // 86 400 s exato (24 h) = aceito.
+    crate::engine::save_rule("r_24h", "Exact24h", 86_400, "SELF_CONTROL", "SITE", "exact24.example", None, None).unwrap();
+
+    // Editar a própria regra sem trocar o nome (mesmo entity_id) = aceito.
+    crate::engine::save_rule("r_2359", "Max2359", 86_340, "SELF_CONTROL", "SITE", "max2.example", None, None).unwrap();
+
+    // Regra antiga já gravada com nome repetido no banco não quebra o carregamento.
+    let loaded = {
+        let conn = crate::db::get_conn().lock();
+        conn.execute(
+            "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, mode, target_type, pattern, updated_at_utc)
+             VALUES ('r_legacy_1', 'Legado', 600, 'SELF_CONTROL', 'SITE', 'leg1.example', 0),
+                    ('r_legacy_2', 'Legado', 600, 'SELF_CONTROL', 'SITE', 'leg2.example', 0)",
+            [],
+        )
+        .unwrap();
+        crate::engine::get_all_rules_on_conn(&conn)
+    };
+    assert!(loaded.iter().any(|r| r.entity_id == "r_legacy_1"));
+    assert!(loaded.iter().any(|r| r.entity_id == "r_legacy_2"));
 
     let _ = std::fs::remove_file(db_path);
 }

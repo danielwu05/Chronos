@@ -70,6 +70,7 @@ jobs:
 
       - name: Flutter tests
         run: |
+          cargo build --manifest-path rust/Cargo.toml --lib
           flutter pub get
           flutter test
 

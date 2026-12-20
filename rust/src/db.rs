@@ -1428,10 +1428,11 @@ pub fn reset_onboarding_conn(conn: &Connection) -> Result<String> {
         )?;
     }
     let _ = conn.execute(
-        "DELETE FROM app_config WHERE key IN (?1, ?2)",
+        "DELETE FROM app_config WHERE key IN (?1, ?2, ?3)",
         [
             crate::sync::cloud::STATE_KEY,
             crate::sync::cloud::ACCOUNT_REV_APPLIED_KEY,
+            crate::sync::cloud::ACCOUNT_PARENT_REV_KEY,
         ],
     );
     let _ = conn.execute(

@@ -1055,7 +1055,44 @@ pub async fn sync_with_cloud_for_mode(
 }
 
 /// Revisão da última conta do responsável aplicada neste filho (S3-1).
+/// Em versões anteriores, o pareamento gravava aqui o relógio do filho; por isso a fonte
+/// autoritativa vinda do responsável fica em [`ACCOUNT_PARENT_REV_KEY`].
 pub const ACCOUNT_REV_APPLIED_KEY: &str = "cloud_account_rev_applied";
+
+/// Revisão/marca vinda exclusivamente do responsável (S3-1 / S31-9): relógio ou revisão do pai
+/// recebida no pareamento ou na última atualização aplicada. Nunca recebe o relógio do filho.
+pub const ACCOUNT_PARENT_REV_KEY: &str = "cloud_account_parent_rev";
+
+fn upsert_cfg(conn: &Connection, key: &str, value: &str, now_utc: i64) -> Result<(), SyncError> {
+    conn.execute(
+        "INSERT INTO app_config (key, value, updated_at_utc) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_utc = excluded.updated_at_utc",
+        rusqlite::params![key, value, now_utc],
+    )?;
+    Ok(())
+}
+
+/// Registra a marca inicial de revisão de conta vinda do responsável ao parear (`Some(parent_utc)`),
+/// ou limpa marcas antigas quando o pareamento veio de versão anterior sem hora do pai (`None`).
+pub fn record_pairing_account_revision(
+    conn: &Connection,
+    parent_now_utc: Option<i64>,
+    now_utc: i64,
+) -> Result<(), SyncError> {
+    match parent_now_utc {
+        Some(rev) => {
+            upsert_cfg(conn, ACCOUNT_PARENT_REV_KEY, &rev.to_string(), now_utc)?;
+            upsert_cfg(conn, ACCOUNT_REV_APPLIED_KEY, &rev.to_string(), now_utc)?;
+        }
+        None => {
+            conn.execute(
+                "DELETE FROM app_config WHERE key IN (?1, ?2)",
+                [ACCOUNT_PARENT_REV_KEY, ACCOUNT_REV_APPLIED_KEY],
+            )?;
+        }
+    }
+    Ok(())
+}
 
 /// S3-1 (lado do responsável): registra no diário a conta nova (ou `None` ao desconectar) para os
 /// filhos já pareados. Vai pela rede local e pela nuvem como qualquer entrada assinada. Devolve
@@ -1100,15 +1137,14 @@ pub fn apply_guardian_account_update(
     if !is_parental_child(conn) {
         return Ok(false);
     }
-    let applied_rev: i64 = conn
+    let parent_rev: Option<i64> = conn
         .query_row(
             "SELECT value FROM app_config WHERE key = ?1",
-            [ACCOUNT_REV_APPLIED_KEY],
+            [ACCOUNT_PARENT_REV_KEY],
             |r| r.get::<_, String>(0),
         )
         .optional()?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+        .and_then(|v| v.parse().ok());
     let mut stmt = conn.prepare(
         "SELECT r.payload_json FROM sync_journal_remote r
          JOIN paired_devices d ON d.device_id = r.device_id
@@ -1118,14 +1154,41 @@ pub fn apply_guardian_account_update(
     let rows = stmt.query_map([super::journal::PAYLOAD_CLOUD_ACCOUNT_UPDATE], |r| {
         r.get::<_, String>(0)
     })?;
-    let mut best: Option<(i64, Option<account::CloudAccount>)> = None;
-    for raw in rows.flatten() {
-        if let Ok(JournalPayload::CloudAccountUpdate { revision_utc, account }) =
-            serde_json::from_str::<JournalPayload>(&raw)
-        {
-            if revision_utc > applied_rev && best.as_ref().is_none_or(|(r, _)| revision_utc > *r) {
-                best = Some((revision_utc, account));
+    let updates: Vec<(i64, Option<account::CloudAccount>)> = rows
+        .flatten()
+        .filter_map(|raw| match serde_json::from_str::<JournalPayload>(&raw) {
+            Ok(JournalPayload::CloudAccountUpdate { revision_utc, account }) => {
+                Some((revision_utc, account))
             }
+            _ => None,
+        })
+        .collect();
+    let applied_rev: i64 = match parent_rev {
+        Some(rev) => rev,
+        None => {
+            // Compatibilidade com versões antigas que gravavam só `ACCOUNT_REV_APPLIED_KEY`:
+            // só considera a marca legada se ela corresponder a uma atualização real do responsável
+            // já aplicada no diário; se veio do relógio do filho no pareamento, não trava trocas.
+            let legacy_rev: i64 = conn
+                .query_row(
+                    "SELECT value FROM app_config WHERE key = ?1",
+                    [ACCOUNT_REV_APPLIED_KEY],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            if legacy_rev > 0 && updates.iter().any(|(r, _)| *r == legacy_rev) {
+                legacy_rev
+            } else {
+                0
+            }
+        }
+    };
+    let mut best: Option<(i64, Option<account::CloudAccount>)> = None;
+    for (revision_utc, account) in updates {
+        if revision_utc > applied_rev && best.as_ref().is_none_or(|(r, _)| revision_utc > *r) {
+            best = Some((revision_utc, account));
         }
     }
     let Some((rev, new_account)) = best else {
@@ -1145,11 +1208,8 @@ pub fn apply_guardian_account_update(
         }
     }
     clear_state(conn);
-    conn.execute(
-        "INSERT INTO app_config (key, value, updated_at_utc) VALUES (?1, ?2, ?3)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_utc = excluded.updated_at_utc",
-        rusqlite::params![ACCOUNT_REV_APPLIED_KEY, rev.to_string(), now_utc],
-    )?;
+    upsert_cfg(conn, ACCOUNT_PARENT_REV_KEY, &rev.to_string(), now_utc)?;
+    upsert_cfg(conn, ACCOUNT_REV_APPLIED_KEY, &rev.to_string(), now_utc)?;
     Ok(true)
 }
 

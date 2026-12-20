@@ -734,6 +734,18 @@ mod tests {
         let db_file = temp_dir.join("chronos-dev.db");
         crate::db::init_db(db_file.to_str().unwrap()).unwrap();
 
+        struct RuntimeClockReset;
+        impl Drop for RuntimeClockReset {
+            fn drop(&mut self) {
+                clear_runtime_offset();
+            }
+        }
+        // Fixa o relógio base ao meio-dia UTC (longe da meia-noite em UTC, BRT e JST)
+        // para que (now_before - 1800) não atravesse a meia-noite local antes do avanço.
+        const FIXED_NOON_UTC: i64 = 1_797_336_000; // 2026-12-15 12:00:00 UTC
+        set_runtime_offset(FIXED_NOON_UTC - system_now_secs());
+        let _clock_guard = RuntimeClockReset;
+
         let now_before = now_secs();
         {
             let conn = crate::db::get_conn().lock();

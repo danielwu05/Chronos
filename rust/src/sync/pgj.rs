@@ -64,6 +64,8 @@ pub struct ParentalInvite {
     #[serde(default)]
     pub cloud_account: Option<super::cloud::account::CloudAccount>,
     pub created_at_utc: i64,
+    #[serde(default)]
+    pub parent_now_utc: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -240,7 +242,7 @@ pub fn try_join_from_invite(
     set_cfg(&tx, "is_paired", "true", now_utc)?;
     set_cfg(&tx, "app_mode", "PARENTAL", now_utc)?;
     set_cfg(&tx, "device_role", "CHILD", now_utc)?;
-    set_cfg(&tx, super::cloud::ACCOUNT_REV_APPLIED_KEY, &now_utc.to_string(), now_utc)?;
+    super::cloud::record_pairing_account_revision(&tx, invite.parent_now_utc, now_utc)?;
     let _ = clear_left_parental_peer_hash(&tx, &parent_keys.x25519_public);
     // A chave nova é gravada ANTES do commit: se gravar falhar, nada do banco muda (aparelho nunca fica "meio").
     new_group.save_at(group_key_path)?;
@@ -472,6 +474,7 @@ mod tests {
             guardian_password_hash: "pbkdf2-sha256:1000:abcd:ef01".into(),
             cloud_account: None,
             created_at_utc: T,
+            parent_now_utc: Some(T),
         }
     }
 

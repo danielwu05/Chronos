@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:chronos_app/l10n/app_localizations.dart';
 import 'package:chronos_app/main.dart' show HomeScreen;
+import 'package:chronos_app/platform/linux_platform_services.dart';
+import 'package:chronos_app/platform/platform_services.dart';
 import 'package:chronos_app/services/app_profile.dart';
 import 'package:chronos_app/services/web_block_server.dart';
 import 'package:chronos_app/src/rust/api/simple.dart' show OnboardingStateDto;
@@ -16,11 +18,17 @@ void main() {
   setUpAll(() => RustLib.initMock(api: FakeRustLibApi()));
 
   setUp(() async {
+    PlatformServices.setTestOverride(
+      LinuxPlatformServices(
+        processRunner: (_, _) async => ProcessResult(0, 1, '', ''),
+      ),
+    );
     await WebBlockServer.stop();
     WebBlockServer.notifyPortBusyForTest = (_) async {};
   });
 
   tearDown(() async {
+    PlatformServices.setTestOverride(null);
     WebBlockServer.notifyPortBusyForTest = null;
     WebBlockServer.isDaemonHealthyForTest = null;
     await WebBlockServer.stop();

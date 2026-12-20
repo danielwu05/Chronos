@@ -4167,12 +4167,13 @@ Sink Input #2
     #[cfg(target_os = "linux")]
     impl SpawnGuard {
         fn spawn(mut cmd: std::process::Command) -> Self {
+            let prog = cmd.get_program().to_string_lossy().into_owned();
             let child = cmd
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
-                .expect("failed to spawn test process");
+                .unwrap_or_else(|e| panic!("failed to spawn test process '{prog}': {e}"));
             Self { child }
         }
 
@@ -4255,44 +4256,126 @@ Sink Input #2
     }
 
     #[cfg(target_os = "linux")]
+    fn resolve_bin(name: &str) -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let is_exec = |p: &std::path::Path| {
+            p.is_file()
+                && std::fs::metadata(p)
+                    .map(|m| m.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+        };
+        if let Some(paths) = std::env::var_os("PATH").filter(|v| !v.is_empty()) {
+            for dir in std::env::split_paths(&paths) {
+                let cand = dir.join(name);
+                if is_exec(&cand) {
+                    return Some(cand);
+                }
+            }
+            return None;
+        }
+        for dir in ["/usr/bin", "/bin"] {
+            let cand = std::path::Path::new(dir).join(name);
+            if is_exec(&cand) {
+                return Some(cand);
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn copy_executable(bin_name: &str, dest: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let src = resolve_bin(bin_name).unwrap_or_else(|| panic!("{bin_name} not found in PATH"));
+        std::fs::copy(&src, dest)
+            .unwrap_or_else(|e| panic!("failed to copy {} to {}: {e}", src.display(), dest.display()));
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("failed to chmod {}: {e}", dest.display()));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn create_exec_temp_dir(prefix: &str) -> TempDirGuard {
+        use std::os::unix::fs::PermissionsExt;
+        let mut bases = vec![std::env::temp_dir()];
+        if let Some(p) = std::env::var_os("CARGO_TARGET_TMPDIR").filter(|v| !v.is_empty()) {
+            bases.push(std::path::PathBuf::from(p));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                bases.push(parent.to_path_buf());
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            bases.push(std::path::PathBuf::from(home).join(".cache"));
+        }
+        let dir_name = format!("{prefix}_{}", std::process::id());
+        let sleep_src = resolve_bin("sleep").expect("sleep not found in PATH");
+        for base in bases {
+            let dir = base.join(&dir_name);
+            let _ = std::fs::remove_dir_all(&dir);
+            if std::fs::create_dir_all(&dir).is_err() {
+                continue;
+            }
+            let probe = dir.join(".exec_probe");
+            let can_exec = std::fs::copy(&sleep_src, &probe).is_ok()
+                && std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).is_ok()
+                && std::process::Command::new(&probe).arg("0").status().is_ok();
+            let _ = std::fs::remove_file(&probe);
+            if can_exec {
+                return TempDirGuard(dir);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        panic!("no writable executable temp directory found for {prefix}");
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn pkill_broad_1_real_processes_unique_target_vs_shell_args() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("chronos_pk_u1_{}", std::process::id()));
-        let _dir_guard = TempDirGuard(dir.clone());
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir_guard = create_exec_temp_dir("chronos_pk_u1");
+        let dir = &dir_guard.0;
+
+        let bash_bin = resolve_bin("bash").expect("bash not found in PATH");
+        let sh_bin = resolve_bin("sh").expect("sh not found in PATH");
+        let zsh_bin = resolve_bin("zsh");
 
         let target_name = unique_probe_name("qa-pk-");
         let target_bin = dir.join(&target_name);
-        std::fs::copy("/usr/bin/sleep", &target_bin).unwrap();
+        copy_executable("sleep", &target_bin);
         let target_path = target_bin.to_string_lossy().to_string();
 
-        // (a) + (b): unique target kills only the executable process, never bash/zsh with target only in args.
+        // (a) + (b): unique target kills only the executable process, never shells with target only in args.
         let mut target_direct = SpawnGuard::spawn({
             let mut c = std::process::Command::new(&target_bin);
             c.arg("30");
             c
         });
         let mut bash_with_child = SpawnGuard::spawn({
-            let mut c = std::process::Command::new("/usr/bin/bash");
-            c.args(["-c", &format!("echo; {} 30; read", target_path)]);
+            let mut c = std::process::Command::new(&bash_bin);
+            c.args(["-c", &format!("echo; {} 30; read _r", target_path)]);
             c
         });
         let mut bash_arg_only = SpawnGuard::spawn({
-            let mut c = std::process::Command::new("/usr/bin/bash");
-            c.args(["-c", &format!("echo {target_name}; read")]);
+            let mut c = std::process::Command::new(&bash_bin);
+            c.args(["-c", &format!("echo {target_name}; read _r")]);
             c
         });
         let mut bash_lc_arg = SpawnGuard::spawn({
-            let mut c = std::process::Command::new("/usr/bin/bash");
-            c.args(["-lc", &format!("echo {target_path}; read")]);
+            let mut c = std::process::Command::new(&bash_bin);
+            c.args(["-lc", &format!("echo {target_path}; read _r")]);
             c
         });
-        let mut zsh_arg_only = SpawnGuard::spawn({
-            let mut c = std::process::Command::new("/usr/bin/zsh");
-            c.args(["-c", &format!("echo {target_name}; read")]);
+        let mut sh_arg_only = SpawnGuard::spawn({
+            let mut c = std::process::Command::new(&sh_bin);
+            c.args(["-c", &format!("echo {target_name}; read _r")]);
             c
+        });
+        let mut zsh_arg_only = zsh_bin.map(|zsh| {
+            SpawnGuard::spawn({
+                let mut c = std::process::Command::new(zsh);
+                c.args(["-c", &format!("echo {target_name}; read _r")]);
+                c
+            })
         });
 
         std::thread::sleep(std::time::Duration::from_millis(120));
@@ -4300,7 +4383,10 @@ Sink Input #2
         assert!(bash_with_child.is_alive());
         assert!(bash_arg_only.is_alive());
         assert!(bash_lc_arg.is_alive());
-        assert!(zsh_arg_only.is_alive());
+        assert!(sh_arg_only.is_alive());
+        if let Some(ref mut zsh) = zsh_arg_only {
+            assert!(zsh.is_alive());
+        }
 
         let mut detector = ActivityDetector::new();
         detector.kill_processes(&target_name);
@@ -4320,9 +4406,15 @@ Sink Input #2
             "(a) alvo unico nao pode encerrar bash -lc com alvo nos argumentos"
         );
         assert!(
-            zsh_arg_only.is_alive(),
-            "(a) alvo unico nao pode encerrar zsh com alvo apenas nos argumentos"
+            sh_arg_only.is_alive(),
+            "(a) alvo unico nao pode encerrar sh com alvo apenas nos argumentos"
         );
+        if let Some(ref mut zsh) = zsh_arg_only {
+            assert!(
+                zsh.is_alive(),
+                "(a) alvo unico nao pode encerrar zsh com alvo apenas nos argumentos"
+            );
+        }
 
         // (e) Full path target kills the executable and preserves shells mentioning the path.
         let mut target_full = SpawnGuard::spawn({
@@ -4331,8 +4423,8 @@ Sink Input #2
             c
         });
         let mut bash_full_arg = SpawnGuard::spawn({
-            let mut c = std::process::Command::new("/usr/bin/bash");
-            c.args(["-c", &format!("echo {target_path}; read")]);
+            let mut c = std::process::Command::new(&bash_bin);
+            c.args(["-c", &format!("echo {target_path}; read _r")]);
             c
         });
         std::thread::sleep(std::time::Duration::from_millis(120));
@@ -4351,19 +4443,18 @@ Sink Input #2
     #[test]
     fn pkill_broad_2_exact_unique_vs_superstring_no_broad_kill() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("chronos_pk_u2_{}", std::process::id()));
-        let _dir_guard = TempDirGuard(dir.clone());
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir_guard = create_exec_temp_dir("chronos_pk_u2");
+        let dir = &dir_guard.0;
+        let bash_bin = resolve_bin("bash").expect("bash not found in PATH");
 
         // Unique short name (`qpk<4hex>`) and a superstring (`baqpk<4hex>`), analogous to `sh` vs `bash`.
         let exact_name = unique_probe_name("qpk");
         let super_name = format!("ba{exact_name}");
         let exact_bin = dir.join(&exact_name);
         let super_bin = dir.join(&super_name);
-        std::fs::copy("/usr/bin/sleep", &exact_bin).unwrap();
+        copy_executable("sleep", &exact_bin);
         // Distinct executable binary so `is_renamed_copy` does not treat it as a copy of `exact_bin`.
-        std::fs::copy("/usr/bin/cat", &super_bin).unwrap();
+        copy_executable("cat", &super_bin);
 
         let mut exact_proc = SpawnGuard::spawn({
             let mut c = std::process::Command::new(&exact_bin);
@@ -4372,8 +4463,8 @@ Sink Input #2
         });
         let mut super_proc = SpawnGuard::spawn(std::process::Command::new(&super_bin));
         let mut bash_with_arg = SpawnGuard::spawn({
-            let mut c = std::process::Command::new("/usr/bin/bash");
-            c.args(["-c", &format!("echo {exact_name}; read")]);
+            let mut c = std::process::Command::new(&bash_bin);
+            c.args(["-c", &format!("echo {exact_name}; read _r")]);
             c
         });
 
@@ -4400,17 +4491,15 @@ Sink Input #2
     #[test]
     fn pkill_broad_3_chronos_match_read_only_without_killing() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("chronos_pk_u3_{}", std::process::id()));
-        let _dir_guard = TempDirGuard(dir.clone());
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir_guard = create_exec_temp_dir("chronos_pk_u3");
+        let dir = &dir_guard.0;
 
         // Read-only check with `is_process_running` (never calls kill): a `chronos_*` process
         // must NEVER match `process_matches_target`, even when the target explicitly names it.
         // Nome EXATO de um executável do Chronos (SELF-PREFIX 12/12: o prefixo genérico `chronos_` não protege mais).
         let fake_chronos_name = "chronos_setup".to_string();
         let fake_chronos_bin = dir.join(&fake_chronos_name);
-        std::fs::copy("/usr/bin/sleep", &fake_chronos_bin).unwrap();
+        copy_executable("sleep", &fake_chronos_bin);
         let _fake_chronos = SpawnGuard::spawn({
             let mut c = std::process::Command::new(&fake_chronos_bin);
             c.arg("30");

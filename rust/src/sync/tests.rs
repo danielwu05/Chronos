@@ -2448,7 +2448,7 @@ fn s3_1_guardian_cloud_account_updates_reach_already_paired_child() {
     set_cfg(&child, "device_id", "DEV-CHILD");
     set_cfg(&child, "app_mode", "PARENTAL");
     set_cfg(&child, "device_role", "CHILD");
-    set_cfg(&child, crate::sync::cloud::ACCOUNT_REV_APPLIED_KEY, "1000"); // pareado em t=1000
+    set_cfg(&child, crate::sync::cloud::ACCOUNT_PARENT_REV_KEY, "1000"); // pareado em t=1000 (relógio do pai)
     register_paired_device(&child, "DEV-PARENT", "Pai", "PARENT", &parent_keys.public_keys(), 1000)
         .unwrap();
     register_paired_device(&child, "DEV-SIB", "Irmão", "CHILD", &sibling_keys.public_keys(), 1000)

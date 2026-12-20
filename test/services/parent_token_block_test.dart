@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:chronos_app/platform/linux_platform_services.dart';
+import 'package:chronos_app/platform/platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart';
 import 'package:chronos_app/main.dart' show HomeScreen, homeTabNotifier;
 import 'package:chronos_app/services/app_profile.dart';
@@ -196,6 +198,11 @@ void main() {
   });
 
   setUp(() {
+    PlatformServices.setTestOverride(
+      LinuxPlatformServices(
+        processRunner: (_, _) async => ProcessResult(0, 1, '', ''),
+      ),
+    );
     fakeApi.guardianManagedIds = const ['yt_parent'];
     prevOverrides = HttpOverrides.current;
     HttpOverrides.global = null;
@@ -203,6 +210,7 @@ void main() {
   });
 
   tearDown(() async {
+    PlatformServices.setTestOverride(null);
     client.close(force: true);
     HttpOverrides.global = prevOverrides;
     ChronosProfile.isDevOverride = null;

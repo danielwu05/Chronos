@@ -242,7 +242,7 @@ class LinuxPlatformServices extends PlatformServices {
   Future<bool> isDoNotDisturbOn() async {
     Future<String> out(String exe, List<String> args) async {
       try {
-        final r = await Process.run(exe, args).timeout(const Duration(seconds: 2));
+        final r = await _runProcess(exe, args).timeout(const Duration(seconds: 2));
         return r.exitCode == 0 ? r.stdout.toString().trim().toLowerCase() : '';
       } catch (_) {
         return '';

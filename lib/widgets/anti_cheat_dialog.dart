@@ -1021,7 +1021,10 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                 ),
               ),
               IconButton(
-                icon: ChronosIcon(ChronosGlyph.close, color: context.tokens.mutedText),
+                icon: Semantics(
+                  label: tr.fechar,
+                  child: ChronosIcon(ChronosGlyph.close, color: context.tokens.mutedText),
+                ),
                 onPressed: () => Navigator.of(context).pop(),
               ),
             ],
@@ -1400,8 +1403,7 @@ class _AntiCheatDialogState extends State<AntiCheatDialog> {
                           color: context.tokens.text,
                         ),
                         decoration: InputDecoration(
-                          hintText: tr.comeceADigitarOTextoAqui,
-                          hintStyle: TextStyle(color: context.tokens.mutedText),
+                          labelText: tr.comeceADigitarOTextoAqui,
                           filled: true,
                           fillColor: context.tokens.mutedBg,
                           border: OutlineInputBorder(

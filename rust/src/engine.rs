@@ -5456,6 +5456,12 @@ pub fn save_rule_scoped(
     schedule_json: Option<&str>,
     child_scope: Option<&[String]>,
 ) -> Result<(), String> {
+    if display_name.trim().is_empty() {
+        return Err("Informe um nome para a regra.".to_string());
+    }
+    if daily_quota_seconds > 86_400 || weekend_quota_seconds.is_some_and(|w| w > 86_400) {
+        return Err("A cota diária não pode ultrapassar 24 horas (86400 s).".to_string());
+    }
     if pattern.trim().is_empty() {
         return Err("Informe pelo menos um alvo válido.".to_string());
     }
@@ -5612,6 +5618,26 @@ pub fn save_rule_on_conn_scoped(
     now: i64,
     child_scope: Option<&[String]>,
 ) -> Result<(), String> {
+    let trimmed_name = display_name.trim();
+    if trimmed_name.is_empty() {
+        return Err("Informe um nome para a regra.".to_string());
+    }
+    if daily_quota_seconds > 86_400 || weekend_quota_seconds.is_some_and(|w| w > 86_400) {
+        return Err("A cota diária não pode ultrapassar 24 horas (86400 s).".to_string());
+    }
+    let norm_name = trimmed_name.to_lowercase();
+    let mut name_stmt = conn
+        .prepare("SELECT COALESCE(display_name, '') FROM rules WHERE entity_id != ?1")
+        .map_err(|e| e.to_string())?;
+    let dup_exists = name_stmt
+        .query_map([entity_id], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .any(|existing_name| existing_name.trim().to_lowercase() == norm_name);
+    if dup_exists {
+        return Err(format!("Já existe outra regra com o nome \"{trimmed_name}\"."));
+    }
+
     let prev_quotas: Option<(i64, Option<i64>)> = conn
         .query_row(
             "SELECT daily_quota_seconds, weekend_quota_seconds FROM rules WHERE entity_id = ?1",

@@ -834,6 +834,7 @@ async fn publish_parental_invite(
         guardian_password_hash: req.guardian_password_hash.clone(),
         cloud_account: req.cloud_account.clone(),
         created_at_utc: now_utc,
+        parent_now_utc: req.parent_now_utc,
     };
     let Ok(blob) = super::pgj::seal_invite(old_group, local_keys, &invite) else { return };
     let file = super::pgj::invite_file(&local_id);
@@ -989,6 +990,7 @@ pub async fn pair_with_child_over_tcp(
         )
         .ok()
         .flatten();
+        req.parent_now_utc = Some(now_utc);
         let client_nonce = req.client_nonce;
 
         noise_send_message(&mut stream, &mut transport, &WireMessage::PairInit(req)).await?;

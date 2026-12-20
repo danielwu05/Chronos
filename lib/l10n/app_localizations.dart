@@ -9170,6 +9170,18 @@ abstract class AppLocalizations {
   /// In pt, this message translates to:
   /// **'Ver pedido'**
   String get verPedido;
+
+  /// No description provided for @erroNomeRegraVazio.
+  ///
+  /// In pt, this message translates to:
+  /// **'Informe um nome para a regra.'**
+  String get erroNomeRegraVazio;
+
+  /// No description provided for @erroNomeRegraDuplicado.
+  ///
+  /// In pt, this message translates to:
+  /// **'Já existe outra regra com esse nome.'**
+  String get erroNomeRegraDuplicado;
 }
 
 class _AppLocalizationsDelegate

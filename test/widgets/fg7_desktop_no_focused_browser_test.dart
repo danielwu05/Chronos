@@ -1,4 +1,8 @@
+import 'dart:io';
+
 import 'package:chronos_app/l10n/app_localizations.dart';
+import 'package:chronos_app/platform/linux_platform_services.dart';
+import 'package:chronos_app/platform/platform_services.dart';
 import 'package:chronos_app/services/app_locale.dart' show appLocale;
 import 'package:chronos_app/main.dart' show HomeScreen;
 import 'package:chronos_app/src/rust/api/adult.dart';
@@ -95,8 +99,18 @@ Future<void> _pumpGeneralSettings(
 void main() {
   setUpAll(() => RustLib.initMock(api: FakeRustLibApi()));
   // O código usa o `tr` global (appLocale); o teste confere textos em pt.
-  setUp(() => appLocale.value = const Locale('pt'));
-  tearDown(() => appLocale.value = const Locale('en'));
+  setUp(() {
+    appLocale.value = const Locale('pt');
+    PlatformServices.setTestOverride(
+      LinuxPlatformServices(
+        processRunner: (_, _) async => ProcessResult(0, 1, '', ''),
+      ),
+    );
+  });
+  tearDown(() {
+    PlatformServices.setTestOverride(null);
+    appLocale.value = const Locale('en');
+  });
 
   for (final desktopPlatform in const [TargetPlatform.windows, TargetPlatform.linux]) {
     final platformLabel = desktopPlatform.name;

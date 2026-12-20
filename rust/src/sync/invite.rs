@@ -835,7 +835,7 @@ pub fn child_apply_response(
     set_local_cfg(&tx, "is_paired", "true", now_utc)?;
     set_local_cfg(&tx, "app_mode", "PARENTAL", now_utc)?;
     set_local_cfg(&tx, "device_role", if as_guardian { "PARENT" } else { "CHILD" }, now_utc)?;
-    set_local_cfg(&tx, super::cloud::ACCOUNT_REV_APPLIED_KEY, &now_utc.to_string(), now_utc)?;
+    super::cloud::record_pairing_account_revision(&tx, Some(answer.created_at_utc), now_utc)?;
     tx.execute("DELETE FROM app_config WHERE key = ?1", [CFG_CHILD_PENDING])?;
     let _ = clear_left_parental_peer_hash(&tx, &parent_x);
     // A chave nova é gravada ANTES do commit: se gravar falhar, nada do banco muda.
@@ -861,6 +861,7 @@ pub fn child_apply_response(
         guardian_password_hash: answer.guardian_password_hash.clone(),
         cloud_account: Some(p.cloud_account.clone()),
         created_at_utc: now_utc,
+        parent_now_utc: Some(answer.created_at_utc),
     };
     Ok(ChildOutcome::Joined(Box::new(JoinedInfo {
         parental_invite,

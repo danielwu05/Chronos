@@ -16,7 +16,15 @@ void main() {
   HttpOverrides? prevOverrides;
 
   setUpAll(() async {
-    const libPath = 'rust/target/debug/librust_lib_chronos_app.so';
+    final libPath = Platform.isWindows
+        ? 'rust/target/debug/rust_lib_chronos_app.dll'
+        : 'rust/target/debug/librust_lib_chronos_app.so';
+    if (!File(libPath).existsSync()) {
+      fail(
+        'Biblioteca nativa ausente: $libPath. '
+        'Rode `cargo build --manifest-path rust/Cargo.toml --lib` antes de `flutter test`.',
+      );
+    }
     await RustLib.init(externalLibrary: ExternalLibrary.open(libPath));
     setChronosProfile(dev: true);
     tmpDir = Directory.systemTemp.createTempSync('chronos_match1_dart_');

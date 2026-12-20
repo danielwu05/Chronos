@@ -382,6 +382,9 @@ mod tests {
         assert!(name.is_some());
         assert_eq!(apply_holiday_quota("other", 3600), (3600, None));
 
+        // Clear today's custom holiday so fixed-date `upcoming((2026, 12, 20), 2)`
+        // does not collide when the test runs on 2026-12-20..2026-12-25 (`upcoming` is inclusive).
+        save_custom_holidays(BTreeMap::new(), false).unwrap();
         let up = upcoming((2026, 12, 20), 2);
         assert_eq!(up[0].0, "2026-12-25");
 

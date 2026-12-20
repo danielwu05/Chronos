@@ -5243,6 +5243,21 @@ mod tests {
         assert!(db::init_db(db_file.to_str().unwrap()).is_ok());
         db::set_primary_language("pt-BR").unwrap();
 
+        struct RuntimeClockReset;
+        impl Drop for RuntimeClockReset {
+            fn drop(&mut self) {
+                crate::trusted_time::clear_runtime_offset();
+            }
+        }
+        // Fixa o relógio base ao meio-dia UTC (longe da meia-noite em UTC, BRT e JST)
+        // para que (now - 6600) pertença ao mesmo dia local que `now`.
+        const FIXED_NOON_UTC: i64 = 1_797_336_000; // 2026-12-15 12:00:00 UTC
+        let dev_off = crate::trusted_time::dev_time_offset_secs();
+        crate::trusted_time::set_runtime_offset(
+            FIXED_NOON_UTC - crate::trusted_time::system_now_secs() - dev_off,
+        );
+        let _clock_guard = RuntimeClockReset;
+
         let now = crate::trusted_time::now_secs();
         crate::engine::save_rule(
             "reddit",

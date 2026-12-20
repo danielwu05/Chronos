@@ -1243,7 +1243,9 @@ class AndroidEnforcementService {
       return;
     }
 
-    if (await _applyFilterGuardForBrowserSite(host)) {
+    final originalUrl = resolveOriginalBlockedUrl(rawUrlOrHost, host);
+
+    if (await _applyFilterGuardForBrowserSite(host, originalUrl: originalUrl)) {
       await _syncPillOverlay();
       return;
     }
@@ -1254,7 +1256,7 @@ class AndroidEnforcementService {
       'entity=${decision.matchedEntityId} reason=${decision.reason} '
       'breath=${decision.requiresBreath} rem=${decision.remainingSeconds}',
     );
-    await _applySiteDecision(host, decision);
+    await _applySiteDecision(host, decision, originalUrl: originalUrl);
     await _syncPillOverlay();
   }
 
@@ -1490,7 +1492,11 @@ class AndroidEnforcementService {
     }
   }
 
-  Future<void> _applySiteDecision(String host, ForegroundDecisionDto decision) async {
+  Future<void> _applySiteDecision(
+    String host,
+    ForegroundDecisionDto decision, {
+    String? originalUrl,
+  }) async {
     _currentSiteHasActiveRule = !decision.isWhitelisted && decision.matchedEntityId != null;
     _isCurrentSiteBlocked = decision.isBlocked;
     _lastSitePillCandidate = _candidateFromDecision(
@@ -1511,7 +1517,7 @@ class AndroidEnforcementService {
       _lastDismissedSiteTime = null;
       _clearActiveBreath();
       _emitSessionNotifications(identity: host, decision: decision, isSite: true);
-      if (await _navigateToBlockedPage(host, decision)) {
+      if (await _navigateToBlockedPage(host, decision, originalUrl: originalUrl)) {
         return;
       }
       // A-TABS: se o usuário saiu da página (ex.: abriu lista de abas/histórico/menu)
@@ -1558,7 +1564,11 @@ class AndroidEnforcementService {
   /// BLOCK-PAGE: a aba do site bloqueado vai para a página `/blocked` do servidor local, sem
   /// abrir a tela de bloqueio do Chronos. A tentativa conta uma vez a cada 10 s por site
   /// (voltar e cair de novo no site não é tentativa nova). `false` → caller usa a tela.
-  Future<bool> _navigateToBlockedPage(String host, ForegroundDecisionDto decision) async {
+  Future<bool> _navigateToBlockedPage(
+    String host,
+    ForegroundDecisionDto decision, {
+    String? originalUrl,
+  }) async {
     final pkg = _currentPackageName;
     if (pkg == null || !isBrowserPackage(pkg)) {
       debugPrint('[SITE] nav_blocked skip host=$host reason=not_browser pkg=$pkg');
@@ -1584,6 +1594,7 @@ class AndroidEnforcementService {
       entityId: entity,
       host: host,
       reason: blockReason,
+      originalUrl: originalUrl,
     );
     final ok = await _platform.navigateBrowserTo(packageName: pkg, url: url);
     debugPrint('[SITE] nav_blocked host=$host pkg=$pkg ok=$ok onBlockFor=$_onBlockPageForHost url=$url');
@@ -1610,19 +1621,36 @@ class AndroidEnforcementService {
     return true;
   }
 
+  /// Preserves an explicit `http://` or `https://` scheme from the observed URL
+  /// when available, falling back to `https://$host` when only a bare host was seen.
+  @visibleForTesting
+  static String resolveOriginalBlockedUrl(String? rawUrlOrHost, String host) {
+    final trimmed = (rawUrlOrHost ?? '').trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty) {
+      return trimmed;
+    }
+    return 'https://$host';
+  }
+
   @visibleForTesting
   static String blockedPageUrl({
     required int port,
     required String entityId,
     required String host,
     String? reason,
-  }) =>
-      'http://127.0.0.1:$port/blocked'
-      '?entity=${Uri.encodeQueryComponent(entityId)}'
-      '&site=${Uri.encodeQueryComponent(host)}'
-      '${(reason != null && reason.isNotEmpty) ? '&reason=${Uri.encodeQueryComponent(reason)}' : ''}'
-      '&url=${Uri.encodeQueryComponent('https://$host')}'
-      '&via=nav';
+    String? originalUrl,
+  }) {
+    final targetUrl = resolveOriginalBlockedUrl(originalUrl, host);
+    return 'http://127.0.0.1:$port/blocked'
+        '?entity=${Uri.encodeQueryComponent(entityId)}'
+        '&site=${Uri.encodeQueryComponent(host)}'
+        '${(reason != null && reason.isNotEmpty) ? '&reason=${Uri.encodeQueryComponent(reason)}' : ''}'
+        '&url=${Uri.encodeQueryComponent(targetUrl)}'
+        '&via=nav';
+  }
 
   Future<void> _showDecisionBlockScreen({
     required String identity,
@@ -1984,7 +2012,10 @@ class AndroidEnforcementService {
     return true;
   }
 
-  Future<bool> _applyFilterGuardForBrowserSite(String host) async {
+  Future<bool> _applyFilterGuardForBrowserSite(
+    String host, {
+    String? originalUrl,
+  }) async {
     final pkg = _currentPackageName ?? '';
     final browserFamily = browserFamilyForPackage(pkg);
     final extConnected = browserFamily != null && _isBrowserExtensionConnected(browserFamily);
@@ -2029,7 +2060,11 @@ class AndroidEnforcementService {
     _isCurrentSiteBlocked = true;
     _lastSiteTickSec = null;
 
-    if (await _navigateFilterGuardToBlockedPage(host, guard)) {
+    if (await _navigateFilterGuardToBlockedPage(
+      host,
+      guard,
+      originalUrl: originalUrl,
+    )) {
       return true;
     }
     if (_currentSiteHost != host || !isBrowserPackage(_currentPackageName)) {
@@ -2050,8 +2085,9 @@ class AndroidEnforcementService {
 
   Future<bool> _navigateFilterGuardToBlockedPage(
     String host,
-    FilterGuardDecisionDto guard,
-  ) async {
+    FilterGuardDecisionDto guard, {
+    String? originalUrl,
+  }) async {
     final pkg = _currentPackageName;
     if (pkg == null || !isBrowserPackage(pkg)) {
       debugPrint('[SITE] guard_nav skip host=$host reason=not_browser pkg=$pkg');
@@ -2072,6 +2108,7 @@ class AndroidEnforcementService {
       return true;
     }
     final svcName = guard.serviceName.trim().isNotEmpty ? guard.serviceName.trim() : guard.serviceId;
+    final targetUrl = resolveOriginalBlockedUrl(originalUrl, host);
     final url = guard.blockedUrl.trim().isNotEmpty
         ? guard.blockedUrl.trim()
         : 'http://127.0.0.1:${ChronosProfile.apiPort}/blocked'
@@ -2079,7 +2116,7 @@ class AndroidEnforcementService {
             '&reason=filter_unsupported'
             '&site=${Uri.encodeQueryComponent(host)}'
             '&rule=${Uri.encodeQueryComponent(svcName)}'
-            '&url=${Uri.encodeQueryComponent('https://$host')}';
+            '&url=${Uri.encodeQueryComponent(targetUrl)}';
     final ok = await _platform.navigateBrowserTo(packageName: pkg, url: url);
     debugPrint('[SITE] guard_nav host=$host pkg=$pkg ok=$ok url=$url');
     if (!ok) {
