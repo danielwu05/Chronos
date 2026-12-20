@@ -155,8 +155,13 @@ fi
 EXPORT_DIR="$(mktemp -d)"
 BUILD_CTX=""
 cleanup_tmp() {
-  [ -n "$EXPORT_DIR" ] && rm -rf "$EXPORT_DIR"
-  [ -n "$BUILD_CTX" ] && rm -rf "$BUILD_CTX"
+  if [ -n "$EXPORT_DIR" ]; then
+    rm -rf "$EXPORT_DIR"
+  fi
+  if [ -n "$BUILD_CTX" ]; then
+    rm -rf "$BUILD_CTX"
+  fi
+  return 0
 }
 trap cleanup_tmp EXIT
 

@@ -136,6 +136,46 @@ if [ "$g1_ok" -eq 1 ] && [ "$g_dirty_req_ok" -eq 1 ] && [ "$g_dirty_warn_ok" -eq
 fi
 report_case "g" "$g_ok" "--require-clean (suja!=0, limpa=0) e sem opção com suja (0 + aviso)"
 
+# h) cleanup_tmp de scripts/pre-tag-check.sh preserva rc de saída
+PRE_TAG_SCRIPT="$ROOT/scripts/pre-tag-check.sh"
+h_fn="$(sed -n '/^cleanup_tmp()/,/^}/p' "$PRE_TAG_SCRIPT")"
+
+h_run() {
+  local rc_in="$1"
+  local exp_dir="$2"
+  local ctx_dir="$3"
+  bash -c "
+    set -euo pipefail
+    EXPORT_DIR='$exp_dir'
+    BUILD_CTX='$ctx_dir'
+    $h_fn
+    trap cleanup_tmp EXIT
+    exit $rc_in
+  " >/dev/null 2>&1
+}
+
+h1_exp="$WORK/h1_exp"
+mkdir -p "$h1_exp"
+h1_rc=0
+h_run 0 "$h1_exp" "" || h1_rc=$?
+
+h2_exp="$WORK/h2_exp"
+h2_ctx="$WORK/h2_ctx"
+mkdir -p "$h2_exp" "$h2_ctx"
+h2_rc=0
+h_run 0 "$h2_exp" "$h2_ctx" || h2_rc=$?
+
+h3_exp="$WORK/h3_exp"
+mkdir -p "$h3_exp"
+h3_rc=0
+h_run 3 "$h3_exp" "" || h3_rc=$?
+
+h_ok=0
+if [ "$h1_rc" -eq 0 ] && [ "$h2_rc" -eq 0 ] && [ ! -e "$h2_ctx" ] && [ "$h3_rc" -eq 3 ]; then
+  h_ok=1
+fi
+report_case "h" "$h_ok" "cleanup_tmp preserva rc (0 vazio, 0 com pasta apagada, 3)"
+
 TOTAL=$((PASS + FAIL))
 echo "TOTAL: $PASS/$TOTAL PASS ($FAIL FAIL)"
 [ "$FAIL" -eq 0 ]
