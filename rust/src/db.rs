@@ -3924,6 +3924,41 @@ mod tests {
     #[test]
     fn e2_6_start_fresh_database_archives_corrupt_creates_new_keeps_bak() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct ClearProtEnvGuard {
+            prev_vault: Option<std::ffi::OsString>,
+            prev_prog_data: Option<std::ffi::OsString>,
+            prev_dev: bool,
+        }
+        impl Drop for ClearProtEnvGuard {
+            fn drop(&mut self) {
+                crate::profile::set_dev(self.prev_dev);
+                match &self.prev_vault {
+                    Some(v) => unsafe { std::env::set_var("CHRONOS_VAULT_DIR", v) },
+                    None => unsafe { std::env::remove_var("CHRONOS_VAULT_DIR") },
+                }
+                match &self.prev_prog_data {
+                    Some(v) => unsafe { std::env::set_var("CHRONOS_PROGRAM_DATA_DIR", v) },
+                    None => unsafe { std::env::remove_var("CHRONOS_PROGRAM_DATA_DIR") },
+                }
+            }
+        }
+        let _env_guard = ClearProtEnvGuard {
+            prev_vault: std::env::var_os("CHRONOS_VAULT_DIR"),
+            prev_prog_data: std::env::var_os("CHRONOS_PROGRAM_DATA_DIR"),
+            prev_dev: crate::profile::is_dev(),
+        };
+        crate::profile::set_dev(false);
+        unsafe { std::env::remove_var("CHRONOS_VAULT_DIR") };
+        unsafe { std::env::remove_var("CHRONOS_PROGRAM_DATA_DIR") };
+        let _pipe_guard = crate::platform::windows::guard::GuardPipeQueryGuard::set(Ok(
+            crate::platform::windows::guard::GuardStatusPayload {
+                running: true,
+                anti_cheat_active: false,
+                anti_cheat_mode: Some("OFF".to_string()),
+                ..Default::default()
+            },
+        ));
+
         let dir = make_temp_test_dir("e2_t6");
         let db_file = dir.join("chronos.db");
         let (bak, bak1) = backup_paths_for(&db_file);

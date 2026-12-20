@@ -920,14 +920,50 @@ pub fn protection_state_in_guard_at(store_dir: &Path, now_utc: i64) -> String {
     }
 }
 
+#[cfg(test)]
+static GUARD_PIPE_QUERY_OVERRIDE: parking_lot::Mutex<Option<Result<GuardStatusPayload, String>>> =
+    parking_lot::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) struct GuardPipeQueryGuard {
+    prev: Option<Result<GuardStatusPayload, String>>,
+}
+
+#[cfg(test)]
+impl GuardPipeQueryGuard {
+    pub(crate) fn set(result: Result<GuardStatusPayload, String>) -> Self {
+        let mut slot = GUARD_PIPE_QUERY_OVERRIDE.lock();
+        let prev = slot.replace(result);
+        Self { prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for GuardPipeQueryGuard {
+    fn drop(&mut self) {
+        *GUARD_PIPE_QUERY_OVERRIDE.lock() = self.prev.take();
+    }
+}
+
+fn guard_pipe_query() -> Result<GuardStatusPayload, String> {
+    #[cfg(test)]
+    if let Some(res) = GUARD_PIPE_QUERY_OVERRIDE.lock().clone() {
+        return res;
+    }
+    guard_status()
+}
+
 pub fn protection_state_outside_db() -> String {
     if crate::profile::is_dev() {
         return "none".to_string();
     }
     if is_in_guard_process() {
-        return protection_state_in_guard_at(&windows_program_data_dir(), crate::trusted_time::system_now_secs());
+        return protection_state_in_guard_at(
+            &windows_program_data_dir(),
+            crate::trusted_time::system_now_secs(),
+        );
     }
-    match guard_status() {
+    match guard_pipe_query() {
         Ok(status) => {
             protection_state_from_guard_status(&status, crate::trusted_time::system_now_secs())
         }
@@ -3093,6 +3129,70 @@ pub trait GuardEnv {
     }
 }
 
+#[cfg(test)]
+static USERS_ROOT_OVERRIDE: parking_lot::Mutex<Option<PathBuf>> = parking_lot::Mutex::new(None);
+#[cfg(test)]
+static USER_PROFILE_OVERRIDE: parking_lot::Mutex<Option<Option<PathBuf>>> =
+    parking_lot::Mutex::new(None);
+#[cfg(test)]
+static LOCAL_APP_DATA_OVERRIDE: parking_lot::Mutex<Option<Option<PathBuf>>> =
+    parking_lot::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) struct DbRootsGuard {
+    prev_users_root: Option<PathBuf>,
+    prev_user_profile: Option<Option<PathBuf>>,
+    prev_local_app_data: Option<Option<PathBuf>>,
+}
+
+#[cfg(test)]
+impl DbRootsGuard {
+    pub(crate) fn isolated_empty(users_dir: &Path) -> Self {
+        let prev_users_root = USERS_ROOT_OVERRIDE.lock().replace(users_dir.to_path_buf());
+        let prev_user_profile = USER_PROFILE_OVERRIDE.lock().replace(None);
+        let prev_local_app_data = LOCAL_APP_DATA_OVERRIDE.lock().replace(None);
+        Self {
+            prev_users_root,
+            prev_user_profile,
+            prev_local_app_data,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for DbRootsGuard {
+    fn drop(&mut self) {
+        *USERS_ROOT_OVERRIDE.lock() = self.prev_users_root.take();
+        *USER_PROFILE_OVERRIDE.lock() = self.prev_user_profile.take();
+        *LOCAL_APP_DATA_OVERRIDE.lock() = self.prev_local_app_data.take();
+    }
+}
+
+fn users_root() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = USERS_ROOT_OVERRIDE.lock().clone() {
+        return dir;
+    }
+    let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    PathBuf::from(&sys_drive).join("Users")
+}
+
+fn env_user_profile_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(over) = USER_PROFILE_OVERRIDE.lock().clone() {
+        return over;
+    }
+    std::env::var("USERPROFILE").ok().map(PathBuf::from)
+}
+
+fn env_local_app_data_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(over) = LOCAL_APP_DATA_OVERRIDE.lock().clone() {
+        return over;
+    }
+    std::env::var("LOCALAPPDATA").ok().map(PathBuf::from)
+}
+
 pub(crate) fn candidate_db_paths_from_store(store_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut push_unique = |p: PathBuf| {
@@ -3112,8 +3212,7 @@ pub(crate) fn candidate_db_paths_from_store(store_dir: &Path) -> Vec<PathBuf> {
         }
     }
     push_unique(store_dir.join("chronos.db"));
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let base = PathBuf::from(profile);
+    if let Some(base) = env_user_profile_dir() {
         push_unique(base.join("Documents").join("chronos.db"));
         push_unique(
             base.join("AppData")
@@ -3122,11 +3221,10 @@ pub(crate) fn candidate_db_paths_from_store(store_dir: &Path) -> Vec<PathBuf> {
                 .join("chronos.db"),
         );
     }
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        push_unique(PathBuf::from(local).join("Chronos").join("chronos.db"));
+    if let Some(local) = env_local_app_data_dir() {
+        push_unique(local.join("Chronos").join("chronos.db"));
     }
-    let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
-    let users_dir = PathBuf::from(&sys_drive).join("Users");
+    let users_dir = users_root();
     if let Ok(entries) = std::fs::read_dir(users_dir) {
         for entry in entries.flatten() {
             let u = entry.path();
@@ -6380,6 +6478,7 @@ mod tests {
 
     #[test]
     fn uninstall_decision_function_covers_active_inactive_and_unreadable_fail_closed() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Pure decision function: active and unreadable states MUST be refused.
         let active = AntiCheatUninstallState::Active {
             mode: "CHALLENGE".to_string(),
@@ -6414,6 +6513,10 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("chronos_win_w4a_store_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
+        let empty_users = crate::platform::windows::admin_contract::tests::TempDirGuard::new(
+            "chronos_w4a_empty_users",
+        );
+        let _roots = DbRootsGuard::isolated_empty(empty_users.path());
 
         // 1. Clean store_dir with no DB or guard.conf (e.g. never installed/created)
         let clean_state = check_uninstall_anti_cheat_from_store_dir(&tmp);
@@ -6462,6 +6565,117 @@ mod tests {
         assert!(decide_uninstall_allowed(&unreadable_state).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn r2_candidate_db_scan_finds_challenge_in_fake_users_root_and_refuses_uninstall() {
+        use crate::platform::windows::admin_contract::tests::TempDirGuard;
+
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TempDirGuard::new("chronos_r2_scan_active");
+        let store_dir = dir.path().join("store");
+        let users_dir = dir.path().join("users");
+        let user_db = users_dir
+            .join("alice")
+            .join("AppData")
+            .join("Local")
+            .join("Chronos")
+            .join("chronos.db");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        std::fs::create_dir_all(user_db.parent().unwrap()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&user_db).unwrap();
+            conn.execute(
+                "CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at_utc INTEGER)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO app_config (key, value, updated_at_utc) VALUES ('anti_cheat_mode', 'CHALLENGE', 100)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let _roots = DbRootsGuard::isolated_empty(&users_dir);
+        let candidates = candidate_db_paths_from_store(&store_dir);
+        assert!(
+            candidates.contains(&user_db),
+            "candidate_db_paths_from_store must scan fake users root, got {candidates:?}"
+        );
+        let state = check_uninstall_anti_cheat_from_store_dir(&store_dir);
+        assert_eq!(
+            state,
+            AntiCheatUninstallState::Active {
+                mode: "CHALLENGE".to_string()
+            }
+        );
+        assert!(decide_uninstall_allowed(&state).is_err());
+    }
+
+    #[test]
+    fn r2_candidate_db_scan_empty_fake_users_root_allows_uninstall() {
+        use crate::platform::windows::admin_contract::tests::TempDirGuard;
+
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TempDirGuard::new("chronos_r2_scan_empty");
+        let store_dir = dir.path().join("store");
+        let users_dir = dir.path().join("empty_users");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        std::fs::create_dir_all(&users_dir).unwrap();
+
+        let _roots = DbRootsGuard::isolated_empty(&users_dir);
+        let state = check_uninstall_anti_cheat_from_store_dir(&store_dir);
+        assert_eq!(state, AntiCheatUninstallState::Inactive);
+        assert!(decide_uninstall_allowed(&state).is_ok());
+    }
+
+    #[test]
+    fn r2_protection_state_outside_db_uses_guard_pipe_query_and_handles_no_pipe() {
+        struct DevModeResetGuard(bool);
+        impl Drop for DevModeResetGuard {
+            fn drop(&mut self) {
+                crate::profile::set_dev(self.0);
+            }
+        }
+
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _dev_guard = DevModeResetGuard(crate::profile::is_dev());
+        crate::profile::set_dev(false);
+
+        let future_ts = crate::trusted_time::system_now_secs() + 3600;
+        {
+            let _pipe = GuardPipeQueryGuard::set(Ok(GuardStatusPayload {
+                running: true,
+                anti_cheat_active: true,
+                anti_cheat_mode: Some("NUKE".to_string()),
+                anti_cheat_nuke_until_utc: Some(future_ts),
+                ..Default::default()
+            }));
+            assert_eq!(protection_state_outside_db(), format!("ab:{future_ts}"));
+        }
+        {
+            let _pipe = GuardPipeQueryGuard::set(Ok(GuardStatusPayload {
+                running: true,
+                anti_cheat_active: true,
+                anti_cheat_mode: Some("CHALLENGE".to_string()),
+                ..Default::default()
+            }));
+            assert_eq!(protection_state_outside_db(), "ab:0");
+        }
+        {
+            let _pipe = GuardPipeQueryGuard::set(Err("sem pipe".to_string()));
+            assert_eq!(protection_state_outside_db(), "unknown");
+        }
+        {
+            let _pipe = GuardPipeQueryGuard::set(Ok(GuardStatusPayload {
+                running: true,
+                anti_cheat_active: false,
+                anti_cheat_mode: Some("OFF".to_string()),
+                ..Default::default()
+            }));
+            assert_eq!(protection_state_outside_db(), "none");
+        }
     }
 
     #[test]
@@ -7700,9 +7914,14 @@ mod tests {
 
     #[test]
     fn safeboot_2_register_writes_and_uninstall_removes_keys_only_without_ab() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("chronos_safeboot_2_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let empty_users = crate::platform::windows::admin_contract::tests::TempDirGuard::new(
+            "chronos_safeboot2_empty_users",
+        );
+        let _roots = DbRootsGuard::isolated_empty(empty_users.path());
 
         let mut env = FakeGuardEnv {
             hosts_file: dir.join("hosts"),
@@ -7815,9 +8034,14 @@ mod tests {
 
     #[test]
     fn safeboot_5_enforce_blocked_apps_without_app_and_apply_safeboot_ipc() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("chronos_safeboot_5_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let empty_users = crate::platform::windows::admin_contract::tests::TempDirGuard::new(
+            "chronos_safeboot5_empty_users",
+        );
+        let _roots = DbRootsGuard::isolated_empty(empty_users.path());
 
         let owner_sid = "S-1-5-21-100-200-300-1001".to_string();
         let procs = vec![
@@ -8250,7 +8474,10 @@ mod tests {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = TempDirGuard::new("chronos_db_restore_w_1");
         let store_dir = dir.path().join("store");
+        let empty_users = dir.path().join("empty_users");
         std::fs::create_dir_all(&store_dir).unwrap();
+        std::fs::create_dir_all(&empty_users).unwrap();
+        let _roots = DbRootsGuard::isolated_empty(&empty_users);
 
         let corrupt_db = dir.path().join("corrupt_chronos.db");
         std::fs::write(&corrupt_db, b"not-a-valid-sqlite-database").unwrap();
@@ -8327,7 +8554,10 @@ mod tests {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = TempDirGuard::new("chronos_db_restore_w_2");
         let store_dir = dir.path().join("store");
+        let empty_users = dir.path().join("empty_users");
         std::fs::create_dir_all(&store_dir).unwrap();
+        std::fs::create_dir_all(&empty_users).unwrap();
+        let _roots = DbRootsGuard::isolated_empty(&empty_users);
         let db_path = dir.path().join("valid_chronos.db");
 
         let write_valid_db = |path: &Path, entity_id: &str, display_name: &str, pattern: &str| {
@@ -8572,7 +8802,10 @@ mod tests {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = TempDirGuard::new("chronos_e3b3_3");
         let store_dir = dir.path().join("store");
+        let empty_users = dir.path().join("empty_users");
         std::fs::create_dir_all(&store_dir).unwrap();
+        std::fs::create_dir_all(&empty_users).unwrap();
+        let _roots = DbRootsGuard::isolated_empty(&empty_users);
         let db_path = dir.path().join("chronos.db");
         init_e3b3_db_file(&db_path);
 
@@ -8614,7 +8847,10 @@ mod tests {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = TempDirGuard::new("chronos_e3b3_4");
         let store_dir = dir.path().join("store");
+        let empty_users = dir.path().join("empty_users");
         std::fs::create_dir_all(&store_dir).unwrap();
+        std::fs::create_dir_all(&empty_users).unwrap();
+        let _roots = DbRootsGuard::isolated_empty(&empty_users);
         let db_path = dir.path().join("chronos.db");
         std::fs::write(&db_path, b"corrupt-db").unwrap();
 

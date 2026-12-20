@@ -3911,8 +3911,12 @@ pub(crate) mod tests {
 
     #[test]
     fn windows_contract_parity_fail_closed_and_trusted_clock() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = TempDirGuard::new("chronos_win_parity_cll");
         let store = tmp.path();
+        let empty_users = store.join("empty_users");
+        std::fs::create_dir_all(&empty_users).unwrap();
+        let _roots = super::super::guard::DbRootsGuard::isolated_empty(&empty_users);
 
         // 1. Missing ab_state.json + NoDatabase -> None (fail-closed, never Some(false)).
         assert_eq!(resolve_win_contract_anti_cheat_active(store, 2_000), None);
