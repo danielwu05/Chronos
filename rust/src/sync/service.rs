@@ -109,41 +109,6 @@ struct SyncRuntime {
     shutdown: Arc<AtomicBool>,
 }
 
-/// Trava entre processos (app + daemon no desktop rodam o mesmo laço): arquivo criado com
-/// `create_new`; um arquivo com mais de 2 min é considerado abandonado (processo morto).
-struct CloudFileLock(std::path::PathBuf);
-
-impl CloudFileLock {
-    const STALE_SECS: u64 = 120;
-
-    fn acquire(path: std::path::PathBuf) -> Option<Self> {
-        for _ in 0..2 {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Some(Self(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_none_or(|age| age.as_secs() > Self::STALE_SECS);
-                    if !stale {
-                        return None;
-                    }
-                    let _ = std::fs::remove_file(&path);
-                }
-                Err(_) => return None,
-            }
-        }
-        None
-    }
-}
-
-impl Drop for CloudFileLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 static SYNC_RUNTIME: OnceLock<Arc<SyncRuntime>> = OnceLock::new();
 #[cfg(not(target_os = "android"))]
 static DESKTOP_APPS_PUBLISHED: AtomicBool = AtomicBool::new(false);
@@ -504,14 +469,15 @@ async fn cloud_round(
         return None;
     }
     // Uma rodada por vez neste processo: espera a anterior (ex.: "Sincronizar agora" durante a
-    // rodada automática) em vez de pular e perder o pedido.
+    // rodada automática) em vez de pular e perder o pedido. A trava de SO entre processos fica em
+    // `cloud_sync_once` (um único nível para não dar deadlock no mesmo processo).
     let _round = runtime.cloud_lock.lock().await;
-    let Some(_file_lock) = CloudFileLock::acquire(path.with_file_name("cloud_sync.lock")) else {
-        // Outro processo (app/daemon) está sincronizando com a nuvem agora: tenta na próxima.
+    let out = super::cloud::sync_with_cloud_for_mode(&runtime.ctx, lan_synced, now_utc).await;
+    if out.skipped_busy {
+        // Outro processo (app/daemon) segurou a trava até o limite: tenta na próxima.
         runtime.cloud_due.store(true, Ordering::SeqCst);
         return None;
-    };
-    let out = super::cloud::sync_with_cloud_for_mode(&runtime.ctx, lan_synced, now_utc).await;
+    }
     family_invite_round(runtime, now_utc).await;
     let has_cloud = out.error.is_some()
         || out.uploaded_batches > 0

@@ -280,6 +280,7 @@ fn adv3_s3i_concurrent_app_and_daemon_sync_no_423_no_duplicate_batches() {
     }
     assert!(covered.len() >= 11, "faltaram entradas nos lotes: {names:?}");
     let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(cloud_lock_path_for_db(&db_path));
 }
 
 /// EC-M1: Filho apaga a pasta/lotes na nuvem (com Anti-Burla ativo); nada afrouxa e o responsável
@@ -463,4 +464,530 @@ fn adv3_pb2_cloud_child_24h_offline_syncs_full_usage_when_reconnected() {
         assert_eq!(usage_secs(&p, "yt"), 900);
     });
     cleanup(&[&p, &c]);
+}
+
+#[test]
+#[ignore = "stress: 500 execuções seguidas + 500 com 8 threads em paralelo do adv3_s3i"]
+fn adv3_s3i_stress_500_seq_500_par() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut seq_fails = 0usize;
+    for _ in 0..500 {
+        if std::panic::catch_unwind(adv3_s3i_concurrent_app_and_daemon_sync_no_423_no_duplicate_batches)
+            .is_err()
+        {
+            seq_fails += 1;
+        }
+    }
+
+    let par_fails = Arc::new(AtomicUsize::new(0));
+    let next_idx = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let pf = Arc::clone(&par_fails);
+        let idx = Arc::clone(&next_idx);
+        handles.push(std::thread::spawn(move || {
+            while idx.fetch_add(1, Ordering::Relaxed) < 500 {
+                if std::panic::catch_unwind(
+                    adv3_s3i_concurrent_app_and_daemon_sync_no_423_no_duplicate_batches,
+                )
+                .is_err()
+                {
+                    pf.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let par_fail_count = par_fails.load(Ordering::Relaxed);
+    println!(
+        "ADV3_S3I_STRESS: seq=500 fails={seq_fails} | par8=500 fails={par_fail_count}"
+    );
+    assert_eq!(seq_fails, 0, "falhas no laço sequencial: {seq_fails}/500");
+    assert_eq!(par_fail_count, 0, "falhas no laço paralelo (8 threads): {par_fail_count}/500");
+}
+
+fn setup_shared_db_for_lock_tests() -> (TempDirGuard, std::path::PathBuf, std::path::PathBuf, DeviceKeys) {
+    let dir = TempDirGuard::new("s3i_lock");
+    let gk_path = dir.path("group_key.json");
+    GroupKeyState::generate_initial().unwrap().save_at(&gk_path).unwrap();
+
+    let ka = DeviceKeys::generate().unwrap();
+    let kb = DeviceKeys::generate().unwrap();
+    let db_path = dir.path("chronos.db");
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 500;
+         CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at_utc INTEGER NOT NULL);
+         CREATE TABLE rules (
+            entity_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, daily_quota_seconds INTEGER NOT NULL,
+            is_blocked_completely INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL, ratchet_locked_until_utc INTEGER,
+            updated_at_utc INTEGER NOT NULL, target_type TEXT NOT NULL DEFAULT 'APP', pattern TEXT,
+            weekend_quota_seconds INTEGER, schedule_json TEXT, reason TEXT, icon TEXT);
+         CREATE TABLE usage_intervals (
+            interval_id TEXT PRIMARY KEY, entity_id TEXT NOT NULL, device_id TEXT NOT NULL,
+            started_at_utc INTEGER NOT NULL, ended_at_utc INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (entity_id) REFERENCES rules (entity_id));
+         CREATE TABLE open_attempts (
+            id TEXT PRIMARY KEY, entity TEXT NOT NULL, rule_id TEXT NOT NULL, kind TEXT NOT NULL,
+            ts_utc INTEGER NOT NULL, device_id TEXT NOT NULL);",
+    )
+    .unwrap();
+    crate::db::migrate_sync_tables(&conn).unwrap();
+    for (k, v) in [
+        ("device_id", "DEV-A"),
+        ("app_mode", "SELF_CONTROL"),
+        ("device_role", "NONE"),
+    ] {
+        conn.execute(
+            "INSERT INTO app_config (key, value, updated_at_utc) VALUES (?1, ?2, 1000)",
+            [k, v],
+        )
+        .unwrap();
+    }
+    register_paired_device(&conn, "DEV-B", "B", "PEER", &kb.public_keys(), NOW).unwrap();
+    conn.execute(
+        "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, mode, updated_at_utc, target_type, pattern)
+         VALUES ('yt', 'yt', 3600, 'SELF_CONTROL', ?1, 'SITE', 'yt')",
+        [NOW],
+    )
+    .unwrap();
+    for i in 0..10 {
+        conn.execute(
+            "INSERT INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc, synced)
+             VALUES (?1, 'yt', 'DEV-A', ?2, ?3, 0)",
+            rusqlite::params![format!("iv_{i}"), NOW - 1000 + i * 50, NOW - 980 + i * 50],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    (dir, db_path, gk_path, ka)
+}
+
+fn open_ctx_for_file(db_path: &std::path::Path, gk_path: &std::path::Path, keys: DeviceKeys) -> SyncContext {
+    let c = Connection::open(db_path).unwrap();
+    c.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 500;")
+        .unwrap();
+    SyncContext {
+        db: SyncDb::Isolated(Arc::new(Mutex::new(c))),
+        keys,
+        live_keys: None,
+        group_key_path: gk_path.to_path_buf(),
+        listen_port: 0,
+        on_remote_change: None,
+    }
+}
+
+/// Processo filho auxiliar para os testes b) e c) com trava real de SO entre processos distintos.
+#[test]
+fn adv3_s3i_lock_child_helper() {
+    use std::io::Write;
+    let Ok(mode) = std::env::var("CHRONOS_S3I_LOCK_HELPER") else {
+        return;
+    };
+    match mode.as_str() {
+        "hold_sleep" => {
+            let lock_path = std::env::var("CHRONOS_S3I_LOCK_PATH").unwrap();
+            let ms: u64 = std::env::var("CHRONOS_S3I_LOCK_MS").unwrap().parse().unwrap();
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .open(&lock_path)
+                .unwrap();
+            f.lock().unwrap();
+            println!("LOCKED");
+            let _ = std::io::stdout().flush();
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        "hold_forever" => {
+            let lock_path = std::env::var("CHRONOS_S3I_LOCK_PATH").unwrap();
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .open(&lock_path)
+                .unwrap();
+            f.lock().unwrap();
+            println!("LOCKED");
+            let _ = std::io::stdout().flush();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
+        "cloud_sync" => {
+            let db_path = std::path::PathBuf::from(std::env::var("CHRONOS_S3I_DB_PATH").unwrap());
+            let gk_path = std::path::PathBuf::from(std::env::var("CHRONOS_S3I_GK_PATH").unwrap());
+            let keys_path = std::path::PathBuf::from(std::env::var("CHRONOS_S3I_KEYS_PATH").unwrap());
+            let url = std::env::var("CHRONOS_S3I_DAV_URL").unwrap();
+            let keys = DeviceKeys::load_or_create_at(&keys_path).unwrap();
+            let ctx = open_ctx_for_file(&db_path, &gk_path, keys);
+            let r = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let be = CloudBackend::new(CloudAccount::webdav(&url, "ana", "pw"), None);
+            let out = r.block_on(cloud_sync_once(&ctx, &be, &HashSet::new(), NOW));
+            assert!(out.ok(), "filho falhou no cloud_sync_once: {:?}", out.error);
+            println!("SYNC_DONE");
+            let _ = std::io::stdout().flush();
+        }
+        other => panic!("modo helper desconhecido: {other}"),
+    }
+}
+
+fn spawn_lock_helper(mode: &str, envs: &[(&str, String)]) -> std::process::Child {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        "sync::cloud::adversarial_cloud_tests::adv3_s3i_lock_child_helper",
+        "--nocapture",
+    ])
+    .env("CHRONOS_S3I_LOCK_HELPER", mode)
+    .stdout(std::process::Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.spawn().expect("falha ao iniciar processo filho")
+}
+
+fn wait_child_line(
+    child: &mut std::process::Child,
+    expected: &str,
+) -> std::io::BufReader<std::process::ChildStdout> {
+    use std::io::BufRead;
+    let stdout = child.stdout.take().expect("stdout do filho");
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut seen = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).expect("erro lendo stdout do filho");
+        if n == 0 {
+            panic!("esperava {expected:?}, filho fechou stdout após {seen:?}");
+        }
+        let trimmed = line.trim();
+        if trimmed == expected {
+            return reader;
+        }
+        seen.push(trimmed.to_string());
+    }
+}
+
+/// S3I-LOCK b) trava ocupada por OUTRO PROCESSO (filho que segura e dorme + filho rodando
+/// `cloud_sync_once` real): `cloud_sync_once` espera sem bloquear tokio e vê o estado atualizado.
+#[test]
+fn adv3_s3i_lock_b_other_process_waits_and_sees_updated_state() {
+    let (dir, db_path, gk_path, keys) = setup_shared_db_for_lock_tests();
+    let lock_path = cloud_lock_path_for_db(&db_path);
+    let rt = rt();
+
+    // Parte 1: processo filho segura a trava por 450 ms e dorme; pai deve esperar e concluir depois.
+    rt.block_on(async {
+        let dav = FakeDav::start(None).await;
+        let be = backend_for(&dav);
+        let ctx = open_ctx_for_file(&db_path, &gk_path, keys.clone());
+
+        let mut child = spawn_lock_helper(
+            "hold_sleep",
+            &[
+                ("CHRONOS_S3I_LOCK_PATH", lock_path.to_string_lossy().into_owned()),
+                ("CHRONOS_S3I_LOCK_MS", "450".to_string()),
+            ],
+        );
+        let _child_out = wait_child_line(&mut child, "LOCKED");
+
+        let t0 = std::time::Instant::now();
+        let out = cloud_sync_once(&ctx, &be, &HashSet::new(), NOW).await;
+        let elapsed = t0.elapsed();
+        let status = child.wait().unwrap();
+        assert!(status.success());
+        assert!(
+            elapsed >= std::time::Duration::from_millis(350),
+            "deveria ter esperado o processo filho soltar a trava (esperou {elapsed:?})"
+        );
+        assert!(out.ok() && !out.skipped_busy, "out={out:?}");
+        assert!(out.tamper_kinds.is_empty() && !out.reserve_engaged);
+        assert_eq!(dav.names("DEV-A"), vec!["1-11.chronos".to_string()]);
+    });
+
+    // Parte 2: dois processos REAIS rodando `cloud_sync_once` no mesmo banco e mesmo WebDAV.
+    let (dir2, db2, gk2, keys2) = setup_shared_db_for_lock_tests();
+    let keys_file = dir2.path("device_keys.json");
+    keys2.save_at(&keys_file).unwrap();
+    rt.block_on(async {
+        let dav = FakeDav::start(None).await;
+        let put_started = Arc::new(tokio::sync::Notify::new());
+        dav.state.lock().delay_first_put = Some((
+            std::time::Duration::from_millis(450),
+            Some(Arc::clone(&put_started)),
+        ));
+        let mut child = spawn_lock_helper(
+            "cloud_sync",
+            &[
+                ("CHRONOS_S3I_DB_PATH", db2.to_string_lossy().into_owned()),
+                ("CHRONOS_S3I_GK_PATH", gk2.to_string_lossy().into_owned()),
+                ("CHRONOS_S3I_KEYS_PATH", keys_file.to_string_lossy().into_owned()),
+                ("CHRONOS_S3I_DAV_URL", dav.url()),
+            ],
+        );
+        put_started.notified().await;
+
+        let ctx_parent = open_ctx_for_file(&db2, &gk2, keys2);
+        let be = backend_for(&dav);
+        let out_parent = cloud_sync_once(&ctx_parent, &be, &HashSet::new(), NOW + 1).await;
+        let status = child.wait().unwrap();
+        assert!(status.success(), "filho falhou: {status:?}");
+        assert!(out_parent.ok() && !out_parent.skipped_busy, "out_parent={out_parent:?}");
+        assert_eq!(out_parent.uploaded_batches, 0, "pai não deve reenviar o lote já enviado pelo filho");
+        assert!(out_parent.tamper_kinds.is_empty() && !out_parent.reserve_engaged);
+        assert_eq!(dav.names("DEV-A"), vec!["1-11.chronos".to_string()]);
+    });
+    drop((dir, dir2));
+}
+
+/// S3I-LOCK c) processo dono da trava morto com `kill -9` (`SIGKILL`): o próximo pega na hora.
+#[test]
+fn adv3_s3i_lock_c_kill9_releases_lock_immediately() {
+    let (_dir, db_path, gk_path, keys) = setup_shared_db_for_lock_tests();
+    let lock_path = cloud_lock_path_for_db(&db_path);
+    let mut child = spawn_lock_helper(
+        "hold_forever",
+        &[("CHRONOS_S3I_LOCK_PATH", lock_path.to_string_lossy().into_owned())],
+    );
+    let _child_out = wait_child_line(&mut child, "LOCKED");
+
+    // Confirma que a trava realmente está ocupada antes do kill -9.
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    assert!(
+        matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "filho deveria estar segurando a trava"
+    );
+    drop(probe);
+
+    child.kill().expect("kill -9 no filho");
+    let _ = child.wait();
+
+    let rt = rt();
+    rt.block_on(async {
+        let dav = FakeDav::start(None).await;
+        let be = backend_for(&dav);
+        let ctx = open_ctx_for_file(&db_path, &gk_path, keys);
+        let t0 = std::time::Instant::now();
+        let out = cloud_sync_once(&ctx, &be, &HashSet::new(), NOW).await;
+        let elapsed = t0.elapsed();
+        assert!(out.ok() && !out.skipped_busy, "out={out:?}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "após kill -9 a trava deve liberar na hora (levou {elapsed:?})"
+        );
+        assert_eq!(dav.names("DEV-A"), vec!["1-11.chronos".to_string()]);
+    });
+}
+
+/// S3I-LOCK d) rodada longa (> 120 s simulados no WebDAV + mtime antigo): o 2º NÃO entra junto.
+#[test]
+fn adv3_s3i_lock_d_long_round_over_120s_second_waits_without_overlap() {
+    let (_dir, db_path, gk_path, keys) = setup_shared_db_for_lock_tests();
+    let lock_path = cloud_lock_path_for_db(&db_path);
+
+    let rt = rt();
+    rt.block_on(async {
+        let dav = FakeDav::start(None).await;
+        let put_started = Arc::new(tokio::sync::Notify::new());
+        let release_put = Arc::new(tokio::sync::Notify::new());
+        dav.state.lock().hold_first_put =
+            Some((Arc::clone(&put_started), Arc::clone(&release_put)));
+
+        let ctx1 = open_ctx_for_file(&db_path, &gk_path, keys.clone());
+        let ctx2 = open_ctx_for_file(&db_path, &gk_path, keys);
+        let be1 = backend_for(&dav);
+        let be2 = backend_for(&dav);
+
+        let h1 = tokio::spawn(async move {
+            cloud_sync_once(&ctx1, &be1, &HashSet::new(), NOW).await
+        });
+
+        put_started.notified().await;
+        // Envelhece o mtime do arquivo de trava (> 120 s): com trava de SO isso não vence nunca.
+        let lock_file = std::fs::OpenOptions::new().write(true).open(&lock_path).unwrap();
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(300);
+        let _ = lock_file.set_modified(old_time);
+        drop(lock_file);
+
+        let h2 = tokio::spawn(async move {
+            cloud_sync_once(&ctx2, &be2, &HashSet::new(), NOW + 1).await
+        });
+
+        // Dá tempo para o 2º tentar pegar a trava várias vezes enquanto o 1º ainda segura.
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        assert_eq!(
+            dav.state.lock().requests_during_delay,
+            0,
+            "o 2º não pode acessar o WebDAV enquanto o 1º ainda segura a trava"
+        );
+        assert!(!h2.is_finished(), "o 2º tem que esperar o 1º terminar");
+
+        release_put.notify_one();
+        let out1 = h1.await.unwrap();
+        let out2 = h2.await.unwrap();
+
+        assert!(out1.ok() && out2.ok(), "out1={out1:?} out2={out2:?}");
+        assert!(!out1.skipped_busy && !out2.skipped_busy);
+        assert!(out1.tamper_kinds.is_empty() && out2.tamper_kinds.is_empty());
+        assert!(!out1.reserve_engaged && !out2.reserve_engaged);
+        assert_eq!(dav.state.lock().requests_during_delay, 0);
+        assert_eq!(dav.names("DEV-A"), vec!["1-11.chronos".to_string()]);
+    });
+}
+
+/// S3I-LOCK e) limite de espera estourado: pula sem erro, sem TAMPER_* e sem reserve_engaged;
+/// na rodada seguinte (trava livre) sincroniza normalmente.
+#[test]
+fn adv3_s3i_lock_e_timeout_skips_cleanly_then_next_round_syncs() {
+    assert_eq!(CLOUD_LOCK_WAIT_TIMEOUT, std::time::Duration::from_secs(90));
+    let (_dir, db_path, gk_path, keys) = setup_shared_db_for_lock_tests();
+    let lock_path = cloud_lock_path_for_db(&db_path);
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(&lock_path)
+        .unwrap();
+    holder.lock().unwrap();
+
+    let rt = rt();
+    rt.block_on(async {
+        let dav = FakeDav::start(None).await;
+        let be = backend_for(&dav);
+        let ctx = open_ctx_for_file(&db_path, &gk_path, keys);
+
+        let out_skipped = cloud_sync_once_with_lock_timeout(
+            &ctx,
+            &be,
+            &HashSet::new(),
+            NOW,
+            std::time::Duration::from_millis(120),
+        )
+        .await;
+        assert!(out_skipped.ok(), "pular por trava ocupada não é erro: {:?}", out_skipped.error);
+        assert!(out_skipped.skipped_busy, "esperava skipped_busy=true");
+        assert!(out_skipped.tamper_kinds.is_empty(), "não deve gerar tamper: {:?}", out_skipped.tamper_kinds);
+        assert!(!out_skipped.reserve_engaged);
+        assert_eq!(out_skipped.uploaded_batches, 0);
+        assert!(dav.names("DEV-A").is_empty());
+
+        let has_tamper: i64 = ctx
+            .db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM sync_journal_local WHERE payload_type = 'tamper_event'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0))
+            })
+            .unwrap();
+        assert_eq!(has_tamper, 0, "nenhum tamper_event no diário local");
+
+        drop(holder);
+
+        let out_next = cloud_sync_once(&ctx, &be, &HashSet::new(), NOW + 1).await;
+        assert!(out_next.ok() && !out_next.skipped_busy, "out_next={out_next:?}");
+        assert_eq!(out_next.uploaded_batches, 1);
+        assert_eq!(dav.names("DEV-A"), vec!["1-11.chronos".to_string()]);
+    });
+}
+
+/// S3I-LOCK f) mesma thread/processo chamando 2x em sequência: sem deadlock.
+#[test]
+fn adv3_s3i_lock_f_same_thread_sequential_no_deadlock() {
+    let (_dir, db_path, gk_path, keys) = setup_shared_db_for_lock_tests();
+    let rt = rt();
+    rt.block_on(async {
+        let dav = FakeDav::start(None).await;
+        let be = backend_for(&dav);
+        let ctx = open_ctx_for_file(&db_path, &gk_path, keys);
+
+        let out1 = cloud_sync_once(&ctx, &be, &HashSet::new(), NOW).await;
+        assert!(out1.ok() && !out1.skipped_busy, "out1={out1:?}");
+        assert_eq!(dav.names("DEV-A"), vec!["1-11.chronos".to_string()]);
+
+        ctx.db
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc, synced)
+                     VALUES ('iv_extra', 'yt', 'DEV-A', ?1, ?2, 0)",
+                    rusqlite::params![NOW + 10, NOW + 30],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let out2 = cloud_sync_once(&ctx, &be, &HashSet::new(), NOW + 40).await;
+        assert!(out2.ok() && !out2.skipped_busy, "out2={out2:?}");
+        assert_eq!(
+            dav.names("DEV-A"),
+            vec!["1-11.chronos".to_string(), "12-12.chronos".to_string()]
+        );
+    });
+}
+
+/// S3I-LOCK g) arquivo de trava sem permissão de escrita / pasta somente leitura → erro claro
+/// (recusa rodar sem trava em silêncio).
+#[test]
+fn adv3_s3i_lock_g_unwritable_lock_or_readonly_dir_fails_loudly() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+
+        // Caso 1: arquivo de trava existente somente leitura (0o444).
+        let (_dir1, db1, gk1, keys1) = setup_shared_db_for_lock_tests();
+        let lock1 = cloud_lock_path_for_db(&db1);
+        std::fs::write(&lock1, b"").unwrap();
+        std::fs::set_permissions(&lock1, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let rt = rt();
+        rt.block_on(async {
+            let dav = FakeDav::start(None).await;
+            let be = backend_for(&dav);
+            let ctx = open_ctx_for_file(&db1, &gk1, keys1);
+            let out = cloud_sync_once(&ctx, &be, &HashSet::new(), NOW).await;
+            assert!(!out.ok(), "arquivo de trava 0o444 deve falhar");
+            let err = out.error.as_deref().unwrap_or("");
+            assert!(
+                err.contains("trava") && err.contains("cloud_sync.lock"),
+                "erro pouco claro: {err:?}"
+            );
+            assert!(out.tamper_kinds.is_empty() && !out.reserve_engaged);
+            assert!(dav.names("DEV-A").is_empty(), "não pode sincronizar sem trava");
+        });
+        let _ = std::fs::set_permissions(&lock1, std::fs::Permissions::from_mode(0o644));
+
+        // Caso 2: diretório do banco somente leitura (0o555), arquivo de trava ainda não existe.
+        let (dir2, db2, gk2, keys2) = setup_shared_db_for_lock_tests();
+        let ctx2 = open_ctx_for_file(&db2, &gk2, keys2);
+        std::fs::set_permissions(&dir2.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        rt.block_on(async {
+            let dav = FakeDav::start(None).await;
+            let be = backend_for(&dav);
+            let out = cloud_sync_once(&ctx2, &be, &HashSet::new(), NOW).await;
+            assert!(!out.ok(), "pasta 0o555 sem trava deve falhar");
+            assert!(out.error.is_some());
+            assert!(out.tamper_kinds.is_empty() && !out.reserve_engaged);
+            assert!(dav.names("DEV-A").is_empty(), "não pode sincronizar sem trava");
+        });
+        let _ = std::fs::set_permissions(&dir2.0, std::fs::Permissions::from_mode(0o755));
+    }
 }

@@ -145,6 +145,8 @@ pub struct CloudSyncOutcome {
     pub error: Option<String>,
     /// A rodada falhou por credencial recusada/revogada.
     pub unauthorized: bool,
+    /// Outro processo segurou a trava da nuvem além do limite de espera; rodada pulada sem erro.
+    pub skipped_busy: bool,
 }
 
 impl CloudSyncOutcome {
@@ -200,6 +202,105 @@ fn describe_ranges(ranges: &[(u64, u64)]) -> String {
         .join(", ")
 }
 
+/// Limite de espera quando outro processo segura a trava da nuvem: cobre uma rodada lenta
+/// (`http::TOTAL_TIMEOUT = 60 s`) com folga sem prender o laço periódico (`60 s`) indefinidamente.
+pub const CLOUD_LOCK_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Caminho da trava de SO ao lado do banco (`<banco>.cloud_sync.lock`): app e daemon já precisam
+/// de escrita nessa pasta para o SQLite/WAL, e bancos distintos no mesmo diretório não colidem.
+pub fn cloud_lock_path_for_db(db_path: &Path) -> std::path::PathBuf {
+    let file_name = db_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("chronos.db");
+    db_path.with_file_name(format!("{file_name}.cloud_sync.lock"))
+}
+
+struct CloudOsLock {
+    // Nunca apagar o arquivo no Drop: evita a corrida unlink/recreate em inodes distintos.
+    // O kernel libera o flock/LockFileEx automaticamente ao fechar o descritor ou morrer o processo.
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+fn ensure_db_owner_can_access_lock(lock_file: &std::fs::File, db_path: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let meta = std::fs::metadata(db_path).or_else(|_| {
+        db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+            .and_then(std::fs::metadata)
+    });
+    if let Ok(m) = meta {
+        let uid = m.uid();
+        let gid = m.gid();
+        if uid != 0 {
+            let _ = unsafe { libc::fchown(lock_file.as_raw_fd(), uid, gid) };
+        }
+    }
+}
+
+fn open_cloud_lock_file(lock_path: &Path, db_path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(lock_path)?;
+    #[cfg(unix)]
+    ensure_db_owner_can_access_lock(&file, db_path);
+    #[cfg(not(unix))]
+    let _ = db_path;
+    Ok(file)
+}
+
+async fn acquire_cloud_lock(
+    ctx: &SyncContext,
+    wait_timeout: std::time::Duration,
+) -> Result<Option<Option<CloudOsLock>>, String> {
+    let Some(db_path) = ctx.db.db_path() else {
+        // Banco em memória (testes unitários): sem arquivo no disco nem concorrência entre processos.
+        return Ok(Some(None));
+    };
+    let lock_path = cloud_lock_path_for_db(&db_path);
+    let file = open_cloud_lock_file(&lock_path, &db_path).map_err(|e| {
+        format!(
+            "não foi possível abrir/criar trava da nuvem ({}): {e}",
+            lock_path.display()
+        )
+    })?;
+    let deadline = tokio::time::Instant::now() + wait_timeout;
+    let mut backoff = std::time::Duration::from_millis(10);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(Some(CloudOsLock { _file: file }))),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                let sleep_for = backoff.min(deadline - now);
+                tokio::time::sleep(sleep_for).await;
+                backoff = (backoff * 2).min(std::time::Duration::from_millis(200));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!(
+                    "falha ao travar arquivo de sincronização ({}): {e}",
+                    lock_path.display()
+                ));
+            }
+        }
+    }
+}
+
 /// Uma rodada de sincronização pela nuvem: envia o que falta, confere apagamentos e aplica os
 /// lotes novos dos pareados. `skip_download`: aparelhos que acabaram de sincronizar pela rede
 /// local (a rede local tem preferência; o envio à nuvem continua para quem está fora da rede).
@@ -209,6 +310,39 @@ pub async fn cloud_sync_once(
     skip_download: &HashSet<String>,
     now_utc: i64,
 ) -> CloudSyncOutcome {
+    cloud_sync_once_with_lock_timeout(
+        ctx,
+        backend,
+        skip_download,
+        now_utc,
+        CLOUD_LOCK_WAIT_TIMEOUT,
+    )
+    .await
+}
+
+pub(crate) async fn cloud_sync_once_with_lock_timeout(
+    ctx: &SyncContext,
+    backend: &CloudBackend,
+    skip_download: &HashSet<String>,
+    now_utc: i64,
+    lock_wait_timeout: std::time::Duration,
+) -> CloudSyncOutcome {
+    let _os_lock = match acquire_cloud_lock(ctx, lock_wait_timeout).await {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            return CloudSyncOutcome {
+                skipped_busy: true,
+                ..Default::default()
+            };
+        }
+        Err(msg) => {
+            return CloudSyncOutcome {
+                error: Some(msg),
+                ..Default::default()
+            };
+        }
+    };
+
     let mut out = CloudSyncOutcome::default();
     // M35-KEYS-REGEN: antes de registrar o aparelho e de ler `own_uploaded` (o aparelho novo recomeça em seq 1).
     let keys = ctx.device_keys();

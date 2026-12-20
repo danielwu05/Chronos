@@ -64,6 +64,27 @@ impl SyncDb {
             }
         }
     }
+
+    /// Caminho do arquivo do banco no disco (`None` para bancos em memória ou ainda não abertos).
+    pub fn db_path(&self) -> Option<PathBuf> {
+        match self {
+            SyncDb::Global => crate::db::db_file_path().or_else(|| {
+                let mutex = crate::db::try_get_conn()?;
+                let guard = mutex.lock();
+                guard
+                    .path()
+                    .map(PathBuf::from)
+                    .filter(|p| !p.as_os_str().is_empty())
+            }),
+            SyncDb::Isolated(mutex) => {
+                let guard = mutex.lock();
+                guard
+                    .path()
+                    .map(PathBuf::from)
+                    .filter(|p| !p.as_os_str().is_empty())
+            }
+        }
+    }
 }
 
 #[derive(Clone)]

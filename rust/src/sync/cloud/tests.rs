@@ -64,6 +64,13 @@ pub(super) struct FakeState {
     /// Imita o rclone visto no Windows: PUT em pasta que não existe derruba a conexão (reset) sem
     /// mandar resposta nenhuma.
     pub(super) reset_put_missing_dir: bool,
+    /// Atraso opcional aplicado uma única vez (primeiro PUT de lote) para simular rodada longa.
+    pub(super) delay_first_put: Option<(std::time::Duration, Option<Arc<tokio::sync::Notify>>)>,
+    /// Trava opcional que segura o primeiro PUT até ser notificada (para simular espera longa sem sleep real).
+    pub(super) hold_first_put: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    /// Contador de requisições concorrentes no FakeDav durante um atraso simulado.
+    pub(super) requests_during_delay: usize,
+    pub(super) in_delayed_put: bool,
 }
 
 #[derive(Clone)]
@@ -171,6 +178,47 @@ async fn handle_conn(mut sock: TcpStream, st: Arc<Mutex<FakeState>>) {
             drop(sock);
             return;
         }
+    }
+    enum PutAction {
+        None,
+        Delay(std::time::Duration, Option<Arc<tokio::sync::Notify>>),
+        Hold(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>),
+    }
+    let put_action = if method == "PUT" && path.ends_with(".chronos") {
+        let mut g = st.lock();
+        if let Some((dur, notify)) = g.delay_first_put.take() {
+            g.in_delayed_put = true;
+            PutAction::Delay(dur, notify)
+        } else if let Some((started, release)) = g.hold_first_put.take() {
+            g.in_delayed_put = true;
+            PutAction::Hold(started, release)
+        } else {
+            if g.in_delayed_put {
+                g.requests_during_delay += 1;
+            }
+            PutAction::None
+        }
+    } else {
+        let mut g = st.lock();
+        if g.in_delayed_put {
+            g.requests_during_delay += 1;
+        }
+        PutAction::None
+    };
+    match put_action {
+        PutAction::Delay(dur, notify) => {
+            if let Some(n) = notify {
+                n.notify_one();
+            }
+            tokio::time::sleep(dur).await;
+            st.lock().in_delayed_put = false;
+        }
+        PutAction::Hold(started, release) => {
+            started.notify_one();
+            release.notified().await;
+            st.lock().in_delayed_put = false;
+        }
+        PutAction::None => {}
     }
     let (status, resp_body) = respond(&mut st.lock(), &method, &path, auth.as_deref(), body);
     let head = format!(
@@ -391,6 +439,7 @@ pub(super) fn set_config(dev: &Dev, key: &str, value: &str) {
 pub(super) fn cleanup(devs: &[&Dev]) {
     for d in devs {
         let _ = std::fs::remove_file(&d.path);
+        let _ = std::fs::remove_file(cloud_lock_path_for_db(&d.path));
     }
 }
 
