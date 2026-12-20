@@ -209,5 +209,75 @@ if [ -f "$T7_BUNDLE/data/chronos_assets/chronos_extension.crx" ]; then
 fi
 report_case "T7" "$t7_ok" "verificação tar-tzf aceita pacote com .crx e detecta .pem vazado"
 
+CHECK_SCRIPT="$ROOT/scripts/ci-check-package.sh"
+
+# T8 (a): large package (>= 20,000 files, .crx among first) with .crx and no .pem -> exit 0
+T8_TAR="$WORK/t8_large.tar.gz"
+python3 - "$T8_TAR" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    info = tarfile.TarInfo("./data/chronos_assets/chronos_extension.crx")
+    info.size = 4
+    tf.addfile(info, io.BytesIO(b"Cr24"))
+    for i in range(20000):
+        tf.addfile(tarfile.TarInfo(f"./z/file_{i:05d}.txt"), io.BytesIO(b""))
+PY
+t8_ok=0
+if [ -f "$CHECK_SCRIPT" ] && bash "$CHECK_SCRIPT" "$T8_TAR" >/dev/null 2>&1; then
+  t8_ok=1
+fi
+report_case "T8" "$t8_ok" "ci-check-package aceita pacote grande (>=20000 arquivos) com .crx e sem .pem"
+
+# T9 (b): large package with x/chave.PEM at the end -> exit != 0
+T9_TAR="$WORK/t9_large_pem.tar.gz"
+python3 - "$T9_TAR" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    info = tarfile.TarInfo("./data/chronos_assets/chronos_extension.crx")
+    info.size = 4
+    tf.addfile(info, io.BytesIO(b"Cr24"))
+    for i in range(20000):
+        tf.addfile(tarfile.TarInfo(f"./z/file_{i:05d}.txt"), io.BytesIO(b""))
+    pem = tarfile.TarInfo("./x/chave.PEM")
+    pem.size = 4
+    tf.addfile(pem, io.BytesIO(b"leak"))
+PY
+t9_ok=0
+if [ -f "$CHECK_SCRIPT" ] && ! bash "$CHECK_SCRIPT" "$T9_TAR" >/dev/null 2>&1; then
+  t9_ok=1
+fi
+report_case "T9" "$t9_ok" "ci-check-package recusa pacote grande com x/chave.PEM no fim"
+
+# T10 (c): package without .crx -> exit != 0
+T10_TAR="$WORK/t10_no_crx.tar.gz"
+python3 - "$T10_TAR" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    tf.addfile(tarfile.TarInfo("./data/other.txt"), io.BytesIO(b""))
+PY
+t10_ok=0
+if [ -f "$CHECK_SCRIPT" ] && ! bash "$CHECK_SCRIPT" "$T10_TAR" >/dev/null 2>&1; then
+  t10_ok=1
+fi
+report_case "T10" "$t10_ok" "ci-check-package recusa pacote sem .crx"
+
+# T11 (d): corrupted .tar.gz -> exit != 0
+T11_TAR="$WORK/t11_corrupt.tar.gz"
+printf 'not-a-valid-gzip-tar' > "$T11_TAR"
+t11_ok=0
+if [ -f "$CHECK_SCRIPT" ] && ! bash "$CHECK_SCRIPT" "$T11_TAR" >/dev/null 2>&1; then
+  t11_ok=1
+fi
+report_case "T11" "$t11_ok" "ci-check-package falha com .tar.gz corrompido"
+
+# T12 (e): filename with spaces -> exit 0
+T12_TAR="$WORK/t12 com espaco.tar.gz"
+cp "$WORK/t7_clean.tar.gz" "$T12_TAR"
+t12_ok=0
+if [ -f "$CHECK_SCRIPT" ] && bash "$CHECK_SCRIPT" "$T12_TAR" >/dev/null 2>&1; then
+  t12_ok=1
+fi
+report_case "T12" "$t12_ok" "ci-check-package aceita nome de arquivo com espaço"
+
 echo "TOTAL: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

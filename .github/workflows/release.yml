@@ -139,11 +139,7 @@ jobs:
           mkdir -p dist
           ARCHIVE="chronos-linux-x64-$VERSION.tar.gz"
           tar -czf "dist/$ARCHIVE" -C build/linux/x64/release/bundle .
-          tar -tzf "dist/$ARCHIVE" | grep -q 'data/chronos_assets/chronos_extension\.crx$'
-          if tar -tzf "dist/$ARCHIVE" | grep -qi '\.pem$'; then
-            echo "::error::Arquivo .pem encontrado no pacote $ARCHIVE"
-            exit 1
-          fi
+          bash scripts/ci-check-package.sh "dist/$ARCHIVE"
 
           PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
           if [ -n "$PREV_TAG" ]; then
