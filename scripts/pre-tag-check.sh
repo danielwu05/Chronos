@@ -134,13 +134,17 @@ if [ "${1:-}" = "--inside-container" ]; then
 fi
 
 REQUIRE_CLEAN=0
+SKIP_CROSS=0
 for arg in "$@"; do
   case "$arg" in
     --require-clean)
       REQUIRE_CLEAN=1
       ;;
+    --skip-cross)
+      SKIP_CROSS=1
+      ;;
     *)
-      echo "Erro: opção desconhecida '$arg'. Uso: $0 [--require-clean]" >&2
+      echo "Erro: opção desconhecida '$arg'. Uso: $0 [--require-clean] [--skip-cross]" >&2
       exit 2
       ;;
   esac
@@ -179,6 +183,17 @@ print_tested_sha() {
   fi
 }
 
+run_host_cross_checks() {
+  local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/chronos-pre-tag-ci"
+  mkdir -p "$cache_dir/cross-target"
+  local cross_args=()
+  if [ "$SKIP_CROSS" -eq 1 ]; then
+    cross_args+=(--skip-cross)
+  fi
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$cache_dir/cross-target}" \
+    bash "$ROOT/scripts/lib/cross-check.sh" "${cross_args[@]}" "$EXPORT_DIR"
+}
+
 RUNTIME=""
 if command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1; then
   RUNTIME="podman"
@@ -192,7 +207,12 @@ if [ -z "$RUNTIME" ]; then
   set +e
   run_suites
   rc=$?
+  run_host_cross_checks
+  cross_rc=$?
   set -e
+  if [ "$rc" -eq 0 ] && [ "$cross_rc" -ne 0 ]; then
+    rc="$cross_rc"
+  fi
   print_tested_sha
   exit "$rc"
 fi
@@ -279,6 +299,11 @@ set +e
   "$CI_IMAGE" \
   bash -ec 'mkdir -p /tmp/workspace && tar -C /src -cf - . | tar -C /tmp/workspace -xf - && rm -rf /tmp/workspace/rust/target && ln -s /ci-cache/target /tmp/workspace/rust/target && bash /tmp/workspace/scripts/pre-tag-check.sh --inside-container'
 rc=$?
+run_host_cross_checks
+cross_rc=$?
 set -e
+if [ "$rc" -eq 0 ] && [ "$cross_rc" -ne 0 ]; then
+  rc="$cross_rc"
+fi
 print_tested_sha
 exit "$rc"

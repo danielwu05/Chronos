@@ -176,6 +176,134 @@ if [ "$h1_rc" -eq 0 ] && [ "$h2_rc" -eq 0 ] && [ ! -e "$h2_ctx" ] && [ "$h3_rc" 
 fi
 report_case "h" "$h_ok" "cleanup_tmp preserva rc (0 vazio, 0 com pasta apagada, 3)"
 
+# Testes de scripts/lib/cross-check.sh (com cargo/rustup/NDK falsos no PATH)
+CROSS_SCRIPT="$ROOT/scripts/lib/cross-check.sh"
+CROSS_WS="$WORK/cross_ws"
+mkdir -p "$CROSS_WS/rust"
+touch "$CROSS_WS/rust/Cargo.toml"
+
+FAKE_BIN="$WORK/fake_bin"
+FAKE_NDK_BIN="$WORK/fake_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+mkdir -p "$FAKE_BIN" "$FAKE_NDK_BIN"
+
+cat > "$FAKE_NDK_BIN/aarch64-linux-android24-clang" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat > "$FAKE_NDK_BIN/llvm-ar" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$FAKE_NDK_BIN/aarch64-linux-android24-clang" "$FAKE_NDK_BIN/llvm-ar"
+
+cat > "$FAKE_BIN/rustup" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "target" ] && [ "${2:-}" = "list" ]; then
+  printf '%s\n' "${FAKE_RUSTUP_TARGETS:-x86_64-pc-windows-gnu aarch64-linux-android}" | tr ' ' '\n'
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$FAKE_BIN/rustup"
+
+cat > "$FAKE_BIN/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${FAKE_CARGO_LOG:-}" ]; then
+  printf '%s|%s\n' "$PWD" "$*" >> "$FAKE_CARGO_LOG"
+fi
+if [ -n "${FAKE_CARGO_FAIL_TARGET:-}" ]; then
+  for a in "$@"; do
+    if [ "$a" = "$FAKE_CARGO_FAIL_TARGET" ]; then
+      echo "error[E0433]: simulated compile error for $a" >&2
+      exit 101
+    fi
+  done
+fi
+exit 0
+EOF
+chmod +x "$FAKE_BIN/cargo"
+
+# i) cross-check ok -> 0, windows-check: ok, android-check: ok
+i_ok=0
+if [ -f "$CROSS_SCRIPT" ]; then
+  i_log="$WORK/i_cargo.log"
+  i_out="$(PATH="$FAKE_BIN:$PATH" FAKE_CARGO_LOG="$i_log" \
+    CC_aarch64_linux_android="$FAKE_NDK_BIN/aarch64-linux-android24-clang" \
+    AR_aarch64_linux_android="$FAKE_NDK_BIN/llvm-ar" \
+    bash "$CROSS_SCRIPT" "$CROSS_WS" 2>&1)"
+  i_rc=$?
+  if [ "$i_rc" -eq 0 ] \
+    && echo "$i_out" | grep -q "windows-check: ok" \
+    && echo "$i_out" | grep -q "android-check: ok" \
+    && grep -q "$CROSS_WS/rust|check --tests --lib --bins --target x86_64-pc-windows-gnu" "$i_log" \
+    && grep -q "$CROSS_WS/rust|check --tests --lib --bins --target aarch64-linux-android" "$i_log"; then
+    i_ok=1
+  fi
+fi
+report_case "i" "$i_ok" "cross-check ok -> saída 0 e ambos alvos ok no workspace exportado"
+
+# j) erro de compilação -> != 0 e FALHOU
+j_ok=0
+if [ -f "$CROSS_SCRIPT" ]; then
+  j_out="$(PATH="$FAKE_BIN:$PATH" FAKE_CARGO_FAIL_TARGET="x86_64-pc-windows-gnu" \
+    CC_aarch64_linux_android="$FAKE_NDK_BIN/aarch64-linux-android24-clang" \
+    AR_aarch64_linux_android="$FAKE_NDK_BIN/llvm-ar" \
+    bash "$CROSS_SCRIPT" "$CROSS_WS" 2>&1)"
+  j_rc=$?
+  if [ "$j_rc" -ne 0 ] \
+    && echo "$j_out" | grep -q "windows-check: FALHOU" \
+    && echo "$j_out" | grep -q "RESULTADO: FALHOU"; then
+    j_ok=1
+  fi
+fi
+report_case "j" "$j_ok" "cross-check com erro -> saída != 0 e FALHOU"
+
+# k) alvo ausente -> != 0, AVISO e INCOMPLETO
+k_ok=0
+if [ -f "$CROSS_SCRIPT" ]; then
+  k_out="$(PATH="$FAKE_BIN:$PATH" FAKE_RUSTUP_TARGETS="aarch64-linux-android" \
+    CC_aarch64_linux_android="$FAKE_NDK_BIN/aarch64-linux-android24-clang" \
+    AR_aarch64_linux_android="$FAKE_NDK_BIN/llvm-ar" \
+    bash "$CROSS_SCRIPT" "$CROSS_WS" 2>&1)"
+  k_rc=$?
+  if [ "$k_rc" -ne 0 ] \
+    && echo "$k_out" | grep -q "AVISO:" \
+    && echo "$k_out" | grep -q "RESULTADO: INCOMPLETO"; then
+    k_ok=1
+  fi
+fi
+report_case "k" "$k_ok" "cross-check com alvo ausente -> saída != 0, AVISO e INCOMPLETO"
+
+# l) NDK ausente -> != 0, AVISO e INCOMPLETO
+l_ok=0
+if [ -f "$CROSS_SCRIPT" ]; then
+  l_out="$(PATH="$FAKE_BIN:$PATH" HOME="$WORK/empty_home" ANDROID_NDK_HOME="" ANDROID_HOME="" \
+    CC_aarch64_linux_android="" AR_aarch64_linux_android="" \
+    bash "$CROSS_SCRIPT" "$CROSS_WS" 2>&1)"
+  l_rc=$?
+  if [ "$l_rc" -ne 0 ] \
+    && echo "$l_out" | grep -q "AVISO:" \
+    && echo "$l_out" | grep -q "RESULTADO: INCOMPLETO"; then
+    l_ok=1
+  fi
+fi
+report_case "l" "$l_ok" "cross-check com NDK ausente -> saída != 0, AVISO e INCOMPLETO"
+
+# m) --skip-cross -> 0 e pulado
+m_ok=0
+if [ -f "$CROSS_SCRIPT" ]; then
+  m_out="$(PATH="$FAKE_BIN:$PATH" FAKE_RUSTUP_TARGETS="" HOME="$WORK/empty_home" \
+    CC_aarch64_linux_android="" AR_aarch64_linux_android="" \
+    bash "$CROSS_SCRIPT" --skip-cross "$CROSS_WS" 2>&1)"
+  m_rc=$?
+  if [ "$m_rc" -eq 0 ] \
+    && echo "$m_out" | grep -q "windows-check: pulado" \
+    && echo "$m_out" | grep -q "android-check: pulado"; then
+    m_ok=1
+  fi
+fi
+report_case "m" "$m_ok" "cross-check --skip-cross -> saída 0 e pulado"
+
 TOTAL=$((PASS + FAIL))
 echo "TOTAL: $PASS/$TOTAL PASS ($FAIL FAIL)"
 [ "$FAIL" -eq 0 ]
