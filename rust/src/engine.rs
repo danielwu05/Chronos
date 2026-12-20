@@ -12553,14 +12553,25 @@ mod breath_tests {
         assert!(!reserve_path.exists());
     }
 
-    struct DiskFullVaultGuard(Option<std::ffi::OsString>, std::path::PathBuf);
+    struct DiskFullVaultGuard {
+        prev_vault: Option<std::ffi::OsString>,
+        prev_prog_data: Option<std::ffi::OsString>,
+        prev_dev: bool,
+        dir: std::path::PathBuf,
+    }
     impl Drop for DiskFullVaultGuard {
         fn drop(&mut self) {
-            match &self.0 {
+            match &self.prev_vault {
                 Some(v) => unsafe { std::env::set_var("CHRONOS_VAULT_DIR", v) },
                 None => unsafe { std::env::remove_var("CHRONOS_VAULT_DIR") },
             }
-            let _ = std::fs::remove_dir_all(&self.1);
+            match &self.prev_prog_data {
+                Some(v) => unsafe { std::env::set_var("CHRONOS_PROGRAM_DATA_DIR", v) },
+                None => unsafe { std::env::remove_var("CHRONOS_PROGRAM_DATA_DIR") },
+            }
+            crate::profile::clear_app_data_dir_for_test();
+            crate::profile::set_dev(self.prev_dev);
+            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
@@ -12572,8 +12583,17 @@ mod breath_tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp vault dir");
-        let guard = DiskFullVaultGuard(std::env::var_os("CHRONOS_VAULT_DIR"), dir.clone());
+        let prev_dev = crate::profile::is_dev();
+        let guard = DiskFullVaultGuard {
+            prev_vault: std::env::var_os("CHRONOS_VAULT_DIR"),
+            prev_prog_data: std::env::var_os("CHRONOS_PROGRAM_DATA_DIR"),
+            prev_dev,
+            dir: dir.clone(),
+        };
         unsafe { std::env::set_var("CHRONOS_VAULT_DIR", &dir) };
+        unsafe { std::env::set_var("CHRONOS_PROGRAM_DATA_DIR", &dir) };
+        crate::profile::set_app_data_dir(&dir.to_string_lossy());
+        crate::profile::set_dev(true);
         guard
     }
 
@@ -12603,7 +12623,7 @@ mod breath_tests {
         let _ = record_usage_interval("com.df.m3_1", base, base + 30);
 
         let user = crate::vault::current_user();
-        let events = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events = crate::vault::read_tamper_events(&user, 10);
         let df_events: Vec<_> = events.iter().filter(|e| e.kind == "disk_full").collect();
         assert_eq!(df_events.len(), 1, "esperava 1 linha disk_full, obteve {df_events:?}");
         assert_eq!(
@@ -12645,7 +12665,7 @@ mod breath_tests {
 
         assert!(!crate::api::simple::take_disk_full_notice());
         let user = crate::vault::current_user();
-        let events = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events = crate::vault::read_tamper_events(&user, 10);
         let df_events: Vec<_> = events.iter().filter(|e| e.kind == "disk_full").collect();
         assert_eq!(df_events.len(), 1, "esperava ainda 1 linha disk_full, obteve {df_events:?}");
     }
@@ -12687,7 +12707,7 @@ mod breath_tests {
         assert!(crate::api::simple::take_disk_full_notice());
         assert!(!crate::api::simple::take_disk_full_notice());
         let user = crate::vault::current_user();
-        let events = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events = crate::vault::read_tamper_events(&user, 10);
         let df_events: Vec<_> = events.iter().filter(|e| e.kind == "disk_full").collect();
         assert_eq!(df_events.len(), 2, "esperava 2 linhas disk_full, obteve {df_events:?}");
     }
@@ -12719,7 +12739,7 @@ mod breath_tests {
         assert!(crate::api::simple::take_disk_full_notice());
         assert!(!crate::api::simple::take_disk_full_notice());
         let user = crate::vault::current_user();
-        let events = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events = crate::vault::read_tamper_events(&user, 10);
         let df_events: Vec<_> = events.iter().filter(|e| e.kind == "disk_full").collect();
         assert_eq!(df_events.len(), 0, "sem AB/parental nao deve gravar burla: {df_events:?}");
     }
@@ -12795,7 +12815,7 @@ mod breath_tests {
         assert_eq!(wal_len_after, wal_len_before, "wal não cresceu no disco");
 
         let user = crate::vault::current_user();
-        let events = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events = crate::vault::read_tamper_events(&user, 10);
         let df_events: Vec<_> = events.iter().filter(|e| e.kind == "disk_full").collect();
         assert_eq!(
             df_events.len(),
@@ -12827,7 +12847,7 @@ mod breath_tests {
         }
 
         let user = crate::vault::current_user();
-        let events = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events = crate::vault::read_tamper_events(&user, 10);
         let df_events: Vec<_> = events.iter().filter(|e| e.kind == "disk_full").collect();
         assert_eq!(df_events.len(), 1, "esperava 1 linha disk_full em 3 ticks com 0 B, obteve {df_events:?}");
         assert!(crate::api::simple::take_disk_full_notice());
@@ -12867,7 +12887,7 @@ mod breath_tests {
         }
 
         let user = crate::vault::current_user();
-        let events = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events = crate::vault::read_tamper_events(&user, 10);
         let df_events: Vec<_> = events.iter().filter(|e| e.kind == "disk_full").collect();
         assert_eq!(df_events.len(), 2, "esperava 2 linhas disk_full apos recuperar 5 MB, obteve {df_events:?}");
         assert!(crate::api::simple::take_disk_full_notice());
@@ -12893,7 +12913,7 @@ mod breath_tests {
             update_usage_for_tick(&conn, "r_df_w4", base, true).unwrap();
         }
         let user = crate::vault::current_user();
-        let events0 = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events0 = crate::vault::read_tamper_events(&user, 10);
         assert_eq!(events0.iter().filter(|e| e.kind == "disk_full").count(), 0);
         assert!(!crate::api::simple::take_disk_full_notice());
 
@@ -12919,7 +12939,7 @@ mod breath_tests {
             update_usage_for_tick(&conn, "r_df_w4", base + 90, true).unwrap();
         }
 
-        let events1 = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events1 = crate::vault::read_tamper_events(&user, 10);
         let df_events: Vec<_> = events1.iter().filter(|e| e.kind == "disk_full").collect();
         assert_eq!(df_events.len(), 1, "1,5 MB nao deve fechar episodio, obteve {df_events:?}");
         assert!(!crate::api::simple::take_disk_full_notice());
@@ -12941,7 +12961,7 @@ mod breath_tests {
             update_usage_for_tick(&conn, "r_df_w5", base, true).unwrap();
         }
         let user = crate::vault::current_user();
-        let events0 = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events0 = crate::vault::read_tamper_events(&user, 10);
         assert_eq!(events0.iter().filter(|e| e.kind == "disk_full").count(), 0);
         assert!(!crate::api::simple::take_disk_full_notice());
 
@@ -12964,7 +12984,7 @@ mod breath_tests {
             update_usage_for_tick(&conn, "r_df_w5", base + 90, true).unwrap();
         }
 
-        let events1 = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events1 = crate::vault::read_tamper_events(&user, 10);
         assert_eq!(events1.iter().filter(|e| e.kind == "disk_full").count(), 1);
         assert!(!crate::api::simple::take_disk_full_notice());
     }
@@ -12992,7 +13012,7 @@ mod breath_tests {
             update_usage_for_tick(&conn, "r_df_w6", base + 29, true).unwrap();
         }
         let user = crate::vault::current_user();
-        let events0 = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events0 = crate::vault::read_tamper_events(&user, 10);
         assert_eq!(events0.iter().filter(|e| e.kind == "disk_full").count(), 0);
         assert!(!crate::api::simple::take_disk_full_notice());
 
@@ -13000,7 +13020,7 @@ mod breath_tests {
             let conn = db::get_conn().lock();
             update_usage_for_tick(&conn, "r_df_w6", base + 30, true).unwrap();
         }
-        let events1 = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events1 = crate::vault::read_tamper_events(&user, 10);
         assert_eq!(events1.iter().filter(|e| e.kind == "disk_full").count(), 1);
         assert!(crate::api::simple::take_disk_full_notice());
     }

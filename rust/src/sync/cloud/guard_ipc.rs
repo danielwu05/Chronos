@@ -1137,3 +1137,272 @@ pub fn start_linux_test_guard_server(
         join: Some(join),
     }
 }
+
+#[cfg(test)]
+pub struct TestGuardHandle {
+    #[cfg(target_os = "linux")]
+    inner: TestLinuxGuardHandle,
+    #[cfg(not(target_os = "linux"))]
+    cloud_file: std::path::PathBuf,
+    #[cfg(not(target_os = "linux"))]
+    client: Arc<dyn CloudGuardClient>,
+}
+
+#[cfg(test)]
+impl TestGuardHandle {
+    pub fn client(&self) -> Arc<dyn CloudGuardClient> {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner.client()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Arc::clone(&self.client)
+        }
+    }
+
+    pub fn cloud_account_file(&self) -> &std::path::Path {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner.cloud_account_file()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            &self.cloud_file
+        }
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod portable_test_guard {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use rusqlite::{Connection, OpenFlags};
+
+    use super::{
+        decode_cloud_ipc_response, handle_cloud_ipc_with, CloudGuardClient, CloudIpcRequest,
+        CloudIpcResponse, GuardClientError, PrivilegedCloudStore,
+    };
+    use crate::sync::cloud::account::{
+        clear_account, load_privileged_account, save_privileged_account, CloudAccount,
+        CloudAccountSummary,
+    };
+    use crate::sync::cloud::backend::{AccountSaveHook, ListOutcome};
+    use crate::sync::cloud::http::{base64_decode, base64_encode};
+    use crate::sync::SyncError;
+
+    pub(super) struct PortableTestCloudStore {
+        pub(super) db_path: PathBuf,
+        pub(super) account_file: PathBuf,
+    }
+
+    impl PortableTestCloudStore {
+        fn open_db_ro(&self) -> Option<Connection> {
+            if !self.db_path.is_file() {
+                return None;
+            }
+            Connection::open_with_flags(
+                &self.db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .ok()
+        }
+
+        fn db_config(&self, key: &str) -> Option<String> {
+            let conn = self.open_db_ro()?;
+            conn.query_row(
+                "SELECT value FROM app_config WHERE key = ?1",
+                [key],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+        }
+    }
+
+    impl PrivilegedCloudStore for PortableTestCloudStore {
+        fn load_account(&self) -> Result<Option<CloudAccount>, SyncError> {
+            load_privileged_account(&self.account_file)
+        }
+
+        fn save_account(&self, account: &CloudAccount) -> Result<(), SyncError> {
+            save_privileged_account(&self.account_file, account)
+        }
+
+        fn clear_account(&self) -> Result<(), SyncError> {
+            clear_account(&self.account_file)
+        }
+
+        fn save_hook(&self) -> AccountSaveHook {
+            let path = self.account_file.clone();
+            Arc::new(move |acc| save_privileged_account(&path, acc))
+        }
+
+        fn is_anti_cheat_active(&self) -> bool {
+            if let Some(conn) = self.open_db_ro() {
+                return crate::sync::merge::local_anti_cheat_active(
+                    &conn,
+                    crate::trusted_time::system_now_secs(),
+                );
+            }
+            false
+        }
+
+        fn is_parental_child(&self) -> bool {
+            let mode = self.db_config("app_mode").unwrap_or_default();
+            let role = self.db_config("device_role").unwrap_or_default();
+            mode.eq_ignore_ascii_case("PARENTAL") && role.eq_ignore_ascii_case("CHILD")
+        }
+
+        fn verify_guardian_password(&self, candidate: &str) -> bool {
+            let Some(conn) = self.open_db_ro() else {
+                return false;
+            };
+            let now = crate::trusted_time::now_secs();
+            if crate::sync::auth::guardian_password_lockout_remaining_secs(&conn, now) > 0 {
+                return false;
+            }
+            crate::sync::auth::verify_stored_guardian_password(&conn, candidate)
+        }
+
+        fn has_guardian_disconnect_entry(&self) -> bool {
+            let Some(conn) = self.open_db_ro() else {
+                return false;
+            };
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT r.payload_json FROM sync_journal_remote r
+                 JOIN paired_devices d ON d.device_id = r.device_id
+                 WHERE r.payload_type = ?1 AND r.applied = 1 AND d.revoked = 0
+                   AND UPPER(d.role) = 'PARENT'",
+            ) else {
+                return false;
+            };
+            let Ok(rows) = stmt.query_map([crate::sync::journal::PAYLOAD_CLOUD_ACCOUNT_UPDATE], |r| {
+                r.get::<_, String>(0)
+            }) else {
+                return false;
+            };
+            let mut best: Option<(i64, bool)> = None;
+            for raw in rows.flatten() {
+                if let Ok(crate::sync::journal::JournalPayload::CloudAccountUpdate {
+                    revision_utc,
+                    account,
+                }) = serde_json::from_str::<crate::sync::journal::JournalPayload>(&raw)
+                {
+                    if best.is_none_or(|(r, _)| revision_utc > r) {
+                        best = Some((revision_utc, account.is_none()));
+                    }
+                }
+            }
+            best.is_some_and(|(_, is_none)| is_none)
+        }
+    }
+
+    pub(super) struct LocalTestGuardClient {
+        pub(super) store: Arc<PortableTestCloudStore>,
+    }
+
+    impl LocalTestGuardClient {
+        fn send(&self, req: CloudIpcRequest) -> Result<CloudIpcResponse, GuardClientError> {
+            decode_cloud_ipc_response(handle_cloud_ipc_with(req, self.store.as_ref()))
+        }
+    }
+
+    impl CloudGuardClient for LocalTestGuardClient {
+        fn status(&self) -> Result<CloudAccountSummary, GuardClientError> {
+            let resp = self.send(CloudIpcRequest::CloudStatus)?;
+            Ok(resp.cloud_status.unwrap_or_default())
+        }
+
+        fn set_account(&self, account: &CloudAccount) -> Result<(), GuardClientError> {
+            self.send(CloudIpcRequest::CloudSetAccount {
+                account: account.clone(),
+            })?;
+            Ok(())
+        }
+
+        fn disconnect(
+            &self,
+            guardian_password: Option<&str>,
+            from_guardian_journal: bool,
+        ) -> Result<(), GuardClientError> {
+            self.send(CloudIpcRequest::CloudDisconnect {
+                guardian_password: guardian_password.map(str::to_string),
+                from_guardian_journal,
+            })?;
+            Ok(())
+        }
+
+        fn probe(&self) -> Result<(), GuardClientError> {
+            self.send(CloudIpcRequest::CloudProbe)?;
+            Ok(())
+        }
+
+        fn list(&self, device_id: &str) -> Result<ListOutcome, GuardClientError> {
+            let resp = self.send(CloudIpcRequest::CloudList {
+                device_id: device_id.to_string(),
+            })?;
+            Ok(resp.cloud_list.unwrap_or_default())
+        }
+
+        fn put(&self, device_id: &str, name: &str, data: &[u8]) -> Result<(), GuardClientError> {
+            self.send(CloudIpcRequest::CloudPut {
+                device_id: device_id.to_string(),
+                name: name.to_string(),
+                data_b64: base64_encode(data),
+            })?;
+            Ok(())
+        }
+
+        fn get(&self, device_id: &str, name: &str) -> Result<Vec<u8>, GuardClientError> {
+            let resp = self.send(CloudIpcRequest::CloudGet {
+                device_id: device_id.to_string(),
+                name: name.to_string(),
+            })?;
+            let b64 = resp.cloud_data_b64.unwrap_or_default();
+            base64_decode(&b64).map_err(GuardClientError::Other)
+        }
+
+        fn invite_link(
+            &self,
+            guardian_password: &str,
+            payload_json: &str,
+            code: &str,
+        ) -> Result<String, GuardClientError> {
+            let resp = self.send(CloudIpcRequest::CloudInviteLink {
+                guardian_password: guardian_password.to_string(),
+                payload_json: payload_json.to_string(),
+                code: code.to_string(),
+            })?;
+            Ok(resp.message.unwrap_or_default())
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn start_test_guard_server(
+    srv_dir: std::path::PathBuf,
+    user: &str,
+    db_path: std::path::PathBuf,
+) -> TestGuardHandle {
+    #[cfg(target_os = "linux")]
+    {
+        TestGuardHandle {
+            inner: start_linux_test_guard_server(srv_dir, user, db_path),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let cloud_file = srv_dir
+            .join("var_lib_chronos")
+            .join(user)
+            .join("cloud_account.json");
+        let store = Arc::new(portable_test_guard::PortableTestCloudStore {
+            db_path,
+            account_file: cloud_file.clone(),
+        });
+        let client: Arc<dyn CloudGuardClient> =
+            Arc::new(portable_test_guard::LocalTestGuardClient { store });
+        TestGuardHandle { cloud_file, client }
+    }
+}

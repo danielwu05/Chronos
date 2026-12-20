@@ -1833,7 +1833,7 @@ fn pairing_secret_right_wrong_expired_and_lockout_after_5_errors() {
     .unwrap();
     // S3 + CLOUD-CRED: a conta de nuvem do responsável vai junto (canal Noise cifrado) e é gravada só no serviço.
     let _srv_dir = TempDirGuard::new("pair_cloud_srv");
-    let srv = crate::sync::cloud::guard_ipc::start_linux_test_guard_server(
+    let srv = crate::sync::cloud::guard_ipc::start_test_guard_server(
         _srv_dir.0.clone(),
         "child",
         child_path.clone(),
@@ -2457,7 +2457,7 @@ fn s3_1_guardian_cloud_account_updates_reach_already_paired_child() {
     let child_gk = _child_gk_dir.path("group_key.json");
     let child_acc = account_path(&child_gk);
     let _srv_dir = TempDirGuard::new("s3_1_srv");
-    let srv = crate::sync::cloud::guard_ipc::start_linux_test_guard_server(
+    let srv = crate::sync::cloud::guard_ipc::start_test_guard_server(
         _srv_dir.0.clone(),
         "child",
         child_path.clone(),

@@ -2173,7 +2173,7 @@ fn sync2a_legacy_1s_intervals_still_count_and_sync_equally() {
 #[test]
 fn cloud_cred_child_saves_only_in_service_and_user_file_does_not_exist() {
     use super::guard_ipc::{
-        start_linux_test_guard_server, TestGuardScope,
+        start_test_guard_server, TestGuardScope,
     };
 
     let (a, b) = two_devices();
@@ -2181,7 +2181,7 @@ fn cloud_cred_child_saves_only_in_service_and_user_file_does_not_exist() {
     set_config(&a, "device_role", "CHILD");
 
     let srv_dir = TempDirGuard::new("cloud_cred_srv");
-    let srv_handle = start_linux_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
+    let srv_handle = start_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
     let _scope = TestGuardScope::install(srv_handle.client());
 
     let acc = CloudAccount::webdav("https://dav.exemplo.com/remote.php/dav", "pai", "segredo-super");
@@ -2217,7 +2217,7 @@ fn cloud_cred_child_saves_only_in_service_and_user_file_does_not_exist() {
     set_config(&b, "device_role", "NONE");
     set_config(&b, "anti_cheat_mode", "CHALLENGE");
     let srv_b_dir = TempDirGuard::new("cloud_cred_srv_ab");
-    let srv_b = start_linux_test_guard_server(srv_b_dir.0.clone(), "user_b", b.path.clone());
+    let srv_b = start_test_guard_server(srv_b_dir.0.clone(), "user_b", b.path.clone());
     let _scope_b = TestGuardScope::install(srv_b.client());
     save_cloud_account_for_mode(&b.db.lock(), &b.ctx.group_key_path, &acc, NOW).unwrap();
     assert!(!account_path(&b.ctx.group_key_path).exists());
@@ -2228,7 +2228,7 @@ fn cloud_cred_child_saves_only_in_service_and_user_file_does_not_exist() {
 
 #[test]
 fn cloud_cred_app_requests_sync_and_service_uploads_and_downloads_batches() {
-    use super::guard_ipc::{start_linux_test_guard_server, TestGuardScope};
+    use super::guard_ipc::{start_test_guard_server, TestGuardScope};
 
     let (a, b) = two_devices();
     add_rule(&a, "yt", 3600);
@@ -2251,7 +2251,7 @@ fn cloud_cred_app_requests_sync_and_service_uploads_and_downloads_batches() {
 
     // Filho (A) entrega a credencial só ao serviço; arquivo do usuário não existe.
     let srv_dir = TempDirGuard::new("cloud_cred_sync_srv");
-    let srv = start_linux_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
+    let srv = start_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
     let _scope = TestGuardScope::install(srv.client());
     let acc = CloudAccount::webdav(&dav.url(), "pai", "senha-secreta");
     save_cloud_account_for_mode(&a.db.lock(), &a.ctx.group_key_path, &acc, NOW).unwrap();
@@ -2299,7 +2299,7 @@ fn cloud_cred_absent_service_returns_clear_error_and_writes_nothing_to_user() {
 
 #[test]
 fn cloud_cred_migration_moves_to_service_and_deletes_user_copy() {
-    use super::guard_ipc::{start_linux_test_guard_server, TestGuardScope};
+    use super::guard_ipc::{start_test_guard_server, TestGuardScope};
 
     let (a, b) = two_devices();
     add_rule(&a, "yt", 3600);
@@ -2318,7 +2318,7 @@ fn cloud_cred_migration_moves_to_service_and_deletes_user_copy() {
     set_config(&a, "app_mode", "PARENTAL");
     set_config(&a, "device_role", "CHILD");
     let srv_dir = TempDirGuard::new("cloud_cred_mig");
-    let srv = start_linux_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
+    let srv = start_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
     let _scope = TestGuardScope::install(srv.client());
 
     let out = rt.block_on(sync_with_cloud_for_mode(&a.ctx, &HashSet::new(), NOW));
@@ -2332,7 +2332,7 @@ fn cloud_cred_migration_moves_to_service_and_deletes_user_copy() {
 
 #[test]
 fn cloud_cred_corrupt_service_file_records_error_and_tamper_alert_without_user_fallback() {
-    use super::guard_ipc::{start_linux_test_guard_server, TestGuardScope};
+    use super::guard_ipc::{start_test_guard_server, TestGuardScope};
 
     let (a, b) = two_devices();
     set_config(&a, "app_mode", "PARENTAL");
@@ -2345,7 +2345,7 @@ fn cloud_cred_corrupt_service_file_records_error_and_tamper_alert_without_user_f
     save_account(&user_path, &CloudAccount::webdav(&dav.url(), "u", "p")).unwrap();
 
     let srv_dir = TempDirGuard::new("cloud_cred_corrupt");
-    let srv = start_linux_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
+    let srv = start_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
     let _scope = TestGuardScope::install(srv.client());
     std::fs::create_dir_all(srv.cloud_account_file().parent().unwrap()).unwrap();
     std::fs::write(srv.cloud_account_file(), b"{corrupt json!!!").unwrap();
@@ -2399,7 +2399,7 @@ fn cloud_cred_parent_and_self_control_without_ab_keep_user_path_regression() {
 
 #[test]
 fn cloud_cred_child_disconnect_requires_guardian_password_and_clears_service() {
-    use super::guard_ipc::{start_linux_test_guard_server, TestGuardScope};
+    use super::guard_ipc::{start_test_guard_server, TestGuardScope};
     use crate::sync::auth::{hash_guardian_password, store_guardian_password_hash};
 
     let (a, b) = two_devices();
@@ -2412,7 +2412,7 @@ fn cloud_cred_child_disconnect_requires_guardian_password_and_clears_service() {
     }
 
     let srv_dir = TempDirGuard::new("cloud_cred_disc");
-    let srv = start_linux_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
+    let srv = start_test_guard_server(srv_dir.0.clone(), "filho", a.path.clone());
     let _scope = TestGuardScope::install(srv.client());
     let acc = CloudAccount::webdav("https://dav.exemplo.com/dav", "pai", "segredo");
     save_cloud_account_for_mode(&a.db.lock(), &a.ctx.group_key_path, &acc, NOW).unwrap();

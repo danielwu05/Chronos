@@ -3355,6 +3355,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")] // parse_ppm só existe no módulo Linux (captura PPM do Hyprland)
     #[test]
     fn parses_ppm_and_regions() {
         let mut ppm = b"P6\n# grim\n3 2\n255\n".to_vec();
@@ -5033,27 +5034,35 @@ mod tests {
 
     #[cfg(test)]
     fn load_sample_ppm_or_image(path: &std::path::Path) -> Option<(usize, usize, Vec<u8>)> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        if ext == "ppm" {
-            let bytes = std::fs::read(path).ok()?;
-            return parse_ppm(&bytes);
-        }
-        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp") {
-            let out = std::process::Command::new("ffmpeg")
-                .args(["-v", "error", "-i"])
-                .arg(path)
-                .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "ppm", "-"])
-                .output()
-                .ok()?;
-            if out.status.success() {
-                return parse_ppm(&out.stdout);
+        #[cfg(target_os = "linux")]
+        {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if ext == "ppm" {
+                let bytes = std::fs::read(path).ok()?;
+                return parse_ppm(&bytes);
             }
+            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp") {
+                let out = std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-i"])
+                    .arg(path)
+                    .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "ppm", "-"])
+                    .output()
+                    .ok()?;
+                if out.status.success() {
+                    return parse_ppm(&out.stdout);
+                }
+            }
+            None
         }
-        None
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            None
+        }
     }
 
     #[cfg(test)]

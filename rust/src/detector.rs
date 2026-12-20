@@ -769,7 +769,7 @@ pub(crate) fn collect_protected_pids(
 }
 
 /// Pure exact-executable kill planner (used by Linux fallback termination and tests).
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(not(target_os = "android"), any(target_os = "linux", test)))]
 pub(crate) fn plan_exact_process_kills(
     procs: &[ProcessCandidate],
     self_pid: u32,

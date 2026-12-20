@@ -4036,6 +4036,7 @@ mod tests {
         let _ = std::fs::remove_file(db_file);
     }
 
+    #[cfg(target_os = "linux")] // handle_launchers_resolve_payload só existe no Linux (API local L)
     #[test]
     fn test_launchers_resolve_dom_learned_search_query_and_source_labels() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -5431,6 +5432,7 @@ mod tests {
         assert_eq!(format_local_hhmm(ts).as_deref(), Some("22:15"));
     }
 
+    #[cfg(target_os = "linux")] // servidor HTTP local_api (TcpListener + handle_api_connection_on_port) só existe no Linux
     #[test]
     fn self_block_api_check_and_blocked_page_never_block_chronos_pages() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -5522,6 +5524,7 @@ mod tests {
         let _ = std::fs::remove_file(&db_file);
     }
 
+    #[cfg(target_os = "linux")] // servidor HTTP local_api (TcpListener + handle_api_connection_on_port) só existe no Linux
     #[test]
     fn uninstall_home_l_2c_proxy_pac_respects_anti_cheat_and_keeps_localhost_direct() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

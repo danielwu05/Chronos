@@ -980,19 +980,39 @@ mod tests {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("chronos_e4_vault_{}_{}", std::process::id(), nanos));
 
-        struct VaultEnvGuard(Option<std::ffi::OsString>, std::path::PathBuf);
+        struct VaultEnvGuard {
+            prev_vault: Option<std::ffi::OsString>,
+            prev_prog_data: Option<std::ffi::OsString>,
+            prev_dev: bool,
+            dir: std::path::PathBuf,
+        }
         impl Drop for VaultEnvGuard {
             fn drop(&mut self) {
-                match &self.0 {
+                match &self.prev_vault {
                     Some(v) => unsafe { std::env::set_var("CHRONOS_VAULT_DIR", v) },
                     None => unsafe { std::env::remove_var("CHRONOS_VAULT_DIR") },
                 }
+                match &self.prev_prog_data {
+                    Some(v) => unsafe { std::env::set_var("CHRONOS_PROGRAM_DATA_DIR", v) },
+                    None => unsafe { std::env::remove_var("CHRONOS_PROGRAM_DATA_DIR") },
+                }
+                crate::profile::clear_app_data_dir_for_test();
+                crate::profile::set_dev(self.prev_dev);
                 invalidate_cache();
-                let _ = std::fs::remove_dir_all(&self.1);
+                let _ = std::fs::remove_dir_all(&self.dir);
             }
         }
-        let _vault_guard = VaultEnvGuard(std::env::var_os("CHRONOS_VAULT_DIR"), dir.clone());
+        let prev_dev = crate::profile::is_dev();
+        let _vault_guard = VaultEnvGuard {
+            prev_vault: std::env::var_os("CHRONOS_VAULT_DIR"),
+            prev_prog_data: std::env::var_os("CHRONOS_PROGRAM_DATA_DIR"),
+            prev_dev,
+            dir: dir.clone(),
+        };
         unsafe { std::env::set_var("CHRONOS_VAULT_DIR", &dir) };
+        unsafe { std::env::set_var("CHRONOS_PROGRAM_DATA_DIR", &dir) };
+        crate::profile::set_app_data_dir(&dir.to_string_lossy());
+        crate::profile::set_dev(true);
 
         db::init_db(":memory:").unwrap();
         crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
@@ -1015,7 +1035,7 @@ mod tests {
         let _ = crate::engine::tick_entity("nonexistent_e4_rule");
 
         let user = crate::vault::current_user();
-        let events = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+        let events = crate::vault::read_tamper_events(&user, 10);
         let tz_events: Vec<_> = events.iter().filter(|e| e.kind == "tz_changed").collect();
         assert_eq!(tz_events.len(), 1, "expected 1 tz_changed event, got {tz_events:?}");
         assert!(tz_events[0].detail.contains(locked_name));

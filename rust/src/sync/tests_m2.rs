@@ -2110,18 +2110,28 @@ fn sync4_17_clock_forward_reserve_tamper_logged_once() {
     let day_start = crate::holidays::to_days(2026, 12, 6) * 86_400 + 3 * 3600;
     let day_end = day_start + 86_400;
     let (t, dir) = new_sync4_in_isolated_dir("rf17", day_start, day_end, 3600);
-    let vault_dir = dir.join("vault");
-    struct VaultGuard(Option<std::ffi::OsString>);
+    struct VaultGuard {
+        prev_vault: Option<std::ffi::OsString>,
+        prev_prog_data: Option<std::ffi::OsString>,
+    }
     impl Drop for VaultGuard {
         fn drop(&mut self) {
-            match &self.0 {
+            match &self.prev_vault {
                 Some(v) => unsafe { std::env::set_var("CHRONOS_VAULT_DIR", v) },
                 None => unsafe { std::env::remove_var("CHRONOS_VAULT_DIR") },
             }
+            match &self.prev_prog_data {
+                Some(v) => unsafe { std::env::set_var("CHRONOS_PROGRAM_DATA_DIR", v) },
+                None => unsafe { std::env::remove_var("CHRONOS_PROGRAM_DATA_DIR") },
+            }
         }
     }
-    let _vg = VaultGuard(std::env::var_os("CHRONOS_VAULT_DIR"));
-    unsafe { std::env::set_var("CHRONOS_VAULT_DIR", &vault_dir) };
+    let _vg = VaultGuard {
+        prev_vault: std::env::var_os("CHRONOS_VAULT_DIR"),
+        prev_prog_data: std::env::var_os("CHRONOS_PROGRAM_DATA_DIR"),
+    };
+    unsafe { std::env::remove_var("CHRONOS_VAULT_DIR") };
+    unsafe { std::env::remove_var("CHRONOS_PROGRAM_DATA_DIR") };
 
     let d2_start = day_start + 2 * 86_400;
     let d2_end = d2_start + 86_400;
@@ -2133,8 +2143,7 @@ fn sync4_17_clock_forward_reserve_tamper_logged_once() {
     refresh_reserve_caps(&t.conn, "DEV-W", day_start + 62, day_start, day_end, false, &|_| Some(3600)).unwrap();
     super::reserve::recalculate_reserve_caps_on_conn(&t.conn, None, day_start + 63).unwrap();
 
-    let user = crate::vault::current_user();
-    let events = crate::vault::read_tamper_events_from(&crate::vault::tamper_log_path(&user), 10);
+    let events = crate::vault::read_tamper_events_from(&dir.join("tamper.log"), 10);
     let fwd: Vec<_> = events.iter().filter(|e| e.kind == "clock_forward_reserve").collect();
     assert_eq!(fwd.len(), 1, "esperado exatamente 1 evento clock_forward_reserve, obtido: {events:?}");
 

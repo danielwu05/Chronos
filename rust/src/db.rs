@@ -3984,6 +3984,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "linux")] // testa state_path do cofre Linux (Windows usa pipe/Guard e tem testes em windows_guard)
     #[test]
     fn e3a_5_start_fresh_refuses_when_protected_and_keeps_corrupt_file_intact() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -4025,6 +4026,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "linux")] // testa state_path e tamper_log_path do cofre Linux (Android não grava tamper aqui; W usa Guard)
     #[test]
     fn e3a_8_db_corrupt_tamper_logged_once_per_opening() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
