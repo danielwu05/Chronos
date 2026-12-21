@@ -42,6 +42,8 @@ pub mod desktop_pill;
 pub mod pill_theme;
 pub mod self_guard;
 mod frb_generated;
+#[cfg(all(test, windows))]
+mod test_crash_trap;
 
 #[cfg(not(target_os = "linux"))]
 pub mod firefox_updates {
