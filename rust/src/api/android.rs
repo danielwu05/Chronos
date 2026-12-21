@@ -368,9 +368,9 @@ mod tests {
     #[test]
     fn get_dns_blocked_domains_collects_only_blocked_non_whitelisted_site_hosts() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_android_dns_{}.db", std::process::id());
+        let db_file = std::env::temp_dir().join(format!("chronos_android_dns_{}.db", std::process::id()));
         let _ = std::fs::remove_file(&db_file);
-        db::init_db(&db_file).expect("init temp db");
+        db::init_db(db_file.to_str().unwrap()).expect("init temp db");
 
         // Blocked SITE rule -> included (normalized without scheme/www/path)
         engine::save_rule(

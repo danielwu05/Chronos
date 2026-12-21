@@ -149,9 +149,9 @@ mod tests {
     #[test]
     fn classify_youtube_cached_or_spawn_returns_cached_types_and_rejects_invalid_id() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_api_yt_classify_{}.db", std::process::id());
+        let db_file = std::env::temp_dir().join(format!("chronos_api_yt_classify_{}.db", std::process::id()));
         let _ = std::fs::remove_file(&db_file);
-        crate::db::init_db(&db_file).expect("init temp db");
+        crate::db::init_db(db_file.to_str().unwrap()).expect("init temp db");
 
         assert!(classify_youtube_cached_or_spawn("invalid".to_string()).is_none());
 

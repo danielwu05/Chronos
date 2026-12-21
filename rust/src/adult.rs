@@ -982,9 +982,9 @@ mod tests {
     #[test]
     fn test_settings_parental_anti_cheat_and_log() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_adult_{}.db", std::process::id());
+        let db_file = std::env::temp_dir().join(format!("chronos_adult_{}.db", std::process::id()));
         let _ = std::fs::remove_file(&db_file);
-        db::init_db(&db_file).expect("init temp db");
+        db::init_db(db_file.to_str().unwrap()).expect("init temp db");
 
         assert!(!settings().enabled);
         save_settings(AdultFilterSettings { enabled: true, log_attempts: true, ..Default::default() }, false).unwrap();
