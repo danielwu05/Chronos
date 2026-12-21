@@ -2179,10 +2179,26 @@ mod imp {
         Ok(false)
     }
 
+    /// Keeps the process MTA alive forever (the cookie is never released). windows-rs caches
+    /// WinRT factories in statics: if the last `CoUninitialize` tore the MTA down, COM would
+    /// unload their DLLs and the next cached call would read unmapped memory (0xC0000005).
+    fn pin_process_mta() -> Result<(), String> {
+        use windows::Win32::System::Com::CoIncrementMTAUsage;
+
+        static PINNED: Mutex<bool> = Mutex::new(false);
+        let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
+        if !*pinned {
+            unsafe { CoIncrementMTAUsage() }.map_err(|e| format!("CoIncrementMTAUsage failed: {e}"))?;
+            *pinned = true;
+        }
+        Ok(())
+    }
+
     fn enter_com_mta() -> Result<ComApartmentGuard, String> {
         use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
+        pin_process_mta()?;
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr == S_OK || hr == S_FALSE {
             Ok(ComApartmentGuard(true))
@@ -3249,6 +3265,54 @@ mod imp {
         };
         let cache_dir = icon_cache_dir();
         extract_icon_png_cached(&cand, &cache_dir)
+    }
+
+    /// windows-rs caches WinRT factories in statics; the MTA must outlive every guard, or COM
+    /// unloads the DLL behind the cached pointer (0xC0000005 in CI run 50717493416).
+    #[cfg(test)]
+    mod com_mta_tests {
+        use super::*;
+
+        fn mta_alive_from_fresh_thread() -> bool {
+            use windows::Win32::System::Com::{
+                CoGetApartmentType, APTTYPE, APTTYPEQUALIFIER, APTTYPE_MTA,
+            };
+            std::thread::spawn(|| {
+                let mut kind = APTTYPE::default();
+                let mut qualifier = APTTYPEQUALIFIER::default();
+                unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }.is_ok() && kind == APTTYPE_MTA
+            })
+            .join()
+            .unwrap()
+        }
+
+        #[test]
+        fn mta_survives_last_guard_drop() {
+            std::thread::spawn(|| drop(enter_com_mta().unwrap())).join().unwrap();
+            assert!(mta_alive_from_fresh_thread(), "MTA died with the last guard");
+        }
+
+        #[test]
+        fn mta_survives_guard_on_sta_thread() {
+            use windows::Win32::System::Com::{
+                CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+            };
+            std::thread::spawn(|| {
+                assert!(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
+                drop(enter_com_mta().unwrap());
+                unsafe { CoUninitialize() };
+            })
+            .join()
+            .unwrap();
+            assert!(mta_alive_from_fresh_thread(), "MTA not kept when the caller is STA");
+        }
+
+        #[test]
+        fn smtc_repeated_calls_from_short_lived_threads_do_not_crash() {
+            for _ in 0..30 {
+                std::thread::spawn(fetch_smtc_playing_lines).join().unwrap();
+            }
+        }
     }
 }
 
