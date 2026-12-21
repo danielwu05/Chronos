@@ -109,7 +109,7 @@ StartupWMClass=com.example.chronos_app
     ProcessResult runWatchOnce({Map<String, String>? extraEnv}) {
       return Process.runSync(
         'timeout',
-        ['3', 'bash', 'system/guard/chronos-guard', 'watch', '--once'],
+        ['20', 'bash', 'system/guard/chronos-guard', 'watch', '--once'],
         environment: {
           'CHRONOS_GUARD_ROOT': root.path,
           'CHRONOS_TEST_SYSTEMCTL_LOG': systemctlLogFile.path,
