@@ -4526,7 +4526,10 @@ mod tests {
     #[test]
     fn test_injected_html_propagates_anti_cheat_state_to_hud() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_proxy_ac_html_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_proxy_ac_html_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -4562,7 +4565,10 @@ mod tests {
     #[test]
     fn test_lutris_api_games_search_json_is_filtered() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_proxy_lutris_api_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_proxy_lutris_api_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -4620,7 +4626,10 @@ mod tests {
     #[test]
     fn test_lutris_interception_and_multiprovider_page_block_label() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_proxy_lutris_block_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_proxy_lutris_block_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -4667,7 +4676,10 @@ mod tests {
     #[test]
     fn test_steam_tags_unified_blocking_across_all_paths() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_proxy_steam_tags_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_proxy_steam_tags_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -5079,7 +5091,10 @@ mod tests {
     #[test]
     fn match1_strict_domain_matching_in_proxy_and_whitelist() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_match1_proxy_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_match1_proxy_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -5207,7 +5222,10 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            let db_file = format!("/tmp/chronos_self_block_proxy_{}.db", std::process::id());
+            let db_file = std::env::temp_dir()
+                .join(format!("chronos_self_block_proxy_{}.db", std::process::id()))
+                .to_string_lossy()
+                .into_owned();
             let _ = std::fs::remove_file(&db_file);
             db::init_db(&db_file).expect("init temp db");
 
@@ -5288,7 +5306,10 @@ mod tests {
     #[test]
     fn ff_proxy_l_pinned_bypass_never_skips_rules_or_adult() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_ff_proxy_l_unit_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_ff_proxy_l_unit_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -5646,7 +5667,10 @@ mod tests {
     #[test]
     fn breath_proxy_l_pending_rule_priority_whitelist_grace_and_heartbeat_js() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_breath_proxy_unit_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_breath_proxy_unit_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -5787,7 +5811,10 @@ mod tests {
     #[test]
     fn subresource_block_decision_unit() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_subres_unit_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_subres_unit_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -5833,7 +5860,10 @@ mod tests {
     #[test]
     fn subresource_keyword_vs_domain_scope_unit() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_subres_kw_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_subres_kw_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -5885,7 +5915,10 @@ mod tests {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(SUBRESOURCE_RULES_CACHE_TTL <= std::time::Duration::from_secs(2));
 
-        let db_file = format!("/tmp/chronos_subres_cache_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_subres_cache_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 

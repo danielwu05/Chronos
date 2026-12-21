@@ -333,7 +333,10 @@ mod tests {
     #[test]
     fn test_custom_holidays_and_quotas_with_anti_cheat() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_holidays_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_holidays_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 

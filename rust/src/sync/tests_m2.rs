@@ -1769,7 +1769,10 @@ fn sync4_07_missing_yesterday_batch_falls_back_to_equal_split_sum_le_quota() {
 #[test]
 fn sync4_08_midday_quota_edit_recalculates_once_then_freezes() {
     let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let db_file = format!("/tmp/chronos_sync4_08_{}.db", std::process::id());
+    let db_file = std::env::temp_dir()
+        .join(format!("chronos_sync4_08_{}.db", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
     let _ = std::fs::remove_file(&db_file);
     crate::db::init_db(&db_file).expect("init temp db");
     crate::db::set_config("device_id", "DEV-W").unwrap();

@@ -3781,7 +3781,10 @@ mod tests {
 
         // Whitelisting one item of a group must not exempt the whole group
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_wl_item_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_wl_item_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -3815,7 +3818,10 @@ mod tests {
     #[test]
     fn test_extension_auto_update_toggle_and_request_nonce() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_ext_update_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_ext_update_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -3887,7 +3893,10 @@ mod tests {
     #[test]
     fn test_parse_group_pattern_details_and_autocomplete_and_sse() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_local_api_test_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_local_api_test_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         crate::db::init_db(&db_file).expect("init temp db");
 
@@ -3946,7 +3955,10 @@ mod tests {
     #[test]
     fn test_anti_cheat_enable_and_disable_unlocks_steam_filters_and_sse() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_ac_toggle_test_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_ac_toggle_test_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         crate::db::init_db(&db_file).expect("init temp db");
 
@@ -4040,7 +4052,10 @@ mod tests {
     #[test]
     fn test_launchers_resolve_dom_learned_search_query_and_source_labels() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_local_api_resolve_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_local_api_resolve_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -4129,7 +4144,10 @@ mod tests {
     #[test]
     fn pill_settings_endpoint_reads_and_persists_auto_hide_fullscreen() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_local_api_pill_settings_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_local_api_pill_settings_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).unwrap();
 
@@ -4568,7 +4586,10 @@ mod tests {
     #[test]
     fn sec1_origin_and_cors_enforced_across_all_api_routes_and_preflight() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_sec1_origin_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_sec1_origin_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -4796,7 +4817,10 @@ mod tests {
     #[test]
     fn parent_token_local_api_and_blocked_html_refuse_guardian_managed_rule() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_parent_token_api_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_parent_token_api_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_primary_language("pt-BR").unwrap();
@@ -5436,7 +5460,10 @@ mod tests {
     #[test]
     fn self_block_api_check_and_blocked_page_never_block_chronos_pages() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_self_block_local_api_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_self_block_local_api_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -5528,7 +5555,10 @@ mod tests {
     #[test]
     fn uninstall_home_l_2c_proxy_pac_respects_anti_cheat_and_keeps_localhost_direct() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_pac_2c_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_pac_2c_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         let _ = crate::engine::debug_disable_anti_cheat();

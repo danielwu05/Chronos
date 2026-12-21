@@ -7551,7 +7551,10 @@ mod tests {
     #[test]
     fn pgj2_parental_child_disables_ab_only_with_guardian_password() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_pgj2_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_pgj2_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         let now = crate::trusted_time::now_secs();
@@ -7591,7 +7594,10 @@ mod tests {
     #[test]
     fn challenge_text_pool_custom_texts_and_anti_cheat_lock() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_challenge_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_challenge_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -7761,7 +7767,10 @@ mod tests {
     #[test]
     fn undo_delete_rule_restores_rule_and_usage_intervals() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_undo_rule_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_undo_rule_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -7818,7 +7827,10 @@ mod tests {
     #[test]
     fn undo_delete_fails_after_10_seconds() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_undo_exp_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_undo_exp_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -7842,7 +7854,10 @@ mod tests {
     #[test]
     fn undo_delete_refuses_when_id_recreated() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_undo_dup_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_undo_dup_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -7863,7 +7878,10 @@ mod tests {
     #[test]
     fn undo_delete_whitelist_group_round_trip_cleanup_and_anticheat() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_undo_wl_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_undo_wl_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -7917,7 +7935,10 @@ mod tests {
     #[test]
     fn usage_tick_sum_equals_n_seconds_and_ignores_same_second_duplicate_calls() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_usage_tick_dup_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_usage_tick_dup_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -7958,7 +7979,10 @@ mod tests {
     #[test]
     fn usage_tick_does_not_bridge_inactive_second_or_desync_after_jitter() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_usage_tick_gap_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_usage_tick_gap_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -7994,7 +8018,10 @@ mod tests {
     #[test]
     fn sync1_desktop_tick_records_real_device_id_and_enters_outbox() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_sync1_tick_id_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_sync1_tick_id_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config("device_id", "DEV-WIN-42").unwrap();
@@ -8037,7 +8064,10 @@ mod tests {
     #[test]
     fn sync1_desktop_tick_without_configured_device_id_does_not_break() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_sync1_no_dev_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_sync1_no_dev_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -8088,7 +8118,10 @@ mod tests {
         let _clock_guard = ClockGuard;
         crate::trusted_time::clear_runtime_offset();
 
-        let db_file = format!("/tmp/chronos_clock_back_repro_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_clock_back_repro_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -8167,7 +8200,10 @@ mod tests {
         let _clock_guard = ClockGuard;
         crate::trusted_time::clear_runtime_offset();
 
-        let db_file = format!("/tmp/chronos_clock_back_e2_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_clock_back_e2_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -8256,7 +8292,10 @@ mod tests {
         let _clock_guard = ClockGuard;
         crate::trusted_time::clear_runtime_offset();
 
-        let db_file = format!("/tmp/chronos_clock_back_same_day_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_clock_back_same_day_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -8333,7 +8372,10 @@ mod tests {
         let _clock_guard = ClockGuard;
         crate::trusted_time::clear_runtime_offset();
 
-        let db_file = format!("/tmp/chronos_tick_idemp_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_tick_idemp_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -8397,7 +8439,10 @@ mod tests {
         let _clock_guard = ClockGuard;
         crate::trusted_time::clear_runtime_offset();
 
-        let db_file = format!("/tmp/chronos_clock_back_midnight_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_clock_back_midnight_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -8464,7 +8509,10 @@ mod tests {
         let _clock_guard = ClockGuard;
         crate::trusted_time::clear_runtime_offset();
 
-        let db_file = format!("/tmp/chronos_clock_back_android_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_clock_back_android_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config("device_id", "DEV-ANDROID-CB").unwrap();
@@ -8520,7 +8568,10 @@ mod tests {
         let _clock_guard = ClockGuard;
         crate::trusted_time::clear_runtime_offset();
 
-        let db_file = format!("/tmp/chronos_w_clock_mini3_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_w_clock_mini3_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -8638,7 +8689,10 @@ mod tests {
     #[test]
     fn sync1_migrates_today_local_device_intervals_once_idempotently_without_double_count() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_sync1_migrate_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_sync1_migrate_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config("device_id", "DEV-WIN-MIG").unwrap();
@@ -8718,7 +8772,10 @@ mod tests {
     #[test]
     fn sync1_ongoing_interval_extension_is_reexported_not_only_insert() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_sync1_extend_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_sync1_extend_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config("device_id", "DEV-WIN-EXT").unwrap();
@@ -8770,7 +8827,10 @@ mod tests {
     #[test]
     fn test_rule_icon_save_read_and_anti_cheat() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_rule_icon_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_rule_icon_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -8974,7 +9034,10 @@ mod tests {
     #[test]
     fn evaluate_foreground_covers_all_linux_decision_cases() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_eval_fg_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_eval_fg_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -9183,7 +9246,10 @@ mod tests {
     #[test]
     fn s3_reserve_cap_tightens_quota_only_for_its_day_and_never_raises_it() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_reserve_cap_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_reserve_cap_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         save_rule("yt_cap", "YouTube", 600, "SELF_CONTROL", "APP", "com.google.android.youtube", None, None)
@@ -9226,7 +9292,10 @@ mod tests {
     #[test]
     fn record_usage_interval_persists_with_device_id_and_triggers_quota_block() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_record_usage_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_record_usage_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config("device_id", "DEV-ANDROID-42").unwrap();
@@ -9349,7 +9418,10 @@ mod tests {
             tzset();
         }
 
-        let db_file = format!("/tmp/chronos_record_usage_local_mid_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_record_usage_local_mid_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config("device_id", "DEV-LOCAL-MID").unwrap();
@@ -9405,7 +9477,10 @@ mod tests {
     #[test]
     fn sync2a_android_continuous_120s_extends_single_interval() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_sync2a_120s_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_sync2a_120s_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config("device_id", "DEV-ANDROID-SYNC2A").unwrap();
@@ -9498,7 +9573,10 @@ mod tests {
     #[test]
     fn sync2a_android_pause_starts_new_interval_without_charging_gap() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_sync2a_pause_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_sync2a_pause_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config("device_id", "DEV-ANDROID-PAUSE").unwrap();
@@ -9581,7 +9659,10 @@ mod tests {
             tzset();
         }
 
-        let db_file = format!("/tmp/chronos_sync2a_mid_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_sync2a_mid_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config("device_id", "DEV-ANDROID-MID").unwrap();
@@ -10812,7 +10893,10 @@ mod breath_tests {
     #[test]
     fn match1_strict_domain_path_idn_and_foreground_whitelist() {
         let _guard = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_match1_engine_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_match1_engine_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -11435,7 +11519,10 @@ mod breath_tests {
         let tmp_dir = std::env::temp_dir().join(format!("chronos_w_clock_m4_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
-        let db_file = format!("/tmp/chronos_w_clock_m4_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_w_clock_m4_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         let _cleanup = Cleanup {
             dir: tmp_dir.clone(),
@@ -11636,7 +11723,10 @@ mod breath_tests {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _tz_guard = E3aTzGuard::set("Europe/Lisbon");
 
-        let db_file = format!("/tmp/chronos_e3a_1_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_e3a_1_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config(crate::locked_tz::CONFIG_KEY, "America/Sao_Paulo").unwrap();
@@ -11683,7 +11773,10 @@ mod breath_tests {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _tz_guard = E3aTzGuard::set("Europe/Lisbon");
 
-        let db_file = format!("/tmp/chronos_e3a_2_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_e3a_2_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config(crate::locked_tz::CONFIG_KEY, "America/Sao_Paulo").unwrap();
@@ -11756,7 +11849,10 @@ mod breath_tests {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _tz_guard = E3aTzGuard::set("Europe/Lisbon");
 
-        let db_file = format!("/tmp/chronos_e3a_3_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_e3a_3_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         db::set_config(crate::locked_tz::CONFIG_KEY, "America/Sao_Paulo").unwrap();
@@ -12015,8 +12111,8 @@ mod breath_tests {
     }
 
     fn setup_disk_full_db(tag: &str) -> DiskFullTestGuard {
-        let db_dir = std::path::PathBuf::from(format!(
-            "/tmp/chronos_disk_full_{}_{}",
+        let db_dir = std::env::temp_dir().join(format!(
+            "chronos_disk_full_{}_{}",
             tag,
             std::process::id()
         ));
@@ -13171,7 +13267,10 @@ mod breath_tests {
     #[test]
     fn self_block_rules_refused_on_save_and_ignored_in_engine() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_self_block_engine_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_self_block_engine_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
 
@@ -13392,7 +13491,10 @@ mod f6_w_breath_deadlock_tests {
     #[test]
     fn f6w_pending_breath_with_global_db_does_not_deadlock() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_f6w_deadlock_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_f6w_deadlock_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         {
@@ -13419,7 +13521,10 @@ mod f6_w_breath_deadlock_tests {
     fn visible_notif_text_populates_detected_target_name() {
         use crate::detector::{ActiveWindowDetails, WindowInfo};
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let db_file = format!("/tmp/chronos_vnt_{}.db", std::process::id());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_vnt_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
         let _ = std::fs::remove_file(&db_file);
         db::init_db(&db_file).expect("init temp db");
         LAST_NONCOUNTED.lock().clear();

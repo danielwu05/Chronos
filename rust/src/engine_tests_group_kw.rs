@@ -4,7 +4,10 @@ use super::*;
 use crate::detector::{ActiveWindowDetails, WindowInfo};
 
 fn init_temp_db(tag: &str) -> String {
-    let db_file = format!("/tmp/chronos_group_kw_{tag}_{}.db", std::process::id());
+    let db_file = std::env::temp_dir()
+        .join(format!("chronos_group_kw_{tag}_{}.db", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
     let _ = std::fs::remove_file(&db_file);
     db::init_db(&db_file).expect("init temp db");
     LAST_NONCOUNTED.lock().clear();

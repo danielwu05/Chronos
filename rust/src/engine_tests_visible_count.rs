@@ -139,7 +139,10 @@ fn consumed_today(eid: &str, at: i64) -> i64 {
 #[test]
 fn vc_engine_same_rule_two_identities_once_and_never_past_quota() {
     let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let db_file = format!("/tmp/chronos_vc_quota_{}.db", std::process::id());
+    let db_file = std::env::temp_dir()
+        .join(format!("chronos_vc_quota_{}.db", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
     let _ = std::fs::remove_file(&db_file);
     db::init_db(&db_file).expect("init temp db");
     save_rule("r_vc", "VC", 10, "SELF_CONTROL", "SITE", "example.org,example.net", None, None).unwrap();
