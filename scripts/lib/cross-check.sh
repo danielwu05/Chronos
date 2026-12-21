@@ -57,6 +57,7 @@ resolve_android_ndk_env() {
   if [ -n "${CC_aarch64_linux_android:-}" ] && [ -n "${AR_aarch64_linux_android:-}" ] \
     && [ -x "${CC_aarch64_linux_android}" ] && [ -x "${AR_aarch64_linux_android}" ]; then
     export CC_aarch64_linux_android AR_aarch64_linux_android
+    export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER:-$CC_aarch64_linux_android}"
     return 0
   fi
 
@@ -82,6 +83,7 @@ resolve_android_ndk_env() {
     if [ -x "$dir/aarch64-linux-android24-clang" ] && [ -x "$dir/llvm-ar" ]; then
       export CC_aarch64_linux_android="$dir/aarch64-linux-android24-clang"
       export AR_aarch64_linux_android="$dir/llvm-ar"
+      export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$dir/aarch64-linux-android24-clang"
       return 0
     fi
   done

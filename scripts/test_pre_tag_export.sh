@@ -209,7 +209,7 @@ chmod +x "$FAKE_BIN/rustup"
 cat > "$FAKE_BIN/cargo" <<'EOF'
 #!/usr/bin/env bash
 if [ -n "${FAKE_CARGO_LOG:-}" ]; then
-  printf '%s|%s\n' "$PWD" "$*" >> "$FAKE_CARGO_LOG"
+  printf '%s|%s|LINKER=%s\n' "$PWD" "$*" "${CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER:-}" >> "$FAKE_CARGO_LOG"
 fi
 if [ -n "${FAKE_CARGO_FAIL_TARGET:-}" ]; then
   for a in "$@"; do
@@ -303,6 +303,22 @@ if [ -f "$CROSS_SCRIPT" ]; then
   fi
 fi
 report_case "m" "$m_ok" "cross-check --skip-cross -> saída 0 e pulado"
+
+# n) CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER chega ao cargo com o caminho do clang do NDK
+n_ok=0
+if [ -f "$CROSS_SCRIPT" ]; then
+  n_log="$WORK/n_cargo.log"
+  n_out="$(PATH="$FAKE_BIN:$PATH" FAKE_CARGO_LOG="$n_log" \
+    CC_aarch64_linux_android="$FAKE_NDK_BIN/aarch64-linux-android24-clang" \
+    AR_aarch64_linux_android="$FAKE_NDK_BIN/llvm-ar" \
+    bash "$CROSS_SCRIPT" "$CROSS_WS" 2>&1)"
+  n_rc=$?
+  if [ "$n_rc" -eq 0 ] \
+    && grep -q "aarch64-linux-android|LINKER=$FAKE_NDK_BIN/aarch64-linux-android24-clang" "$n_log"; then
+    n_ok=1
+  fi
+fi
+report_case "n" "$n_ok" "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER exportado com o clang do NDK"
 
 TOTAL=$((PASS + FAIL))
 echo "TOTAL: $PASS/$TOTAL PASS ($FAIL FAIL)"
