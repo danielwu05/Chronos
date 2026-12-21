@@ -86,12 +86,17 @@ jobs:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "::warning::workflow_dispatch (dry-run): pulando assinatura na AMO para não gastar versão."
+            echo "has_signed_xpi=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
             echo "::warning::Segredos AMO_JWT_ISSUER/AMO_JWT_SECRET ausentes: release sem extensão do Firefox assinada."
             echo "has_signed_xpi=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          CHRONOS_XPI_VERSION="${{ steps.ver.outputs.build_name }}" \
+          CHRONOS_XPI_VERSION="${{ steps.ver.outputs.version }}" \
           CHRONOS_XPI_OUT="chronos_extension_firefox/signed.xpi" \
             scripts/sign-firefox.sh
           test -f chronos_extension_firefox/signed.xpi
