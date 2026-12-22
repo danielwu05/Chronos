@@ -1192,12 +1192,14 @@ pub fn write_rules_snapshot_at(
 }
 
 #[cfg(test)]
-static GUARD_SQLITE_OPEN_COUNT: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Per thread: a process-wide counter also counted the opens of tests running in parallel.
+    static GUARD_SQLITE_OPEN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn open_guard_sqlite_ro(db_path: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
     #[cfg(test)]
-    GUARD_SQLITE_OPEN_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    GUARD_SQLITE_OPEN_COUNT.set(GUARD_SQLITE_OPEN_COUNT.get() + 1);
     let flags =
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     rusqlite::Connection::open_with_flags(db_path, flags)
@@ -8991,7 +8993,7 @@ mod tests {
 
         for (label, bytes) in corrupt_variants {
             std::fs::write(&db_path, &bytes).unwrap();
-            GUARD_SQLITE_OPEN_COUNT.store(0, std::sync::atomic::Ordering::SeqCst);
+            GUARD_SQLITE_OPEN_COUNT.set(0);
 
             let _ = evaluate_and_sync_watchdog_anti_cheat_at(&store_dir, &candidates, 1_700_000_000);
             let ab_snap =
@@ -9001,7 +9003,7 @@ mod tests {
             let patterns = active_blocked_app_patterns_at(&store_dir, &candidates, 1_700_000_000);
 
             assert_eq!(
-                GUARD_SQLITE_OPEN_COUNT.load(std::sync::atomic::Ordering::SeqCst),
+                GUARD_SQLITE_OPEN_COUNT.get(),
                 0,
                 "guard must NOT open SQLite on corrupt DB ({label})"
             );
@@ -9015,10 +9017,10 @@ mod tests {
 
         // Healthy DB IS opened in short RO mode when valid
         std::fs::write(&db_path, &valid_bytes).unwrap();
-        GUARD_SQLITE_OPEN_COUNT.store(0, std::sync::atomic::Ordering::SeqCst);
+        GUARD_SQLITE_OPEN_COUNT.set(0);
         let _ = evaluate_and_sync_watchdog_anti_cheat_at(&store_dir, &candidates, 1_700_000_000);
         assert!(
-            GUARD_SQLITE_OPEN_COUNT.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            GUARD_SQLITE_OPEN_COUNT.get() > 0,
             "healthy DB should be opened by guard"
         );
     }
