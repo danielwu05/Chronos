@@ -208,6 +208,10 @@ class Host:
         require_space(f"PC ({job})", shutil.disk_usage(CACHE).free / 1e9, SPACE_GB[job][cached])
         shutil.rmtree(self.tmp, ignore_errors=True)
         self.tmp.mkdir(parents=True)
+        # The CRX tool refuses any key but the official one unless told the expected ID.
+        (self.tmp / "crx-tool.sh").write_text('#!/bin/sh\nexec dart run tool/build_extension_crx.dart '
+                                              '--test-expected-id "$CHRONOS_CRX_EXPECTED_ID" "$@"\n')
+        (self.tmp / "crx-tool.sh").chmod(0o755)
         fresh_workspace(self.ws, tag)
 
     def paths(self):
@@ -338,7 +342,9 @@ class WindowsVm:
         cwd = self.ws + "\\" + step.get("working-directory", ".")
         head = ["$ErrorActionPreference = 'stop'", "$ProgressPreference = 'SilentlyContinue'",
                 # sshd sets HOME; a Windows desktop session and the CI do not.
-                "Remove-Item Env:HOME -ErrorAction SilentlyContinue"]
+                "Remove-Item Env:HOME -ErrorAction SilentlyContinue",
+                # The VM disk is small: test binaries without debug info take a fraction of the space.
+                "$env:CARGO_PROFILE_DEV_DEBUG = '0'; $env:CARGO_PROFILE_TEST_DEBUG = '0'"]
         head += [f"$env:{k} = {ps_quote(v)}" for k, v in env.items()]
         head += [f"$env:Path = '{self.tools}\\python;' + $env:LOCALAPPDATA + '\\Programs\\Inno Setup 6;' + $env:Path",
                  f"Set-Location {ps_quote(cwd)}"]
@@ -415,7 +421,8 @@ def run_job(wf, job, tag, secrets, crx_id, results):
                "needs.linux-x64.outputs.has_signed_xpi": "false", **{f"secrets.{k}": v for k, v in secrets.items()}}
         base_env = {"CI": "true", "GITHUB_REF_NAME": tag, "GITHUB_REF": f"refs/tags/{tag}", "GITHUB_EVENT_NAME": "push",
                     "GITHUB_OUTPUT": tmp + sep + "out", "RUNNER_TEMP": tmp, "GITHUB_WORKSPACE": ws,
-                    "CHRONOS_CRX_EXPECTED_ID": crx_id}
+                    "CHRONOS_CRX_EXPECTED_ID": crx_id, "CHRONOS_CRX_TOOL": tmp + sep + "crx-tool.sh",
+                    "CARGO_INCREMENTAL": "0"}  # rust-cache sets the same in the CI
         for scope in (wf, wf["jobs"][job]):
             for k, v in (scope.get("env") or {}).items():
                 base_env[k] = render(v, ctx)
