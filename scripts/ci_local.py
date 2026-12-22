@@ -226,7 +226,9 @@ class Host:
 
     def execute(self, cmd, wd, env, log):
         sdk = {"ANDROID_HOME": os.environ.get("ANDROID_HOME") or str(pathlib.Path.home() / "Android/Sdk")}
-        return run_logged(cmd, log, {**os.environ, **sdk, **env}, self.ws / wd)
+        # Without this Gradle and Kotlin leave ~3 GB of daemons running after the build.
+        gradle = {"GRADLE_OPTS": "-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"}
+        return run_logged(cmd, log, {**os.environ, **sdk, **gradle, **env}, self.ws / wd)
 
     def missing(self, pattern):
         return not glob.glob(str(self.ws / pattern))
