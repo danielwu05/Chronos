@@ -4539,6 +4539,10 @@ where
 /// single-line JSON response without spawning PowerShell.
 pub fn send_raw_pipe_request(pipe_path: &str, request_line: &str) -> Result<String, String> {
     use std::io::{BufRead, BufReader, Write};
+    #[cfg(test)]
+    if pipe_path == GUARD_PIPE_NAME {
+        return Err("unit tests do not talk to the machine's Guard".to_string());
+    }
     let line = if request_line.ends_with('\n') {
         request_line.to_string()
     } else {
@@ -7605,6 +7609,17 @@ mod tests {
             !dir.path().join("contract").exists(),
             "rejected contract requests must not create contract state files"
         );
+    }
+
+    /// Unit tests must not reach the machine's Guard: with it installed they would act on the real
+    /// service, without it (CI) each query would burn the 3 s pipe retry.
+    #[test]
+    fn unit_tests_never_reach_the_real_guard_pipe() {
+        let start = std::time::Instant::now();
+        for _ in 0..5 {
+            assert!(send_guard_request(&GuardRequest::Status).is_err());
+        }
+        assert!(start.elapsed().as_millis() < 1_000, "took {:?}", start.elapsed());
     }
 
     #[test]
