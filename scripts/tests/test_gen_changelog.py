@@ -14,10 +14,11 @@ def commit(repo, msg, date):
     git(repo, "add", "f")
     git(repo, "commit", "-q", "-m", msg, env={"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date})
 
-def run(repo, *extra):
+def run(repo, *extra, env=None):
     out = Path(repo, "out.json")
-    r = subprocess.run([sys.executable, str(GEN), "--repo", repo, "--out", str(out), *extra], capture_output=True, text=True)
-    return r, (json.loads(out.read_text()) if out.exists() else None)
+    r = subprocess.run([sys.executable, str(GEN), "--repo", repo, "--out", str(out), *extra], capture_output=True, text=True, errors="replace",
+                       env={**os.environ, **(env or {})})
+    return r, (json.loads(out.read_text(encoding="utf-8")) if out.exists() else None)
 
 class GenChangelog(unittest.TestCase):
     def setUp(self):
@@ -78,6 +79,18 @@ class GenChangelog(unittest.TestCase):
         vs = data["versions"]
         self.assertEqual([v["version"] for v in vs], ["1.3.1-rc.1", "1.3.0"])
         self.assertEqual([c["subject"] for c in vs[0]["commits"]], ["fix: rc1"])
+
+    def test_saida_em_codificacao_do_windows_nao_quebra(self):
+        commit(self.repo, "feat: a", "2026-12-01T10:00:00+00:00")
+        r, data = run(self.repo, env={"PYTHONIOENCODING": "cp1252"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(data["versions"]), 1)
+
+    def test_acentos_dos_commits_nao_dependem_do_locale(self):
+        commit(self.repo, "feat: ação → “ok”", "2026-12-01T10:00:00+00:00")
+        r, data = run(self.repo, env={"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(data["versions"][0]["commits"][0]["subject"], "feat: ação → “ok”")
 
     def test_fora_de_um_repositorio_git_gera_lista_vazia(self):
         with tempfile.TemporaryDirectory() as d:

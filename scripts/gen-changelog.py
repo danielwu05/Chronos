@@ -9,6 +9,7 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 SEMVER_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-rc\.\d+)?$")
@@ -18,7 +19,7 @@ SEP_REC, SEP_FLD = "\x1e", "\x1f"
 
 
 def git(repo, *args):
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, encoding="utf-8", errors="replace")
     return r.stdout if r.returncode == 0 else None
 
 
@@ -71,6 +72,8 @@ def build(repo, current):
 
 
 def main():
+    # Windows pipes default to cp1252, which cannot encode the arrow printed below.
+    sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=".")
     ap.add_argument("--out", default="assets/changelog.json")
