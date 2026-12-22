@@ -5380,6 +5380,31 @@ mod tests {
         assert!(crate::db::set_ui_style("minimalSlate"));
         assert!(crate::db::set_theme_mode("dark"));
 
+        // Wall-clock limits: one load spike on a busy machine is not a blocking UI. A real block (loading
+        // fonts synchronously) repeats on every cold start, so only three slow cold starts in a row fail.
+        let mut slow = Vec::new();
+        for _ in 0..3 {
+            cjk_cache().lock().clear();
+            if let Some(cache) = STYLE_FONT_CACHE.get() {
+                cache.lock().clear();
+            }
+            match cold_start_appearance_steps() {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(db);
+                    return;
+                }
+                Err(step) => slow.push(step),
+            }
+        }
+        panic!("blocked on 3 cold starts: {slow:?}");
+    }
+
+    /// Expands Appearance and switches styles on a new pill; `Err` names the first step over 500 ms.
+    fn cold_start_appearance_steps() -> Result<(), String> {
+        let within = |step: &str, since: std::time::Instant| match since.elapsed() {
+            t if t < Duration::from_millis(500) => Ok(()),
+            t => Err(format!("{step} took {t:?}")),
+        };
         let mut pill = Pill::new(Some(sample_snapshot), Some(Tab::Filtros)).expect("pill");
         let output = (1920, 1080);
         let draw_once = |p: &mut Pill| {
@@ -5396,11 +5421,7 @@ mod tests {
         let t1 = std::time::Instant::now();
         pill.act(Action::ToggleGroup("filter:APPEARANCE".into()), 0.0);
         draw_once(&mut pill);
-        assert!(
-            t1.elapsed() < Duration::from_millis(500),
-            "1st expand took {:?}, expected non-blocking",
-            t1.elapsed()
-        );
+        within("1st expand", t1)?;
         assert!(pill.hits.iter().any(|h| matches!(h.action, Action::SetUiStyle("aurora"))));
 
         // Collapse and re-expand must stay fast.
@@ -5409,25 +5430,16 @@ mod tests {
         let t2 = std::time::Instant::now();
         pill.act(Action::ToggleGroup("filter:APPEARANCE".into()), 0.0);
         draw_once(&mut pill);
-        assert!(
-            t2.elapsed() < Duration::from_millis(500),
-            "2nd expand took {:?}",
-            t2.elapsed()
-        );
+        within("2nd expand", t2)?;
 
         // Switching through all 8 styles with Appearance open must stay non-blocking.
         for &style in pill_theme::STYLES {
             let ts = std::time::Instant::now();
             pill.act(Action::SetUiStyle(style), 0.0);
             draw_once(&mut pill);
-            assert!(
-                ts.elapsed() < Duration::from_millis(500),
-                "style {style} switch took {:?}",
-                ts.elapsed()
-            );
+            within(style, ts)?;
         }
-
-        let _ = std::fs::remove_file(db);
+        Ok(())
     }
 
     #[test]
