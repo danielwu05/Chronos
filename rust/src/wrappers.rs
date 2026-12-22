@@ -296,12 +296,30 @@ pub fn learn_blocked_executable(target: &str, exe: &str) {
     }
 }
 
+/// Folders any user can write to, where a renamed copy would live. Windows has no `HOME` outside
+/// shells such as ssh, so its profile folder comes from `USERPROFILE`.
+fn is_in_user_area(windows: bool, exe: &str, roots: &[String]) -> bool {
+    if !windows {
+        return roots.iter().any(|r| !r.is_empty() && exe.starts_with(r.as_str()));
+    }
+    let norm = |p: &str| p.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let exe = norm(exe);
+    roots.iter().map(|r| norm(r)).any(|r| !r.is_empty() && exe.strip_prefix(&r).is_some_and(|rest| rest.starts_with('\\')))
+}
+
+fn user_area_roots() -> Vec<String> {
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    if cfg!(target_os = "windows") {
+        vec![var("USERPROFILE"), var("PUBLIC"), std::env::temp_dir().to_string_lossy().into_owned()]
+    } else {
+        vec![var("HOME"), "/tmp".into(), "/dev/shm".into()]
+    }
+}
+
 /// A copy of a blocked executable under another name (only checked for programs in the
 /// home folder or temporary folders, where a renamed copy would live).
 pub fn is_renamed_copy(target: &str, exe: &str) -> bool {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let in_user_area = (!home.is_empty() && exe.starts_with(&home)) || exe.starts_with("/tmp") || exe.starts_with("/dev/shm");
-    if !in_user_area {
+    if !is_in_user_area(cfg!(target_os = "windows"), exe, &user_area_roots()) {
         return false;
     }
     let map = learned();
@@ -338,6 +356,22 @@ mod tests {
         assert!(tokens_match("Obsidian.AppImage", &[normalize_identity("/tmp/Obsidian-1.5.3.AppImage")]));
         assert!(!tokens_match("steam", &s(&["steam"])), "launchers keep their own handling");
         assert!(!tokens_match("discord", &cmdline_tokens(&s(&["python3", "bot.py"]))));
+    }
+
+    #[test]
+    fn user_area_on_windows_and_unix() {
+        let win = s(&["C:\\Users\\Ana", "", "C:\\Users\\Public\\"]);
+        for exe in ["C:\\Users\\Ana\\Downloads\\x.exe", "c:\\users\\ANA\\x.exe", "C:/Users/Ana/x.exe", "C:\\Users\\Public\\x.exe"] {
+            assert!(is_in_user_area(true, exe, &win), "{exe}");
+        }
+        for exe in ["C:\\Program Files\\App\\x.exe", "C:\\Users\\Anabela\\x.exe", "D:\\x.exe", ""] {
+            assert!(!is_in_user_area(true, exe, &win), "{exe}");
+        }
+        let unix = s(&["/home/ana", "/tmp", ""]);
+        assert!(is_in_user_area(false, "/home/ana/bin/x", &unix));
+        assert!(is_in_user_area(false, "/tmp/x", &unix));
+        assert!(!is_in_user_area(false, "/usr/bin/x", &unix));
+        assert!(!is_in_user_area(false, "/HOME/ana/x", &unix));
     }
 
     #[test]
