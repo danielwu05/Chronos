@@ -209,11 +209,19 @@ fn main() {
                     .await;
                     std::process::exit(0);
                 }
-                let current_rev = db::get_state_revision();
-                let rev_changed = current_rev != last_rev;
+                let (rev_changed, next_rev, fast_gs_needed) = tokio::task::spawn_blocking(move || {
+                    let current_rev = db::get_state_revision();
+                    let changed = current_rev != last_rev;
+                    if changed {
+                        local_api::notify_state_changed();
+                    }
+                    let fast_gs = grayscale::needs_fast_grayscale_tick();
+                    (changed, current_rev, fast_gs)
+                })
+                .await
+                .unwrap_or((false, last_rev, false));
                 if rev_changed {
-                    last_rev = current_rev;
-                    local_api::notify_state_changed();
+                    last_rev = next_rev;
                     rust_lib_chronos_app::sync::service::notify_local_change();
                 }
                 if notified {
@@ -226,7 +234,7 @@ fn main() {
                     && !periodic_grayscale_sync
                     && last_grayscale_focus_sync
                         .map_or(true, |t| t.elapsed() >= std::time::Duration::from_millis(750))
-                    && grayscale::needs_fast_grayscale_tick();
+                    && fast_gs_needed;
                 if force || periodic_grayscale_sync || fast_grayscale_focus {
                     if force || periodic_grayscale_sync {
                         last_grayscale_sync = Some(std::time::Instant::now());
@@ -240,17 +248,18 @@ fn main() {
                 }
                 if force || last_periodic.elapsed() >= std::time::Duration::from_secs(2) {
                     last_periodic = std::time::Instant::now();
-                    if db::try_get_conn().is_none()
-                        && matches!(
-                            db::diagnose_db_file(std::path::Path::new(&db_path_for_recovery)),
-                            db::DbHealth::Ok
-                        )
-                        && db::init_db(&db_path_for_recovery).is_ok()
-                    {
-                        eprintln!("chronos_proxy: SQLite database recovered; exiting degraded mode");
-                        local_api::notify_state_changed();
-                    }
+                    let db_path_rec = db_path_for_recovery.clone();
                     let _ = tokio::task::spawn_blocking(move || {
+                        if db::try_get_conn().is_none()
+                            && matches!(
+                                db::diagnose_db_file(std::path::Path::new(&db_path_rec)),
+                                db::DbHealth::Ok
+                            )
+                            && db::init_db(&db_path_rec).is_ok()
+                        {
+                            eprintln!("chronos_proxy: SQLite database recovered; exiting degraded mode");
+                            local_api::notify_state_changed();
+                        }
                         let _ = launchers::detect_and_enforce_launcher_filters_with_options(force);
                         let now = rust_lib_chronos_app::trusted_time::now_secs();
                         let _ = rust_lib_chronos_app::reminders::evaluate_active_rules_at(now);

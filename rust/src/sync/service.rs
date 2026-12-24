@@ -430,13 +430,9 @@ async fn sync_all_peers_async(runtime: &Arc<SyncRuntime>) -> SyncRunSummary {
 }
 
 fn apply_account_update(runtime: &Arc<SyncRuntime>, now_utc: i64) -> bool {
-    let changed = runtime
-        .ctx
-        .db
-        .with_conn(|conn| {
-            super::cloud::apply_guardian_account_update(conn, &runtime.ctx.group_key_path, now_utc)
-        })
-        .unwrap_or(false);
+    let changed =
+        super::cloud::apply_guardian_account(&runtime.ctx.db, &runtime.ctx.group_key_path, now_utc)
+            .unwrap_or(false);
     if changed {
         on_remote_state_applied();
     }
@@ -485,20 +481,10 @@ async fn cloud_round(
         || out.downloaded_entries > 0
         || out.new_devices > 0
         || !out.tamper_kinds.is_empty()
-        || runtime
-            .ctx
-            .db
-            .with_conn(|conn| {
-                Ok(super::cloud::resolve_cloud_status_for_mode(
-                    conn,
-                    &runtime.ctx.group_key_path,
-                    now_utc,
-                )
-                .ok()
-                .flatten()
-                .is_some())
-            })
-            .unwrap_or(false);
+        || super::cloud::resolve_cloud_status(&runtime.ctx.db, &runtime.ctx.group_key_path, now_utc)
+            .ok()
+            .flatten()
+            .is_some();
     if !has_cloud {
         return None;
     }
@@ -540,10 +526,7 @@ async fn refresh_caps(runtime: &Arc<SyncRuntime>, now_utc: i64, tighten: bool) {
 pub fn cloud_group_status() -> Result<(bool, bool, bool), SyncError> {
     let rt = get_or_init_runtime();
     let now = crate::trusted_time::now_secs();
-    let Some(backend) = rt
-        .ctx
-        .db
-        .with_conn(|conn| super::cloud::resolve_cloud_backend_for_mode(conn, &rt.ctx.group_key_path, now))?
+    let Some(backend) = super::cloud::resolve_cloud_backend(&rt.ctx.db, &rt.ctx.group_key_path, now)?
     else {
         return Ok((false, false, false));
     };
@@ -561,11 +544,7 @@ pub fn cloud_group_status() -> Result<(bool, bool, bool), SyncError> {
 
 fn group_backend(rt: &Arc<SyncRuntime>) -> Result<super::cloud::backend::CloudBackend, SyncError> {
     let now = crate::trusted_time::now_secs();
-    rt.ctx
-        .db
-        .with_conn(|conn| {
-            super::cloud::resolve_cloud_backend_for_mode(conn, &rt.ctx.group_key_path, now)
-        })?
+    super::cloud::resolve_cloud_backend(&rt.ctx.db, &rt.ctx.group_key_path, now)?
         .ok_or_else(|| {
             SyncError::Unauthorized(
                 "Conecte uma nuvem primeiro (Configurações → Sincronização pela nuvem).".into(),
@@ -613,10 +592,7 @@ pub fn block_on_sync<F: std::future::Future>(fut: F) -> F::Output {
 /// MULTI M3-4: convites da Família (pai: respostas + pedidos; filho: resposta do responsável).
 async fn family_invite_round(runtime: &Arc<SyncRuntime>, now_utc: i64) {
     let _ = super::invite::child_round(&runtime.ctx, now_utc).await;
-    let backend = runtime
-        .ctx
-        .db
-        .with_conn(|conn| super::cloud::resolve_cloud_backend_for_mode(conn, &runtime.ctx.group_key_path, now_utc))
+    let backend = super::cloud::resolve_cloud_backend(&runtime.ctx.db, &runtime.ctx.group_key_path, now_utc)
         .ok()
         .flatten();
     if let Some(b) = backend {
@@ -639,9 +615,7 @@ pub fn create_family_invite(
         .ok()
         .flatten();
     let Some(account) = account else {
-        let connected = ctx
-            .db
-            .with_conn(|c| super::cloud::resolve_cloud_backend_for_mode(c, &ctx.group_key_path, now_utc))
+        let connected = super::cloud::resolve_cloud_backend(&ctx.db, &ctx.group_key_path, now_utc)
             .ok()
             .flatten()
             .is_some();
@@ -769,7 +743,9 @@ pub fn start_child_pairing() -> Result<ActivePairingSession, SyncError> {
     let keys = rt.ctx.device_keys();
     rt.ctx.db.with_conn(|conn| {
         if let Some(existing) = get_active_pairing_session(conn, now_utc) {
-            return Ok(existing);
+            if !super::pairing::child_mode_refused(conn, now_utc) {
+                return Ok(existing);
+            }
         }
         start_pairing_session(conn, &keys, &addresses, now_utc)
     })
@@ -820,12 +796,34 @@ pub fn unpair_device(
 ) -> Result<bool, SyncError> {
     let rt = get_or_init_runtime();
     let now_utc = crate::trusted_time::now_secs();
+    // PB-5: filho largando o último responsável com a senha dele: o Anti-Burla sai antes, pelo caminho que o Guard aceita.
+    let needs_ab_off = rt.ctx.db.with_conn(|c| {
+        use super::merge::*;
+        let guardians: Vec<_> = list_paired_devices(c)?
+            .into_iter()
+            .filter(|d| !d.revoked && d.role.eq_ignore_ascii_case("PARENT"))
+            .collect();
+        Ok(local_device_role(c).eq_ignore_ascii_case("CHILD")
+            && local_anti_cheat_active(c, now_utc)
+            && guardians.len() == 1
+            && guardians[0].device_id == target_device_id)
+    })?;
+    if needs_ab_off {
+        crate::engine::disable_anti_cheat_with_guardian(guardian_password.unwrap_or_default())
+            .map_err(SyncError::Unauthorized)?;
+    }
     rt.rt.block_on(unpair_device_over_tcp(
         &rt.ctx,
         target_device_id,
         guardian_password,
         now_utc,
     ))
+}
+
+/// "Sair da família": deixa a prova de saída para cada filho, caso os outros responsáveis também estejam saindo.
+pub fn publish_guardian_leave() {
+    let rt = get_or_init_runtime();
+    rt.rt.block_on(crate::guardian_release::publish_leave(&rt.ctx, crate::trusted_time::now_secs()));
 }
 
 pub fn notify_leaving_parental_mode() {

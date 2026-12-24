@@ -2652,6 +2652,17 @@ cmd_contract_apply() {
   local orig_groups=""
   if [ -f "$state_file" ]; then
     orig_groups="$(sed -n 's/^GROUPS=//p' "$state_file" | tail -1 | tr -d '"')"
+    local old_mode old_until
+    old_mode="$(sed -n 's/^MODE=//p' "$state_file" | tail -1)"
+    old_until="$(sed -n 's/^UNTIL_UTC=//p' "$state_file" | tail -1)"
+    if [ "$old_mode" = "PARENTAL" ] && [ "$mode" != "PARENTAL" ]; then
+      die "contrato parental ativo só pode ser encerrado pelo responsável"
+    fi
+    # Re-applying SELF_CONTROL never brings the end closer; without deadline (0) it keeps none. Same rule as Windows.
+    if [ "$old_mode" = "SELF_CONTROL" ] && [ "$mode" = "SELF_CONTROL" ] && [ "$until_utc" -gt 0 ] \
+      && [[ "$old_until" =~ ^[0-9]+$ ]] && { [ "$old_until" -eq 0 ] || [ "$old_until" -gt "$until_utc" ]; }; then
+      until_utc="$old_until"
+    fi
   fi
 
   local to_remove="" g user_grps
@@ -2965,15 +2976,17 @@ resolve_update_pubkey_b64() {
 version_less_than() {
   local a="$1" b="$2"
   python3 - "$a" "$b" <<'PY'
-import sys
+import re, sys
 def key(v):
-    core = v.strip().lstrip("v").split("-")[0].split("+")[0]
-    return [int(p.strip()) if p.strip().isdigit() else 0 for p in core.split(".") if p != ""]
-ka, kb = key(sys.argv[1]), key(sys.argv[2])
-n = max(len(ka), len(kb))
-ka += [0] * (n - len(ka))
-kb += [0] * (n - len(kb))
-sys.exit(0 if ka < kb else 1)
+    core, _, suffix = v.strip().lstrip("v").split("+")[0].partition("-")
+    nums = [int(p.strip()) if p.strip().isdigit() else 0 for p in core.split(".") if p != ""]
+    while nums and nums[-1] == 0:
+        nums.pop()
+    # unknown suffix < rc.1 < rc.2 < final (same order as the app)
+    rc = re.fullmatch(r"rc\.([0-9]+)", suffix)
+    rank = (2, 0) if suffix in ("", "dev") else (1, int(rc.group(1))) if rc else (0, 0)
+    return nums, rank
+sys.exit(0 if key(sys.argv[1]) < key(sys.argv[2]) else 1)
 PY
 }
 

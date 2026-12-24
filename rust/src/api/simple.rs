@@ -447,6 +447,35 @@ fn run_tracking_loop<N, F, E>(
     }
 }
 
+#[cfg(target_os = "windows")]
+static AB_GUARD_SYNC_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(any(target_os = "windows", test))]
+fn maybe_spawn_windows_guard_ab_sync(
+    in_flight: &'static std::sync::atomic::AtomicBool,
+    sync_fn: fn() -> bool,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    if in_flight
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return false;
+    }
+    struct InFlightReset(&'static std::sync::atomic::AtomicBool);
+    impl Drop for InFlightReset {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    thread::spawn(move || {
+        let _reset = InFlightReset(in_flight);
+        let _ = sync_fn();
+    });
+    true
+}
+
 pub fn start_tracking_stream(sink: StreamSink<LiveEngineTick>, entity_id: String) {
     let current_id = TRACKING_COORDINATOR.next_generation();
     thread::spawn(move || {
@@ -465,7 +494,10 @@ pub fn start_tracking_stream(sink: StreamSink<LiveEngineTick>, entity_id: String
                 {
                     if last_ab_guard_sync.map_or(true, |t| t.elapsed() >= Duration::from_secs(5)) {
                         last_ab_guard_sync = Some(std::time::Instant::now());
-                        crate::engine::sync_anti_cheat_with_windows_guard();
+                        maybe_spawn_windows_guard_ab_sync(
+                            &AB_GUARD_SYNC_IN_FLIGHT,
+                            crate::engine::sync_anti_cheat_with_windows_guard,
+                        );
                     }
                     let rev = db::get_state_revision();
                     let rev_changed = rev != last_grayscale_rev;
@@ -3345,5 +3377,39 @@ mod tz_lock_e9b_api_tests {
         assert!(neg_start <= -1 && -1 < neg_start + 86400);
         let neg_day_start = locked_day_start_utc(-86401);
         assert!(neg_day_start <= -86401 && -86401 < neg_day_start + 86400);
+    }
+}
+
+#[cfg(test)]
+mod g1_guard_sync_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn g1_tracking_ab_guard_sync_spawn_never_blocks_and_deduplicates() {
+        static TEST_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+        fn slow_sync() -> bool {
+            std::thread::sleep(Duration::from_millis(250));
+            true
+        }
+
+        let start = Instant::now();
+        assert!(maybe_spawn_windows_guard_ab_sync(&TEST_IN_FLIGHT, slow_sync));
+        assert!(
+            start.elapsed() < Duration::from_millis(50),
+            "sync spawn must not block tracking loop: {:?}",
+            start.elapsed()
+        );
+        assert!(
+            !maybe_spawn_windows_guard_ab_sync(&TEST_IN_FLIGHT, slow_sync),
+            "concurrent spawn must be skipped while one is in flight"
+        );
+        std::thread::sleep(Duration::from_millis(320));
+        assert!(
+            maybe_spawn_windows_guard_ab_sync(&TEST_IN_FLIGHT, slow_sync),
+            "flag must reset after completion"
+        );
+        std::thread::sleep(Duration::from_millis(320));
     }
 }

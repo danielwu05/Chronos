@@ -99,21 +99,30 @@
       }
     }
 
+    function sendBreathStart() {
+      try {
+        if (state.entityId && typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+          chrome.runtime.sendMessage(
+            {
+              type: "CHRONOS_BREATH_START",
+              entityId: state.entityId,
+              entity: state.url || state.name,
+            },
+            () => {
+              void (chrome.runtime && chrome.runtime.lastError);
+            }
+          );
+        }
+      } catch (_) {}
+    }
+
+    // Not history.back(): the previous entry is often the site itself, which asks for a new breath.
+    function leavePage() {
+      window.location.replace("about:blank");
+    }
+
     renderCountdown();
-    try {
-      if (state.entityId && typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-        chrome.runtime.sendMessage(
-          {
-            type: "CHRONOS_BREATH_START",
-            entityId: state.entityId,
-            entity: state.url || state.name,
-          },
-          () => {
-            void (chrome.runtime && chrome.runtime.lastError);
-          }
-        );
-      }
-    } catch (_) {}
+    sendBreathStart();
     const timer = setInterval(() => {
       if (tickBreathState(state) <= 0) {
         clearInterval(timer);
@@ -135,16 +144,10 @@
               entityId: state.entityId,
               entity: state.url || state.name,
             },
-            () => {
-              if (window.history.length > 1) {
-                window.history.back();
-              } else {
-                window.close();
-              }
-            }
+            leavePage
           );
         } catch (_) {
-          window.close();
+          leavePage();
         }
       });
     }
@@ -168,6 +171,9 @@
             errorEl.textContent = message || t.completeFailed;
             errorEl.hidden = false;
           }
+          // The start may never have been recorded (app closed or restarting): without a new
+          // one every click would fail. The server keeps a start that is still valid.
+          sendBreathStart();
         };
         try {
           chrome.runtime.sendMessage(

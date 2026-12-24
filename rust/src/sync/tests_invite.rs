@@ -306,6 +306,41 @@ fn m34_child_already_parental_refuses() {
     assert_eq!(child_accept(&p.c, &p.keys, &inv.link, &inv.code, NOW).unwrap_err(), InviteError::AlreadyParental);
 }
 
+/// Own second device posing as guardian: its password would turn Anti-Cheat off without the challenge.
+#[test]
+fn ab_pair_device_with_anti_cheat_on_cannot_become_child() {
+    use crate::sync::pairing::start_pairing_session;
+    for mode in ["CHALLENGE", "NUKE"] {
+        let p = parent();
+        let inv = invite(&p);
+        let ch = child(&format!("ab_pair_{mode}"));
+        set_cfg(&ch.c, "anti_cheat_mode", mode);
+        set_cfg(&ch.c, "anti_cheat_nuke_until_utc", &(NOW + 3600).to_string());
+        assert!(start_pairing_session(&ch.c, &ch.keys, &[], NOW).is_err(), "{mode}: pairing opened");
+        assert_eq!(child_accept(&ch.c, &ch.keys, &inv.link, &inv.code, NOW).unwrap_err(), InviteError::AntiCheatActive);
+        assert_ne!(cfg(&ch.c, "app_mode"), "PARENTAL");
+        // Nuke over: both paths work again.
+        if mode == "NUKE" {
+            assert!(start_pairing_session(&ch.c, &ch.keys, &[], NOW + 3601).is_ok());
+        }
+    }
+}
+
+#[test]
+fn ab_pair_anti_cheat_turned_on_while_waiting_for_approval() {
+    let p = parent();
+    let inv = invite(&p);
+    let ch = child("ab_pair_wait");
+    let answer = request_and_answer(&p, &ch, &inv, true);
+    set_cfg(&ch.c, "anti_cheat_mode", "CHALLENGE");
+    assert_eq!(child_apply_response(&ch.c, &ch.gk(), &answer, false, NOW + 40).unwrap_err(), InviteError::AntiCheatActive);
+    assert_ne!(cfg(&ch.c, "app_mode"), "PARENTAL");
+    // Turned off with the challenge: the same answer is still good.
+    set_cfg(&ch.c, "anti_cheat_mode", "OFF");
+    child_apply_response(&ch.c, &ch.gk(), &answer, false, NOW + 50).unwrap();
+    assert_eq!(cfg(&ch.c, "app_mode"), "PARENTAL");
+}
+
 #[test]
 fn m34_invite_validates_person_and_guardian_role() {
     let p = parent();

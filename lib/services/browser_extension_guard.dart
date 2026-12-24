@@ -21,6 +21,7 @@ const Set<String> kSupportedExtensionBrowserFamilies = {
 };
 
 const Duration kExtensionReportGracePeriod = Duration(seconds: 20);
+const Duration kReopenWithoutExtensionCooldown = Duration(seconds: 60);
 const Duration kInstallerGracePeriod = Duration(seconds: 60);
 const Duration kGuideOpenMaxGracePeriod = Duration(minutes: 10);
 const Duration kExtensionMissingNotifyCooldown = Duration(seconds: 15);
@@ -137,10 +138,25 @@ bool hasFreshExtensionReport({
       kExtensionReportGracePeriod.inMilliseconds;
 }
 
+bool isWithinBrowserOpenGracePeriod({
+  required DateTime now,
+  DateTime? browserOpenedAt,
+}) {
+  if (browserOpenedAt == null) return false;
+  final elapsedMs =
+      now.millisecondsSinceEpoch - browserOpenedAt.millisecondsSinceEpoch;
+  if (elapsedMs < 0) {
+    // Clock stepped backwards: never grant infinite grace.
+    return false;
+  }
+  return elapsedMs <= kExtensionReportGracePeriod.inMilliseconds;
+}
+
 bool shouldCloseBrowserForPendingBreath({
   required String browserFamily,
   required DateTime now,
   DateTime? lastReportAt,
+  DateTime? browserOpenedAt,
   DateTime? lastInstallAt,
   required bool isForegroundWindow,
   required bool hasPendingBreathSite,
@@ -161,7 +177,13 @@ bool shouldCloseBrowserForPendingBreath({
       )) {
     return false;
   }
-  return !hasFreshExtensionReport(now: now, lastReportAt: lastReportAt);
+  if (hasFreshExtensionReport(now: now, lastReportAt: lastReportAt)) {
+    return false;
+  }
+  return !isWithinBrowserOpenGracePeriod(
+    now: now,
+    browserOpenedAt: browserOpenedAt,
+  );
 }
 
 /// Pure decision function (EXT-REMOVE): determines whether a running browser family
@@ -196,6 +218,7 @@ bool shouldCloseBrowserWithoutExtension({
     browserFamily: browserFamily,
     now: now,
     lastReportAt: lastReportAt,
+    browserOpenedAt: browserOpenedAt,
     lastInstallAt: lastInstallAt,
     isForegroundWindow: isForegroundWindow,
     hasPendingBreathSite: hasPendingBreathSite,
@@ -311,6 +334,7 @@ class BrowserExtensionGuard {
     _isGuideOpen = false;
     _guideOpenedAt = null;
     instance._browserOpenedAt.clear();
+    instance._lastClosedForMissingExtAt.clear();
     instance._lastNotifiedAt.clear();
   }
 
@@ -331,6 +355,7 @@ class BrowserExtensionGuard {
   final DateTime? Function() _guideOpenedAtFn;
 
   final Map<String, DateTime> _browserOpenedAt = {};
+  final Map<String, DateTime> _lastClosedForMissingExtAt = {};
   final Map<String, DateTime> _lastNotifiedAt = {};
   bool _checking = false;
 
@@ -539,12 +564,10 @@ class BrowserExtensionGuard {
     try {
       if (!_shouldApplyPoliciesFn()) {
         _browserOpenedAt.clear();
+        _lastClosedForMissingExtAt.clear();
         return;
       }
       final active = await _isEnforcementActiveFn();
-      if (!active) {
-        _browserOpenedAt.clear();
-      }
 
       final now = _nowFn();
       final windows = await _getOpenWindowsFn();
@@ -564,10 +587,27 @@ class BrowserExtensionGuard {
         }
       }
 
-      if (active) {
-        _browserOpenedAt.removeWhere((fam, _) => !openFamilies.contains(fam));
-        for (final fam in openFamilies) {
-          _browserOpenedAt.putIfAbsent(fam, () => now);
+      _browserOpenedAt.removeWhere((fam, _) => !openFamilies.contains(fam));
+      for (final fam in openFamilies) {
+        final existing = _browserOpenedAt[fam];
+        if (existing != null) {
+          if (existing.isAfter(now)) {
+            // Clock stepped backwards: reset to now so grace is never infinite.
+            _browserOpenedAt[fam] = now;
+          }
+          continue;
+        }
+        final lastClosed = _lastClosedForMissingExtAt[fam];
+        final inReopenCooldown = lastClosed != null &&
+            !now.isBefore(lastClosed) &&
+            now.difference(lastClosed) <= kReopenWithoutExtensionCooldown;
+        if (inReopenCooldown) {
+          _browserOpenedAt[fam] = now.subtract(
+            kExtensionReportGracePeriod + const Duration(milliseconds: 1),
+          );
+        } else {
+          _lastClosedForMissingExtAt.remove(fam);
+          _browserOpenedAt[fam] = now;
         }
       }
       if (openFamilies.isEmpty) return;
@@ -583,6 +623,7 @@ class BrowserExtensionGuard {
       for (final fam in openFamilies) {
         final lastReportAt = reports[fam];
         final fgWindow = foregroundWindowByFamily[fam];
+        final openedAt = _browserOpenedAt[fam];
 
         var closeForPendingBreath = false;
         if (fgWindow != null &&
@@ -592,12 +633,14 @@ class BrowserExtensionGuard {
               isGuideOpen: guideOpen,
               guideOpenedAt: guideOpenedAt,
             ) &&
-            !hasFreshExtensionReport(now: now, lastReportAt: lastReportAt)) {
+            !hasFreshExtensionReport(now: now, lastReportAt: lastReportAt) &&
+            !isWithinBrowserOpenGracePeriod(now: now, browserOpenedAt: openedAt)) {
           final hasPendingBreath = await _hasPendingBreathForTitleFn(fgWindow.title);
           closeForPendingBreath = shouldCloseBrowserForPendingBreath(
             browserFamily: fam,
             now: now,
             lastReportAt: lastReportAt,
+            browserOpenedAt: openedAt,
             lastInstallAt: installAt,
             isForegroundWindow: true,
             hasPendingBreathSite: hasPendingBreath,
@@ -606,7 +649,6 @@ class BrowserExtensionGuard {
           );
         }
 
-        final openedAt = _browserOpenedAt[fam];
         final hasPrivate = privateFamilies.contains(fam);
         final incognitoAllowed = incognitoMap[fam];
 
@@ -655,8 +697,9 @@ class BrowserExtensionGuard {
         if (!closed) continue;
 
         if (closeForPendingBreath || closeWholeBrowser) {
-          // Reopening without extension must get a fresh 20 s startup grace.
+          // Reopening within 60 s after a missing-extension close must not grant a new 20 s grace.
           _browserOpenedAt.remove(fam);
+          _lastClosedForMissingExtAt[fam] = now;
         }
 
         final lastNotif = _lastNotifiedAt[fam];

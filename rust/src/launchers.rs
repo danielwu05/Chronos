@@ -8,13 +8,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use sysinfo::{ProcessesToUpdate, System};
 
-use crate::{db, detector, engine, steam_api};
+use crate::{db, detector, steam_api};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LauncherGameEntry {
@@ -39,10 +40,47 @@ pub struct LauncherBlockEvent {
     pub timestamp_utc: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LauncherKillFailureEvent {
+    pub pid: u32,
+    pub process_name: String,
+    pub title: String,
+    pub launcher: String,
+    pub reason: String,
+    pub timestamp_utc: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LauncherNotifyMessage {
+    pub summary: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LauncherEnforceOutcome {
+    pub blocked_event: Option<LauncherBlockEvent>,
+    pub kill_failures: Vec<LauncherKillFailureEvent>,
+}
+
 static GAME_CATALOG_CACHE: Mutex<Option<(i64, Vec<LauncherGameEntry>)>> = Mutex::new(None);
 static LAST_ENFORCE_MS: Mutex<i64> = Mutex::new(0);
 static LAST_BLOCK_EVENT: Mutex<Option<LauncherBlockEvent>> = Mutex::new(None);
-static PENDING_LOOKUPS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static LAST_KILL_FAILURE_EVENT: Mutex<Option<LauncherKillFailureEvent>> = Mutex::new(None);
+static FAILED_KILL_REPORTED: Mutex<Option<HashSet<(u32, String)>>> = Mutex::new(None);
+static PENDING_LOOKUPS: Mutex<Option<HashMap<String, MetadataLookupState>>> = Mutex::new(None);
+
+/// Buscas de tags ao mesmo tempo (sem rajada de rede; as outras esperam os próximos ticks).
+const MAX_METADATA_LOOKUPS_IN_FLIGHT: usize = 4;
+const METADATA_RETRY_BASE_MS: i64 = 30_000;
+const METADATA_RETRY_MAX_MS: i64 = 600_000;
+const MAX_METADATA_LOOKUP_ENTRIES: usize = 1024;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct MetadataLookupState {
+    in_flight: bool,
+    failures: u32,
+    next_retry_ms: i64,
+}
 
 fn now_utc() -> i64 {
     SystemTime::now()
@@ -112,13 +150,15 @@ pub fn parse_steam_appmanifest_acf(content: &str) -> Option<LauncherGameEntry> {
         }
     }
 
-    let id = app_id?;
+    let id = app_id.filter(|&id| id > 0)?;
     let title = name.filter(|s| !s.is_empty())?;
     let lower = title.to_lowercase();
-    if lower.starts_with("proton ")
+    if id == 228980
+        || lower.starts_with("proton ")
         || lower == "proton"
         || lower.starts_with("steam linux runtime")
         || lower.contains("steamworks common redistributables")
+        || lower.contains("common redistributables")
     {
         return None;
     }
@@ -138,6 +178,101 @@ pub fn parse_steam_appmanifest_acf(content: &str) -> Option<LauncherGameEntry> {
     })
 }
 
+fn normalize_win_path_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+fn scan_steamapps_dirs(steamapps_dirs: &[PathBuf], out: &mut Vec<LauncherGameEntry>) {
+    for dir in steamapps_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if fname.starts_with("appmanifest_") && fname.ends_with(".acf") {
+                if let Ok(content) = std::fs::read_to_string(&p) {
+                    if let Some(mut game) = parse_steam_appmanifest_acf(&content) {
+                        if !game.install_dir.is_empty() {
+                            game.install_dir = dir
+                                .join("common")
+                                .join(&game.install_dir)
+                                .to_string_lossy()
+                                .to_string();
+                        }
+                        out.push(game);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn find_windows_steam_root_with<F>(
+    reg_get: &F,
+    program_files_x86: Option<&Path>,
+) -> Option<PathBuf>
+where
+    F: Fn(WinRegHive, &str, &str) -> Option<String>,
+{
+    let candidates = [
+        reg_get(WinRegHive::Hkcu, r"Software\Valve\Steam", "SteamPath")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        reg_get(WinRegHive::Hklm, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        program_files_x86
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join("Steam")),
+    ];
+
+    candidates.into_iter().flatten().find(|cand| {
+        cand.join("steamapps").is_dir() || cand.join("config").join("libraryfolders.vdf").is_file()
+    })
+}
+
+pub fn scan_windows_steam_roots_with<F>(
+    reg_get: &F,
+    program_files_x86: Option<&Path>,
+    out: &mut Vec<LauncherGameEntry>,
+) where
+    F: Fn(WinRegHive, &str, &str) -> Option<String>,
+{
+    let Some(steam_root) = find_windows_steam_root_with(reg_get, program_files_x86) else {
+        return;
+    };
+
+    let mut steamapps_dirs: Vec<PathBuf> = Vec::new();
+    let mut seen_dirs = HashSet::new();
+
+    let primary_steamapps = steam_root.join("steamapps");
+    if primary_steamapps.is_dir() && seen_dirs.insert(normalize_win_path_key(&primary_steamapps)) {
+        steamapps_dirs.push(primary_steamapps.clone());
+    }
+
+    for vdf_path in [
+        primary_steamapps.join("libraryfolders.vdf"),
+        steam_root.join("config").join("libraryfolders.vdf"),
+    ] {
+        if let Ok(text) = std::fs::read_to_string(&vdf_path) {
+            for lib in parse_steam_library_folders_vdf(&text) {
+                if lib.is_dir() && seen_dirs.insert(normalize_win_path_key(&lib)) {
+                    steamapps_dirs.push(lib);
+                }
+            }
+        }
+    }
+
+    scan_steamapps_dirs(&steamapps_dirs, out);
+}
+
+#[cfg(target_os = "linux")]
 fn scan_steam_roots(home: &Path, out: &mut Vec<LauncherGameEntry>) {
     let steam_roots = [
         home.join(".local/share/Steam/steamapps"),
@@ -162,29 +297,7 @@ fn scan_steam_roots(home: &Path, out: &mut Vec<LauncherGameEntry>) {
         }
     }
 
-    for dir in steamapps_dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if fname.starts_with("appmanifest_") && fname.ends_with(".acf") {
-                if let Ok(content) = std::fs::read_to_string(&p) {
-                    if let Some(mut game) = parse_steam_appmanifest_acf(&content) {
-                        if !game.install_dir.is_empty() {
-                            game.install_dir = dir
-                                .join("common")
-                                .join(&game.install_dir)
-                                .to_string_lossy()
-                                .to_string();
-                        }
-                        out.push(game);
-                    }
-                }
-            }
-        }
-    }
+    scan_steamapps_dirs(&steamapps_dirs, out);
 }
 
 pub fn parse_heroic_installed_json(content: &str, store_label: &str) -> Vec<LauncherGameEntry> {
@@ -267,6 +380,7 @@ pub fn parse_heroic_installed_json(content: &str, store_label: &str) -> Vec<Laun
     out
 }
 
+#[cfg(target_os = "linux")]
 fn scan_heroic_roots(home: &Path, out: &mut Vec<LauncherGameEntry>) {
     let heroic_roots = [
         home.join(".config/heroic"),
@@ -418,6 +532,7 @@ pub fn parse_simple_yaml_game(content: &str, launcher: &str, prefix_id: &str) ->
     })
 }
 
+#[cfg(target_os = "linux")]
 fn scan_lutris_pga_db(
     db_path: &Path,
     yml_by_stem: &HashMap<String, LauncherGameEntry>,
@@ -565,6 +680,7 @@ fn scan_lutris_pga_db(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn scan_lutris_and_bottles(home: &Path, out: &mut Vec<LauncherGameEntry>) {
     let mut yml_by_stem: HashMap<String, LauncherGameEntry> = HashMap::new();
     for lutris_yml_dir in [
@@ -625,9 +741,12 @@ fn scan_lutris_and_bottles(home: &Path, out: &mut Vec<LauncherGameEntry>) {
 
 /// Config key holding the Lutris game ids Chronos itself moved into `.hidden`,
 /// keyed by `pga.db` path, so un-blocking never un-hides games the user hid.
+#[cfg(target_os = "linux")]
 const LUTRIS_HIDDEN_BY_CHRONOS_KEY: &str = "lutris_hidden_by_chronos";
+#[cfg(target_os = "linux")]
 const LUTRIS_HIDDEN_CATEGORY: &str = ".hidden";
 
+#[cfg(target_os = "linux")]
 fn lutris_pga_db_paths(home: &Path) -> Vec<PathBuf> {
     vec![
         home.join(".local/share/lutris/pga.db"),
@@ -636,6 +755,7 @@ fn lutris_pga_db_paths(home: &Path) -> Vec<PathBuf> {
 }
 
 /// Reads `(id, name, steam_appid)` for every installed game in a Lutris `pga.db`.
+#[cfg(target_os = "linux")]
 fn read_lutris_games_for_hiding(conn: &rusqlite::Connection) -> Vec<(i64, String, Option<i64>)> {
     let mut cols = HashSet::new();
     if let Ok(mut st) = conn.prepare("PRAGMA table_info(games)") {
@@ -689,6 +809,7 @@ fn read_lutris_games_for_hiding(conn: &rusqlite::Connection) -> Vec<(i64, String
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 fn ensure_lutris_category(conn: &rusqlite::Connection, name: &str) -> Option<i64> {
     let existing: Option<i64> = conn
         .query_row("SELECT id FROM categories WHERE name = ?1", [name], |r| r.get(0))
@@ -704,6 +825,7 @@ fn ensure_lutris_category(conn: &rusqlite::Connection, name: &str) -> Option<i64
 /// native `.hidden` category (hidden from the library and local search), and restores
 /// only the games Chronos hid itself once they stop matching. Returns how many games
 /// changed state. Lutris re-reads categories when its view refreshes or restarts.
+#[cfg(target_os = "linux")]
 pub fn sync_lutris_hidden_games_in_home(home: &Path) -> usize {
     let filters = db::get_focus_filters();
     let rules_active = filters.launcher_filter_enabled
@@ -817,7 +939,9 @@ pub fn sync_lutris_hidden_games_in_home(home: &Path) -> usize {
 
 /// Config key holding full `service_games` rows Chronos removed, keyed by `pga.db` path,
 /// so they can be restored verbatim when the game stops matching the filters.
+#[cfg(target_os = "linux")]
 const LUTRIS_SERVICE_GAMES_REMOVED_KEY: &str = "lutris_service_games_removed_by_chronos";
+#[cfg(target_os = "linux")]
 const LUTRIS_SERVICE_GAME_COLS: [&str; 9] =
     ["service", "appid", "name", "slug", "icon", "logo", "url", "details", "lutris_slug"];
 
@@ -825,6 +949,7 @@ const LUTRIS_SERVICE_GAME_COLS: [&str; 9] =
 /// `service_games`, which ignores the `.hidden` category. Blocked titles are removed
 /// from that cache (Lutris rebuilds it from the store library; the periodic sync
 /// removes them again) and reinserted once they no longer match the filters.
+#[cfg(target_os = "linux")]
 fn sync_lutris_service_games_in_home(home: &Path, filters: &db::FocusFilters, rules_active: bool) -> usize {
     let mut ledger: HashMap<String, Vec<HashMap<String, String>>> =
         db::get_config(LUTRIS_SERVICE_GAMES_REMOVED_KEY)
@@ -958,44 +1083,80 @@ fn sync_lutris_service_games_in_home(home: &Path, filters: &db::FocusFilters, ru
 }
 
 pub fn sync_lutris_hidden_games() -> usize {
-    if !crate::profile::allows_system_integrations() {
+    #[cfg(not(target_os = "linux"))]
+    {
         return 0;
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    sync_lutris_hidden_games_in_home(Path::new(&home))
+    #[cfg(target_os = "linux")]
+    {
+        if !crate::profile::allows_system_integrations() {
+            return 0;
+        }
+        let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+            return 0;
+        };
+        sync_lutris_hidden_games_in_home(Path::new(&home))
+    }
 }
 
-pub fn discover_installed_games_in_home(home: &Path) -> Vec<LauncherGameEntry> {
-    let mut raw = Vec::new();
-    scan_steam_roots(home, &mut raw);
-    scan_heroic_roots(home, &mut raw);
-    scan_lutris_and_bottles(home, &mut raw);
+/// O próprio cliente (Steam, Epic, Heroic…) não é jogo: compara o nome do executável sem pasta,
+/// sem `.exe` e sem diferença de maiúsculas.
+fn is_launcher_client_exec(exec: &str) -> bool {
+    matches!(
+        normalize_process_or_class_stem(exec).as_str(),
+        "steam"
+            | "steam-runtime"
+            | "steam-native"
+            | "com.valvesoftware.steam"
+            | "steamwebhelper"
+            | "steamservice"
+            | "heroic"
+            | "com.heroicgameslauncher.hgl"
+            | "lutris"
+            | "net.lutris.lutris"
+            | "bottles"
+            | "com.usebottles.bottles"
+            | "itch"
+            | "epicgameslauncher"
+            | "epicwebhelper"
+            | "galaxyclient"
+            | "goggalaxy"
+            | "eadesktop"
+            | "ealauncher"
+            | "ubisoftconnect"
+            | "upc"
+            | "battle.net"
+            | "riotclientservices"
+            | "riotclientux"
+    )
+}
 
-    // Desktop `.desktop` Games fallback (only include games categorized as Jogos)
-    for app in engine::list_installed_desktop_apps() {
-        if app.icon_name.split(',').any(|t| t.trim() == "Jogos") {
-            let lower_exec = app.exec.to_lowercase();
-            // Skip pure launcher clients themselves unless treated as launcher entries elsewhere
-            if matches!(lower_exec.as_str(), "steam" | "heroic" | "lutris" | "bottles") {
-                continue;
-            }
-            raw.push(LauncherGameEntry {
-                id: format!("desktop:{}", app.id),
-                launcher: "Desktop".to_string(),
-                app_id: None,
-                title: app.name,
-                exec_hint: app.exec,
-                install_dir: String::new(),
-                wine_prefix: String::new(),
-                tags: Vec::new(),
-                genres: Vec::new(),
-                categories: Vec::new(),
-            });
-        }
-    }
+/// Fora dos atalhos `.desktop`, só sai se o título também for o do cliente: no Lutris, um jogo
+/// de verdade pode ser aberto por `Battle.net.exe`.
+fn is_launcher_client_entry(g: &LauncherGameEntry) -> bool {
+    is_launcher_client_exec(&g.exec_hint)
+        && (g.launcher == "Desktop"
+            || matches!(
+                steam_api::normalize_match_text(&g.title).as_str(),
+                "steam"
+                    | "steam (runtime)"
+                    | "epic games"
+                    | "epic games launcher"
+                    | "epic games store"
+                    | "gog galaxy"
+                    | "ea app"
+                    | "ubisoft connect"
+                    | "battle.net"
+                    | "riot client"
+            ))
+}
 
+fn finalize_catalog_entries(raw: Vec<LauncherGameEntry>) -> Vec<LauncherGameEntry> {
     let mut dedup: HashMap<String, LauncherGameEntry> = HashMap::new();
     for mut g in raw {
+        if is_launcher_client_entry(&g) {
+            continue;
+        }
         let key = if let Some(id) = g.app_id {
             format!("appid:{id}")
         } else {
@@ -1033,9 +1194,834 @@ pub fn discover_installed_games_in_home(home: &Path) -> Vec<LauncherGameEntry> {
     list
 }
 
+#[cfg(target_os = "linux")]
+pub fn discover_installed_games_in_home(home: &Path) -> Vec<LauncherGameEntry> {
+    let mut raw = Vec::new();
+    scan_steam_roots(home, &mut raw);
+    scan_heroic_roots(home, &mut raw);
+    scan_lutris_and_bottles(home, &mut raw);
+
+    // Desktop `.desktop` Games fallback (only include games categorized as Jogos)
+    for app in crate::engine::list_installed_desktop_apps() {
+        if app.icon_name.split(',').any(|t| t.trim() == "Jogos") {
+            raw.push(LauncherGameEntry {
+                id: format!("desktop:{}", app.id),
+                launcher: "Desktop".to_string(),
+                app_id: None,
+                title: app.name,
+                exec_hint: app.exec,
+                install_dir: String::new(),
+                wine_prefix: String::new(),
+                tags: Vec::new(),
+                genres: Vec::new(),
+                categories: Vec::new(),
+            });
+        }
+    }
+
+    finalize_catalog_entries(raw)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinRegHive {
+    Hkcu,
+    Hklm,
+}
+
+pub fn discover_windows_steam_games_with<F>(
+    reg_get: &F,
+    program_files_x86: Option<&Path>,
+) -> Vec<LauncherGameEntry>
+where
+    F: Fn(WinRegHive, &str, &str) -> Option<String>,
+{
+    let mut raw = Vec::new();
+    scan_windows_steam_roots_with(reg_get, program_files_x86, &mut raw);
+    finalize_catalog_entries(raw)
+}
+
+pub fn discover_platform_catalog_games_with(home: Option<&Path>) -> Vec<LauncherGameEntry> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = home;
+        let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+        return discover_windows_steam_games_with(
+            &|hive, subkey, val| match hive {
+                WinRegHive::Hkcu => {
+                    crate::platform::windows::read_registry_string(true, subkey, val)
+                }
+                WinRegHive::Hklm => {
+                    crate::platform::windows::read_registry_string(false, subkey, val)
+                }
+            },
+            pf86.as_deref(),
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Some(h) = home.filter(|p| !p.as_os_str().is_empty()) else {
+            return Vec::new();
+        };
+        return discover_installed_games_in_home(h);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = home;
+        Vec::new()
+    }
+}
+
+pub struct RunningProcessSample {
+    pub pid: u32,
+    pub name: String,
+    pub exe: String,
+    pub cmds: Vec<String>,
+    pub env: HashMap<String, String>,
+}
+
+fn metadata_lookup_key(app_id: Option<i64>, title: &str) -> String {
+    if let Some(id) = app_id {
+        format!("appid:{id}")
+    } else {
+        format!("title:{}", steam_api::normalize_match_text(title))
+    }
+}
+
+/// Relógio monotônico: mudar a hora do sistema não adianta nem atrasa as novas tentativas.
+fn metadata_clock_ms() -> i64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as i64
+}
+
+pub fn mark_metadata_prefetch_pending(app_id: Option<i64>, title: &str) -> bool {
+    begin_metadata_prefetch_at(app_id, title, metadata_clock_ms())
+}
+
+/// Reserva a busca de tags de um jogo. `false` = já em andamento, ainda na espera ou sem vaga
+/// agora (o próximo tick tenta de novo).
+fn begin_metadata_prefetch_at(app_id: Option<i64>, title: &str, now_ms: i64) -> bool {
+    let key = metadata_lookup_key(app_id, title);
+    let mut guard = PENDING_LOOKUPS.lock();
+    let map = guard.get_or_insert_with(HashMap::new);
+    if map.get(&key).is_some_and(|st| st.in_flight || now_ms < st.next_retry_ms) {
+        return false;
+    }
+    if map.values().filter(|st| st.in_flight).count() >= MAX_METADATA_LOOKUPS_IN_FLIGHT {
+        return false;
+    }
+    if map.len() >= MAX_METADATA_LOOKUP_ENTRIES && !map.contains_key(&key) {
+        // Cheio: descarta só esperas já vencidas; se não houver, a de vencimento mais próximo.
+        map.retain(|_, st| st.in_flight || now_ms < st.next_retry_ms);
+        if map.len() >= MAX_METADATA_LOOKUP_ENTRIES {
+            let oldest = map
+                .iter()
+                .filter(|(_, st)| !st.in_flight)
+                .min_by_key(|(_, st)| st.next_retry_ms)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                map.remove(&k);
+            }
+        }
+    }
+    map.entry(key).or_default().in_flight = true;
+    true
+}
+
+/// Fim da busca: sem resposta útil (falha, ou jogo que nenhum provedor conhece) espera 30 s, 1, 2,
+/// 4, 8 e no máximo 10 min; sucesso zera a contagem e mantém 30 s de folga.
+fn finish_metadata_prefetch_at(app_id: Option<i64>, title: &str, ok: bool, now_ms: i64) {
+    let mut guard = PENDING_LOOKUPS.lock();
+    let map = guard.get_or_insert_with(HashMap::new);
+    let st = map.entry(metadata_lookup_key(app_id, title)).or_default();
+    st.in_flight = false;
+    let wait = if ok {
+        st.failures = 0;
+        METADATA_RETRY_BASE_MS
+    } else {
+        st.failures = st.failures.saturating_add(1);
+        (METADATA_RETRY_BASE_MS << (st.failures - 1).min(5)).min(METADATA_RETRY_MAX_MS)
+    };
+    st.next_retry_ms = now_ms + wait;
+}
+
+/// Executa a busca reservada e sempre devolve a vaga, mesmo se `resolve` entrar em pânico.
+fn run_metadata_prefetch(app_id: Option<i64>, title: &str, resolve: impl FnOnce() -> bool) {
+    struct Release<'a>(Option<i64>, &'a str, bool);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            finish_metadata_prefetch_at(self.0, self.1, self.2, metadata_clock_ms());
+        }
+    }
+    let mut release = Release(app_id, title, false);
+    release.2 = resolve();
+}
+
+#[cfg(test)]
+fn reset_metadata_prefetch_for_test() {
+    *PENDING_LOOKUPS.lock() = None;
+}
+
+/// `now < last` = relógio do sistema voltou: não pode suspender o filtro até a hora alcançar.
+fn enforce_is_throttled(now_ms: i64, last_ms: i64) -> bool {
+    (0..1800).contains(&(now_ms - last_ms))
+}
+
+enum ProcessEnforceOutcome {
+    None,
+    Blocked(LauncherBlockEvent),
+    KillFailed(LauncherKillFailureEvent),
+}
+
+fn compact_alnum_text(input: &str) -> String {
+    steam_api::normalize_match_text(input)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+/// Lista única de programas comuns (gerenciador de arquivos, shell da área de trabalho,
+/// terminal, editor/IDE, Office, leitor de PDF, tocador de mídia, mensageiro, navegador,
+/// e o próprio Chronos) que NUNCA podem ser fechados ou mortos pelo filtro de jogos.
+/// Comparação EXATA após normalização (lowercase, basename, sem `.exe`).
+const COMMON_PROGRAM_NAMES: &[&str] = &[
+    // Gerenciadores de arquivos
+    "explorer",
+    "files",
+    "nautilus",
+    "org.gnome.nautilus",
+    "dolphin",
+    "org.kde.dolphin",
+    "thunar",
+    "nemo",
+    "pcmanfm",
+    "pcmanfm-qt",
+    "caja",
+    "spacefm",
+    "ranger",
+    "yazi",
+    "lf",
+    "mc",
+    "krusader",
+    "doublecmd",
+    "totalcmd",
+    "totalcmd64",
+    // Shell da área de trabalho / compositores / barras / utilitários do SO
+    "shellexperiencehost",
+    "searchhost",
+    "startmenuexperiencehost",
+    "applicationframehost",
+    "dwm",
+    "taskmgr",
+    "control",
+    "systemsettings",
+    "mmc",
+    "regedit",
+    "sihost",
+    "ctfmon",
+    "runtimebroker",
+    "lockapp",
+    "screenclippinghost",
+    "snippingtool",
+    "gnome-shell",
+    "plasmashell",
+    "kwin",
+    "kwin_x11",
+    "kwin_wayland",
+    "xfdesktop",
+    "xfce4-panel",
+    "waybar",
+    "polybar",
+    "rofi",
+    "wofi",
+    "fuzzel",
+    "dmenu",
+    "sway",
+    "hyprland",
+    "mutter",
+    "cinnamon",
+    "mate-panel",
+    "lxqt-panel",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gtk",
+    "xdg-desktop-portal-kde",
+    "xdg-desktop-portal-hyprland",
+    "org.gnome.settings",
+    "gnome-control-center",
+    // Terminais e shells
+    "windowsterminal",
+    "wt",
+    "cascadia_hosting_window_class",
+    "openconsole",
+    "conhost",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "mintty",
+    "putty",
+    "wezterm",
+    "wezterm-gui",
+    "kitty",
+    "alacritty",
+    "ghostty",
+    "com.mitchellh.ghostty",
+    "foot",
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "org.gnome.terminal",
+    "org.gnome.console",
+    "kgx",
+    "konsole",
+    "org.kde.konsole",
+    "xfce4-terminal",
+    "terminator",
+    "tilix",
+    "xterm",
+    "uxterm",
+    "urxvt",
+    "rxvt",
+    "st",
+    "sakura",
+    "lxterminal",
+    "mate-terminal",
+    "terminology",
+    "guake",
+    "yakuake",
+    "rio",
+    "warp-terminal",
+    "tabby",
+    "hyper",
+    "bash",
+    "zsh",
+    "fish",
+    "sh",
+    "dash",
+    "tmux",
+    "screen",
+    // Editores e IDEs
+    "notepad",
+    "notepad++",
+    "wordpad",
+    "write",
+    "code",
+    "code-oss",
+    "vscodium",
+    "codium",
+    "code-insiders",
+    "cursor",
+    "windsurf",
+    "zed",
+    "zed-editor",
+    "dev.zed.zed",
+    "sublime_text",
+    "subl",
+    "atom",
+    "pulsar",
+    "gedit",
+    "org.gnome.gedit",
+    "org.gnome.texteditor",
+    "gnome-text-editor",
+    "kate",
+    "org.kde.kate",
+    "kwrite",
+    "mousepad",
+    "leafpad",
+    "pluma",
+    "geany",
+    "xed",
+    "vim",
+    "nvim",
+    "neovim",
+    "gvim",
+    "emacs",
+    "nano",
+    "helix",
+    "hx",
+    "devenv",
+    "rider64",
+    "clion64",
+    "clion",
+    "idea64",
+    "idea",
+    "pycharm64",
+    "pycharm",
+    "webstorm64",
+    "webstorm",
+    "goland64",
+    "goland",
+    "rustrover64",
+    "rustrover",
+    "studio64",
+    "eclipse",
+    "netbeans",
+    "qtcreator",
+    "xcode",
+    "obsidian",
+    "notion",
+    "logseq",
+    "joplin",
+    "typora",
+    "marktext",
+    "anki",
+    // Office
+    "winword",
+    "excel",
+    "powerpnt",
+    "outlook",
+    "olk",
+    "onenote",
+    "msaccess",
+    "mspub",
+    "visio",
+    "winproj",
+    "soffice",
+    "soffice.bin",
+    "libreoffice",
+    "swriter",
+    "scalc",
+    "simpress",
+    "sdraw",
+    "smath",
+    "sbase",
+    "org.libreoffice.libreoffice",
+    "onlyoffice-desktopeditors",
+    "desktopeditors",
+    "wps",
+    "et",
+    "wpp",
+    "abiword",
+    "gnumeric",
+    // Leitores de PDF
+    "acrobat",
+    "acrord32",
+    "foxitpdfreader",
+    "foxitreader",
+    "sumatrapdf",
+    "pdf24",
+    "nitro",
+    "okular",
+    "org.kde.okular",
+    "evince",
+    "org.gnome.evince",
+    "papers",
+    "org.gnome.papers",
+    "zathura",
+    "mupdf",
+    "xreader",
+    "atril",
+    "qpdfview",
+    "sioyek",
+    "calibre",
+    "ebook-viewer",
+    // Tocadores de mídia
+    "vlc",
+    "org.videolan.vlc",
+    "mpv",
+    "io.mpv.mpv",
+    "celluloid",
+    "io.github.celluloid_player.celluloid",
+    "totem",
+    "org.gnome.totem",
+    "smplayer",
+    "kmplayer",
+    "kodi",
+    "wmplayer",
+    "media_player",
+    "video.ui",
+    "microsoft.media.player",
+    "mpc-hc",
+    "mpc-hc64",
+    "mpc-be",
+    "mpc-be64",
+    "potplayermini64",
+    "potplayermini",
+    "potplayer",
+    "kmplayer64",
+    "foobar2000",
+    "aimp",
+    "winamp",
+    "musicbee",
+    "spotify",
+    "itunes",
+    "applemusic",
+    "rhythmbox",
+    "org.gnome.rhythmbox3",
+    "clementine",
+    "strawberry",
+    "elisa",
+    "audacious",
+    "deadbeef",
+    "amberol",
+    "lollypop",
+    "plex",
+    "plexmediaplayer",
+    "jellyfinmediaplayer",
+    "obs",
+    "obs64",
+    "com.obsproject.studio",
+    "audacity",
+    // Mensageiros
+    "discord",
+    "discordptb",
+    "discordcanary",
+    "com.discordapp.discord",
+    "vesktop",
+    "armcord",
+    "webcord",
+    "slack",
+    "com.slack.slack",
+    "teams",
+    "ms-teams",
+    "msteams",
+    "zoom",
+    "us.zoom.zoom",
+    "telegram",
+    "telegram-desktop",
+    "org.telegram.desktop",
+    "ayugram",
+    "whatsapp",
+    "whatsapp.root",
+    "signal",
+    "signal-desktop",
+    "org.signal.signal",
+    "skype",
+    "viber",
+    "line",
+    "wechat",
+    "element",
+    "element-desktop",
+    "im.riot.riot",
+    "thunderbird",
+    "org.mozilla.thunderbird",
+    "geary",
+    "mailspring",
+    "mattermost",
+    "rocketchat",
+    "hexchat",
+    "pidgin",
+    "mumble",
+    "teamspeak",
+    "ts3client_win64",
+    // Navegadores
+    "chrome",
+    "google-chrome",
+    "google-chrome-stable",
+    "google-chrome-beta",
+    "google-chrome-unstable",
+    "com.google.chrome",
+    "chromium",
+    "chromium-browser",
+    "org.chromium.chromium",
+    "ungoogled-chromium",
+    "msedge",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "microsoft-edge-beta",
+    "microsoft-edge-dev",
+    "com.microsoft.edge",
+    "firefox",
+    "firefox-esr",
+    "firefox-bin",
+    "org.mozilla.firefox",
+    "navigator",
+    "brave",
+    "brave-browser",
+    "com.brave.browser",
+    "opera",
+    "opera-gx",
+    "operagx",
+    "vivaldi",
+    "vivaldi-bin",
+    "vivaldi-stable",
+    "zen",
+    "zen-bin",
+    "zen-browser",
+    "app.zen_browser.zen",
+    "io.github.zen_browser.zen",
+    "waterfox",
+    "librewolf",
+    "io.gitlab.librewolf-community",
+    "floorp",
+    "one.ablaze.floorp",
+    "torbrowser",
+    "palemoon",
+    "seamonkey",
+    "epiphany",
+    "org.gnome.epiphany",
+    "falkon",
+    "qutebrowser",
+    "midori",
+    "arc",
+    "comet",
+    "duckduckgo",
+    "thorium",
+    "thorium-browser",
+    // O próprio Chronos
+    "chronos",
+    "chronos_app",
+    "chronos-app",
+    "chronos_app.dev",
+    "chronos_proxy",
+    "chronos-proxy",
+    "chronos_guard_win",
+    "chronos-guard",
+    "chronos_vault",
+    "chronos-vault",
+    "com.example.chronos_app",
+    "com.example.chronos_app.dev",
+    "io.github.danielwu05.chronos",
+    "io.github.danielwu05.chronos.dev",
+];
+
+fn normalize_process_or_class_stem(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches(['"', '\'']).trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower).trim();
+    base.strip_suffix(".exe").unwrap_or(base).to_string()
+}
+
+fn is_common_program_identifier(raw: &str) -> bool {
+    let stem = normalize_process_or_class_stem(raw);
+    if stem.is_empty() {
+        return false;
+    }
+    crate::self_guard::is_chronos_app_target(&stem)
+        || COMMON_PROGRAM_NAMES.contains(&stem.as_str())
+}
+
+fn is_common_program_window(
+    w: &detector::WindowInfo,
+    proc_sample: Option<&RunningProcessSample>,
+) -> bool {
+    is_common_program_identifier(&w.class)
+        || is_common_program_identifier(&w.initial_class)
+        || proc_sample.is_some_and(|p| {
+            is_common_program_identifier(&p.name) || is_common_program_identifier(&p.exe)
+        })
+}
+
+fn is_protected_process_identity(exe_name: &str, exe_path: Option<&str>) -> bool {
+    if crate::self_guard::is_chronos_app_target(exe_name)
+        || exe_path.is_some_and(crate::self_guard::is_chronos_app_target)
+    {
+        return true;
+    }
+    #[cfg(any(target_os = "windows", test))]
+    {
+        let name_or_path = if !exe_name.trim().is_empty() {
+            exe_name
+        } else {
+            exe_path.unwrap_or("")
+        };
+        if !name_or_path.trim().is_empty()
+            && crate::platform::windows::guard::is_protected_system_process(name_or_path, exe_path)
+        {
+            return true;
+        }
+    }
+    #[cfg(not(any(target_os = "windows", test)))]
+    {
+        let stem = normalize_process_or_class_stem(exe_name);
+        if matches!(
+            stem.as_str(),
+            "systemd"
+                | "init"
+                | "kthreadd"
+                | "dbus-daemon"
+                | "dbus-broker"
+                | "gnome-shell"
+                | "plasmashell"
+                | "kwin_wayland"
+                | "kwin_x11"
+                | "hyprland"
+                | "sway"
+                | "xwayland"
+                | "polkitd"
+                | "gdm"
+                | "sddm"
+                | "lightdm"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_protected_process_for_filter(pid: u32, exe_name: &str, exe_path: Option<&str>) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    if pid <= 4 {
+        return true;
+    }
+    #[cfg(not(target_os = "windows"))]
+    if pid <= 1 {
+        return true;
+    }
+    is_protected_process_identity(exe_name, exe_path)
+}
+
+fn is_protected_window_identity(
+    w: &detector::WindowInfo,
+    proc_sample: Option<&RunningProcessSample>,
+) -> bool {
+    if let Some(p) = proc_sample {
+        let exe_opt = (!p.exe.trim().is_empty()).then_some(p.exe.as_str());
+        if is_protected_process_identity(&p.name, exe_opt) {
+            return true;
+        }
+    }
+    is_protected_process_identity(&w.class, None)
+        || is_protected_process_identity(&w.initial_class, None)
+}
+
+fn is_protected_window_process(
+    w: &detector::WindowInfo,
+    proc_sample: Option<&RunningProcessSample>,
+) -> bool {
+    w.pid == 0
+        || (proc_sample.is_some_and(|p| {
+            let exe_opt = (!p.exe.trim().is_empty()).then_some(p.exe.as_str());
+            is_protected_process_for_filter(w.pid, &p.name, exe_opt)
+        }))
+        || is_protected_window_identity(w, proc_sample)
+}
+
+fn enforce_single_process_outcome_with<P, K>(
+    catalog: &[LauncherGameEntry],
+    by_appid: &HashMap<i64, &LauncherGameEntry>,
+    filters: &db::FocusFilters,
+    pid: u32,
+    pname: &str,
+    exe_str: &str,
+    cmds: &[String],
+    cmd_joined: &str,
+    env: &HashMap<String, String>,
+    prefetch: &mut P,
+    kill_pid: &mut K,
+) -> ProcessEnforceOutcome
+where
+    P: FnMut(Option<i64>, &str),
+    K: FnMut(u32) -> bool,
+{
+    let exe_opt = (!exe_str.trim().is_empty()).then_some(exe_str);
+    if is_protected_process_for_filter(pid, pname, exe_opt)
+        || is_common_program_identifier(pname)
+        || exe_opt.is_some_and(is_common_program_identifier)
+    {
+        return ProcessEnforceOutcome::None;
+    }
+
+    let matched_entry =
+        match_running_process_to_catalog(catalog, by_appid, pname, exe_str, cmds, cmd_joined, env);
+
+    let Some((app_id, title, launcher)) = matched_entry else {
+        return ProcessEnforceOutcome::None;
+    };
+    let cached_meta = steam_api::lookup_cached_only(app_id, &title);
+    if cached_meta.as_ref().map_or(true, steam_api::is_dom_learned_only) {
+        prefetch(app_id, &title);
+    }
+    if let Some((kind, term)) =
+        steam_api::match_game_against_filters(&title, &[], cached_meta.as_ref(), filters)
+    {
+        let killed = kill_pid(pid);
+        if killed {
+            eprintln!(
+                "chronos launcher block: killed=true pid={pid} name={pname} title={title} reason={kind}:{term}"
+            );
+            return ProcessEnforceOutcome::Blocked(LauncherBlockEvent {
+                title,
+                launcher,
+                reason: format!("{kind}: {term}"),
+                timestamp_utc: now_utc(),
+            });
+        }
+        return ProcessEnforceOutcome::KillFailed(LauncherKillFailureEvent {
+            pid,
+            process_name: pname.to_string(),
+            title,
+            launcher,
+            reason: format!("{kind}: {term}"),
+            timestamp_utc: now_utc(),
+        });
+    }
+    ProcessEnforceOutcome::None
+}
+
+fn enforce_single_process_with<P, K>(
+    catalog: &[LauncherGameEntry],
+    by_appid: &HashMap<i64, &LauncherGameEntry>,
+    filters: &db::FocusFilters,
+    pid: u32,
+    pname: &str,
+    exe_str: &str,
+    cmds: &[String],
+    cmd_joined: &str,
+    env: &HashMap<String, String>,
+    prefetch: &mut P,
+    kill_pid: &mut K,
+) -> Option<LauncherBlockEvent>
+where
+    P: FnMut(Option<i64>, &str),
+    K: FnMut(u32) -> bool,
+{
+    match enforce_single_process_outcome_with(
+        catalog, by_appid, filters, pid, pname, exe_str, cmds, cmd_joined, env, prefetch, kill_pid,
+    ) {
+        ProcessEnforceOutcome::Blocked(ev) => Some(ev),
+        ProcessEnforceOutcome::None | ProcessEnforceOutcome::KillFailed(_) => None,
+    }
+}
+
+pub fn enforce_running_processes_with<P, K>(
+    catalog: &[LauncherGameEntry],
+    by_appid: &HashMap<i64, &LauncherGameEntry>,
+    filters: &db::FocusFilters,
+    processes: &[RunningProcessSample],
+    mut prefetch: P,
+    mut kill_pid: K,
+) -> Option<LauncherBlockEvent>
+where
+    P: FnMut(Option<i64>, &str),
+    K: FnMut(u32) -> bool,
+{
+    if !filters.launcher_filter_enabled
+        || (filters.launcher_blocked_tags.is_empty() && filters.launcher_blocked_names.is_empty())
+    {
+        return None;
+    }
+    let mut blocked_event: Option<LauncherBlockEvent> = None;
+    for proc in processes {
+        let cmd_joined = proc.cmds.join(" ").to_lowercase();
+        if is_pure_launcher_binary(&proc.name, &cmd_joined) {
+            continue;
+        }
+        if let Some(ev) = enforce_single_process_with(
+            catalog,
+            by_appid,
+            filters,
+            proc.pid,
+            &proc.name,
+            &proc.exe,
+            &proc.cmds,
+            &cmd_joined,
+            &proc.env,
+            &mut prefetch,
+            &mut kill_pid,
+        ) {
+            blocked_event = Some(ev);
+        }
+    }
+    blocked_event
+}
+
 pub fn discover_installed_games(enrich_via_steam: bool) -> Vec<LauncherGameEntry> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let mut list = discover_installed_games_in_home(Path::new(&home));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut list = discover_platform_catalog_games_with(home.as_deref());
 
     if enrich_via_steam {
         let missing_ids: Vec<i64> = list
@@ -1065,7 +2051,10 @@ pub fn discover_installed_games(enrich_via_steam: bool) -> Vec<LauncherGameEntry
         }
         // Resolve a batch of non-Steam titles (Epic/GOG/Lutris/Itch) via the multi-provider cascade.
         for g in list.iter_mut().filter(|g| g.app_id.is_none() && g.tags.is_empty()).take(16) {
-            if let Some(meta) = steam_api::resolve_game_metadata_blocking(None, &g.title) {
+            let hint = g.title.clone();
+            if let Some(meta) = steam_api::run_async_blocking(async move {
+                steam_api::resolve_game_metadata_async(None, &hint).await
+            }) {
                 g.app_id = meta.app_id;
                 g.tags = meta.tags;
                 g.genres = meta.genres;
@@ -1078,20 +2067,28 @@ pub fn discover_installed_games(enrich_via_steam: bool) -> Vec<LauncherGameEntry
     list
 }
 
-fn cached_catalog() -> Vec<LauncherGameEntry> {
-    let now = now_utc();
+pub fn cached_catalog_at(
+    now: i64,
+    discover: impl FnOnce() -> Vec<LauncherGameEntry>,
+) -> Vec<LauncherGameEntry> {
     {
         let cache = GAME_CATALOG_CACHE.lock();
         if let Some((ts, ref list)) = *cache {
-            if (now - ts) < 60 {
+            if (0..60).contains(&(now - ts)) {
                 return list.clone();
             }
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let list = discover_installed_games_in_home(Path::new(&home));
+    let list = discover();
     *GAME_CATALOG_CACHE.lock() = Some((now, list.clone()));
     list
+}
+
+fn cached_catalog() -> Vec<LauncherGameEntry> {
+    cached_catalog_at(now_utc(), || {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        discover_platform_catalog_games_with(home.as_deref())
+    })
 }
 
 pub fn clean_launcher_window_title(raw_title: &str) -> String {
@@ -1149,22 +2146,25 @@ pub fn extract_appid_from_cmd(cmd_args: &[String]) -> Option<i64> {
 }
 
 fn trigger_async_metadata_prefetch(app_id: Option<i64>, title: &str) {
-    let key = if let Some(id) = app_id {
-        format!("appid:{id}")
-    } else {
-        format!("title:{}", steam_api::normalize_match_text(title))
-    };
-    {
-        let mut guard = PENDING_LOOKUPS.lock();
-        let set = guard.get_or_insert_with(HashSet::new);
-        if set.len() > 200 || !set.insert(key) {
-            return;
-        }
+    if !mark_metadata_prefetch_pending(app_id, title) {
+        return;
     }
     let title_owned = title.to_string();
-    std::thread::spawn(move || {
-        let _ = steam_api::resolve_game_metadata_blocking(app_id, &title_owned);
-    });
+    let spawned = std::thread::Builder::new()
+        .name("launcher-tags".to_string())
+        .spawn(move || {
+            run_metadata_prefetch(app_id, &title_owned, || {
+                let hint = title_owned.clone();
+                let res = steam_api::run_async_blocking(async move {
+                    steam_api::resolve_game_metadata_with_status_async(app_id, &hint).await
+                });
+                !res.transient_error
+                    && res.metadata.is_some_and(|m| !steam_api::is_dom_learned_only(&m))
+            });
+        });
+    if spawned.is_err() {
+        finish_metadata_prefetch_at(app_id, title, false, metadata_clock_ms());
+    }
 }
 
 fn is_launcher_host_window(w: &detector::WindowInfo) -> bool {
@@ -1173,7 +2173,11 @@ fn is_launcher_host_window(w: &detector::WindowInfo) -> bool {
     matches!(
         c.as_str(),
         "steam"
+            | "steam.exe"
             | "steamwebhelper"
+            | "steamwebhelper.exe"
+            | "steamservice"
+            | "steamservice.exe"
             | "heroic"
             | "com.heroicgameslauncher.hgl"
             | "lutris"
@@ -1183,14 +2187,18 @@ fn is_launcher_host_window(w: &detector::WindowInfo) -> bool {
     ) || matches!(
         ic.as_str(),
         "steam"
+            | "steam.exe"
             | "steamwebhelper"
+            | "steamwebhelper.exe"
+            | "steamservice"
+            | "steamservice.exe"
             | "heroic"
             | "com.heroicgameslauncher.hgl"
             | "lutris"
             | "net.lutris.lutris"
             | "bottles"
             | "itch"
-    ) || c.contains("steam_app_")
+    )
 }
 
 fn is_pure_launcher_binary(proc_name: &str, cmd_joined_lower: &str) -> bool {
@@ -1199,7 +2207,11 @@ fn is_pure_launcher_binary(proc_name: &str, cmd_joined_lower: &str) -> bool {
         || matches!(
             lower.as_str(),
             "steam"
+                | "steam.exe"
                 | "steamwebhelper"
+                | "steamwebhelper.exe"
+                | "steamservice"
+                | "steamservice.exe"
                 | "heroic"
                 | "com.heroicgameslauncher.hgl"
                 | "lutris"
@@ -1211,8 +2223,55 @@ fn is_pure_launcher_binary(proc_name: &str, cmd_joined_lower: &str) -> bool {
                 | "zypak-helper"
                 | "xdg-dbus-proxy"
                 | "chronos_app"
+                | "chronos_app.exe"
                 | "chronos_proxy"
+                | "chronos_proxy.exe"
+                | "chronos_guard_win"
+                | "chronos_guard_win.exe"
         )
+}
+
+fn split_path_components_lower(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim().trim_matches(['"', '\'']);
+    let stripped = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+        .unwrap_or(trimmed);
+    stripped
+        .split(['/', '\\'])
+        .filter(|c| !c.is_empty() && *c != ".")
+        .map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn path_components_start_with_dir(path_comps: &[String], dir_comps: &[String]) -> bool {
+    if dir_comps.len() < 2 || path_comps.len() <= dir_comps.len() {
+        return false;
+    }
+    if path_comps.starts_with(dir_comps) {
+        return true;
+    }
+    // Wine / Proton on Linux maps host paths under `Z:\...`.
+    if path_comps.first().map(|s| s.as_str()) == Some("z:")
+        && !dir_comps.first().map(|s| s.ends_with(':')).unwrap_or(false)
+        && path_comps.len() > dir_comps.len() + 1
+    {
+        return path_comps[1..].starts_with(dir_comps);
+    }
+    false
+}
+
+pub fn exe_is_inside_install_dir(exe_or_cmd_path: &str, install_dir: &str) -> bool {
+    let dir_comps = split_path_components_lower(install_dir);
+    if dir_comps.len() < 2 {
+        return false;
+    }
+    let dir_char_len: usize = dir_comps.iter().map(|c| c.len() + 1).sum();
+    if dir_char_len < 6 {
+        return false;
+    }
+    let exe_comps = split_path_components_lower(exe_or_cmd_path);
+    path_components_start_with_dir(&exe_comps, &dir_comps)
 }
 
 fn normalize_prefix_path(raw: &str) -> String {
@@ -1244,9 +2303,6 @@ pub fn match_running_process_to_catalog(
         return Some((Some(appid), pname.to_string(), "Steam".to_string()));
     }
 
-    let exe_norm = exe_str.replace('\\', "/");
-    let cmd_norm = cmd_joined_lower.replace('\\', "/");
-
     if let Some(umu_id) = env
         .get("UMU_ID")
         .or_else(|| env.get("LUTRIS_GAME_UUID"))
@@ -1269,11 +2325,20 @@ pub fn match_running_process_to_catalog(
         }
     }
 
-    if let Some(g) = catalog.iter().find(|g| {
-        let dir_l = g.install_dir.to_lowercase().replace('\\', "/");
-        (!dir_l.is_empty() && dir_l.len() >= 6 && (exe_norm.contains(&dir_l) || cmd_norm.contains(&dir_l)))
-            || detector::exec_matches_process(&g.exec_hint, pname, exe_str, cmd_joined_lower)
-    }) {
+    if let Some(g) = catalog
+        .iter()
+        .filter(|g| {
+            exe_is_inside_install_dir(exe_str, &g.install_dir)
+                || cmds
+                    .iter()
+                    .any(|arg| exe_is_inside_install_dir(arg, &g.install_dir))
+                || (cmds.is_empty()
+                    && !cmd_joined_lower.is_empty()
+                    && exe_is_inside_install_dir(cmd_joined_lower, &g.install_dir))
+                || detector::exec_matches_process(&g.exec_hint, pname, exe_str, cmd_joined_lower)
+        })
+        .max_by_key(|g| g.install_dir.len())
+    {
         return Some((g.app_id, g.title.clone(), g.launcher.clone()));
     }
 
@@ -1296,12 +2361,451 @@ pub fn last_block_event() -> Option<LauncherBlockEvent> {
     LAST_BLOCK_EVENT.lock().clone()
 }
 
+pub fn last_kill_failure_event() -> Option<LauncherKillFailureEvent> {
+    LAST_KILL_FAILURE_EVENT.lock().clone()
+}
+
 /// Reseta o throttle e caches pendentes para reavaliar imediatamente após atualização de filtros.
 pub fn invalidate_launcher_caches() {
     *LAST_ENFORCE_MS.lock() = 0;
     *LAST_BLOCK_EVENT.lock() = None;
-    if let Some(set) = PENDING_LOOKUPS.lock().as_mut() {
+    *LAST_KILL_FAILURE_EVENT.lock() = None;
+    if let Some(set) = FAILED_KILL_REPORTED.lock().as_mut() {
         set.clear();
+    }
+    // Filtro novo: quem esperava tenta já; quem está em andamento termina (o resultado serve igual).
+    if let Some(map) = PENDING_LOOKUPS.lock().as_mut() {
+        map.retain(|_, st| st.in_flight);
+    }
+}
+
+fn identifier_matches_game_name(id: &str, game_name: &str) -> bool {
+    let stem = normalize_process_or_class_stem(id);
+    if stem.is_empty() {
+        return false;
+    }
+    let g_norm = steam_api::normalize_match_text(game_name);
+    let g_compact = compact_alnum_text(game_name);
+    if g_norm.is_empty() {
+        return false;
+    }
+
+    let check_token = |tok: &str| -> bool {
+        let tok_norm = steam_api::normalize_match_text(tok);
+        let tok_compact = compact_alnum_text(tok);
+        (!tok_norm.is_empty() && tok_norm == g_norm)
+            || (g_compact.len() >= 4 && !tok_compact.is_empty() && tok_compact == g_compact)
+    };
+
+    if check_token(&stem) {
+        return true;
+    }
+    if let Some((_, last_seg)) = stem.rsplit_once('.') {
+        if check_token(last_seg) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `needle` aparece em `text` sem estar colado a outra letra ou número.
+fn contains_whole_words(text: &str, needle: &str) -> bool {
+    !needle.is_empty()
+        && text.match_indices(needle).any(|(i, m)| {
+            !text[..i].chars().next_back().is_some_and(char::is_alphanumeric)
+                && !text[i + m.len()..].chars().next().is_some_and(char::is_alphanumeric)
+        })
+}
+
+fn title_is_game_or_with_suffix(window_title: &str, game_name: &str) -> bool {
+    let t_norm = steam_api::normalize_match_text(window_title);
+    let g_norm = steam_api::normalize_match_text(game_name);
+    if t_norm.is_empty() || g_norm.is_empty() {
+        return false;
+    }
+    if t_norm == g_norm {
+        return true;
+    }
+    if g_norm.chars().count() < 3 {
+        return false;
+    }
+    if let Some(rest) = t_norm.strip_prefix(&g_norm) {
+        return rest.starts_with([' ', ':', '*', '(', '[']);
+    }
+    false
+}
+
+fn parse_steam_app_id_from_window(w: &detector::WindowInfo) -> Option<i64> {
+    let c = w.class.trim().to_ascii_lowercase();
+    let ic = w.initial_class.trim().to_ascii_lowercase();
+    c.strip_prefix("steam_app_")
+        .or_else(|| ic.strip_prefix("steam_app_"))
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&id| id > 0)
+}
+
+fn record_kill_failure_once(
+    fail: LauncherKillFailureEvent,
+    kill_failures: &mut Vec<LauncherKillFailureEvent>,
+    notify: &mut impl FnMut(LauncherNotifyMessage),
+) {
+    let key = (fail.pid, fail.process_name.to_lowercase());
+    let first_time = {
+        let mut guard = FAILED_KILL_REPORTED.lock();
+        let set = guard.get_or_insert_with(HashSet::new);
+        if set.len() > 256 {
+            set.clear();
+        }
+        set.insert(key)
+    };
+    if first_time {
+        eprintln!(
+            "chronos launcher kill_failed: pid={} name={} title={} reason={}",
+            fail.pid, fail.process_name, fail.title, fail.reason
+        );
+        notify(LauncherNotifyMessage {
+            summary: "Falha ao encerrar jogo bloqueado".to_string(),
+            body: format!(
+                "{} (PID {}): não foi possível encerrar ({})",
+                fail.title, fail.pid, fail.reason
+            ),
+        });
+        kill_failures.push(fail);
+    }
+}
+
+fn clear_kill_failure_for(pid: u32, pname: &str) {
+    let key = (pid, pname.to_lowercase());
+    if let Some(set) = FAILED_KILL_REPORTED.lock().as_mut() {
+        set.remove(&key);
+    }
+}
+
+pub fn enforce_launcher_cycle_with<P, C, K, N>(
+    catalog: &[LauncherGameEntry],
+    by_appid: &HashMap<i64, &LauncherGameEntry>,
+    filters: &db::FocusFilters,
+    processes: &[RunningProcessSample],
+    windows: &[detector::WindowInfo],
+    mut prefetch: P,
+    mut close_window: C,
+    mut kill_pid: K,
+    mut notify: N,
+) -> LauncherEnforceOutcome
+where
+    P: FnMut(Option<i64>, &str),
+    C: FnMut(&detector::WindowInfo, &str) -> bool,
+    K: FnMut(u32, &str) -> bool,
+    N: FnMut(LauncherNotifyMessage),
+{
+    if !filters.launcher_filter_enabled
+        || (filters.launcher_blocked_tags.is_empty() && filters.launcher_blocked_names.is_empty())
+    {
+        return LauncherEnforceOutcome::default();
+    }
+
+    // Prune reported-failure entries whose PID is no longer live.
+    {
+        let mut live_pids: HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+        for w in windows {
+            if w.pid > 0 {
+                live_pids.insert(w.pid);
+            }
+        }
+        if let Some(set) = FAILED_KILL_REPORTED.lock().as_mut() {
+            set.retain(|(pid, _)| live_pids.contains(pid));
+        }
+    }
+
+    let procs_by_pid: HashMap<u32, &RunningProcessSample> = processes
+        .iter()
+        .filter(|p| p.pid > 0)
+        .map(|p| (p.pid, p))
+        .collect();
+
+    let mut blocked_event: Option<LauncherBlockEvent> = None;
+    let mut kill_failures: Vec<LauncherKillFailureEvent> = Vec::new();
+
+    for proc in processes {
+        let cmd_joined = proc.cmds.join(" ").to_lowercase();
+        if is_pure_launcher_binary(&proc.name, &cmd_joined) {
+            continue;
+        }
+        match enforce_single_process_outcome_with(
+            catalog,
+            by_appid,
+            filters,
+            proc.pid,
+            &proc.name,
+            &proc.exe,
+            &proc.cmds,
+            &cmd_joined,
+            &proc.env,
+            &mut prefetch,
+            &mut |pid| kill_pid(pid, "launcher_filter"),
+        ) {
+            ProcessEnforceOutcome::None => {}
+            ProcessEnforceOutcome::Blocked(ev) => {
+                clear_kill_failure_for(proc.pid, &proc.name);
+                blocked_event = Some(ev);
+            }
+            ProcessEnforceOutcome::KillFailed(fail) => {
+                record_kill_failure_once(fail, &mut kill_failures, &mut notify);
+            }
+        }
+    }
+
+    for w in windows {
+        if w.is_browser()
+            || crate::self_guard::is_chronos_window(&w.class, &w.initial_class)
+            || crate::self_guard::is_chronos_block_page_title(&w.title)
+            || w.title.trim().is_empty()
+        {
+            continue;
+        }
+        let cleaned = clean_launcher_window_title(&w.title);
+        if cleaned.is_empty()
+            || cleaned.eq_ignore_ascii_case("steam")
+            || cleaned.eq_ignore_ascii_case("heroic games launcher")
+            || cleaned.eq_ignore_ascii_case("heroic")
+            || cleaned.eq_ignore_ascii_case("com.heroicgameslauncher.hgl")
+            || cleaned.eq_ignore_ascii_case("lutris")
+            || cleaned.eq_ignore_ascii_case("net.lutris.lutris")
+            || cleaned.eq_ignore_ascii_case("bottles")
+            || w.is_launcher_chrome()
+        {
+            continue;
+        }
+
+        let proc_sample = (w.pid > 0).then(|| procs_by_pid.get(&w.pid).copied()).flatten();
+        let is_launcher_host = is_launcher_host_window(w);
+
+        let win_appid = parse_steam_app_id_from_window(w);
+
+        let (catalog_hit, effective_title, effective_appid, matched_launcher): (
+            Option<&LauncherGameEntry>,
+            String,
+            Option<i64>,
+            String,
+        ) = if is_launcher_host {
+            // Requisito 4: janela DO launcher mostrando jogo proibido — preserva o comportamento
+            // de busca por título da subjanela do launcher e fecha apenas a janela (não mata o launcher).
+            let hit = win_appid
+                .and_then(|id| by_appid.get(&id).copied())
+                .or_else(|| {
+                    // O nome mais longo ganha: "Hades II" não vira "Hades", nem "SteamWorld" vira "Steam".
+                    let c_norm = steam_api::normalize_match_text(&cleaned);
+                    catalog
+                        .iter()
+                        .map(|g| (steam_api::normalize_match_text(&g.title), g))
+                        .filter(|(g_norm, _)| contains_whole_words(&c_norm, g_norm))
+                        .max_by_key(|(g_norm, _)| g_norm.len())
+                        .map(|(_, g)| g)
+                });
+            let eff_title = hit.map(|g| g.title.clone()).unwrap_or_else(|| cleaned.clone());
+            let eff_appid = win_appid.or_else(|| hit.and_then(|g| g.app_id));
+            let launcher = hit
+                .map(|g| g.launcher.clone())
+                .unwrap_or_else(|| "Launcher".to_string());
+            (hit, eff_title, eff_appid, launcher)
+        } else {
+            // Requisito 2 & 3: nunca fechar/matar programa comum nem processo protegido do sistema.
+            if is_common_program_window(w, proc_sample)
+                || is_protected_window_identity(w, proc_sample)
+                || (w.pid > 0 && is_protected_window_process(w, proc_sample))
+            {
+                continue;
+            }
+
+            let proc_cmd_joined = proc_sample
+                .map(|p| p.cmds.join(" ").to_lowercase())
+                .unwrap_or_default();
+            let proc_appid = proc_sample.and_then(|p| {
+                extract_appid_from_cmd(&p.cmds)
+                    .or_else(|| detector::extract_steam_appid_from_env(&p.env))
+            });
+
+            // Evidência (a) e (b)/(c) pelo processo no catálogo (`exe_is_inside_install_dir`, AppID, UMU, exec, WINEPREFIX)
+            let proc_catalog_match = proc_sample.and_then(|p| {
+                match_running_process_to_catalog(
+                    catalog,
+                    by_appid,
+                    &p.name,
+                    &p.exe,
+                    &p.cmds,
+                    &proc_cmd_joined,
+                    &p.env,
+                )
+            });
+
+            // Evidência (b): `steam_app_<id>` ou AppID no ambiente
+            let resolved_appid = win_appid.or(proc_appid);
+
+            // Evidência (a)/(b)/(c) contra o catálogo
+            let mut hit = resolved_appid
+                .and_then(|id| by_appid.get(&id).copied())
+                .or_else(|| {
+                    proc_catalog_match.as_ref().and_then(|(id, title, _)| {
+                        id.and_then(|aid| by_appid.get(&aid).copied()).or_else(|| {
+                            let t_norm = steam_api::normalize_match_text(title);
+                            catalog.iter().find(|g| steam_api::normalize_match_text(&g.title) == t_norm)
+                        })
+                    })
+                })
+                .or_else(|| {
+                    // Evidência (c): nome do processo ou classe da janela corresponde a jogo do catálogo
+                    catalog.iter().find(|g| {
+                        identifier_matches_game_name(&w.class, &g.title)
+                            || identifier_matches_game_name(&w.initial_class, &g.title)
+                            || proc_sample
+                                .is_some_and(|p| identifier_matches_game_name(&p.name, &g.title))
+                            || (!g.exec_hint.is_empty()
+                                && (detector::exec_matches_process(&g.exec_hint, &w.class, "", "")
+                                    || detector::exec_matches_process(
+                                        &g.exec_hint,
+                                        &w.initial_class,
+                                        "",
+                                        "",
+                                    )))
+                    })
+                });
+
+            let has_identity = !w.class.trim().is_empty()
+                || !w.initial_class.trim().is_empty()
+                || proc_sample.is_some();
+
+            if hit.is_none() && has_identity {
+                // Evidência (d): título É o jogo (igual ou nome + versão/sufixo) em processo não comum
+                hit = catalog
+                    .iter()
+                    .find(|g| title_is_game_or_with_suffix(&cleaned, &g.title));
+            }
+
+            // Evidência (c) ou (d) diretamente contra `launcher_blocked_names` (jogos fora do catálogo)
+            let matched_blocked_by_proc_or_title = if hit.is_none() {
+                filters
+                    .launcher_blocked_names
+                    .iter()
+                    .find(|name| {
+                        identifier_matches_game_name(&w.class, name)
+                            || identifier_matches_game_name(&w.initial_class, name)
+                            || proc_sample
+                                .is_some_and(|p| identifier_matches_game_name(&p.name, name))
+                            || (has_identity && title_is_game_or_with_suffix(&cleaned, name))
+                    })
+                    .cloned()
+            } else {
+                None
+            };
+
+            let has_evidence = resolved_appid.is_some()
+                || hit.is_some()
+                || proc_catalog_match.is_some()
+                || matched_blocked_by_proc_or_title.is_some();
+
+            if !has_evidence {
+                continue;
+            }
+
+            let eff_title = hit
+                .map(|g| g.title.clone())
+                .or(matched_blocked_by_proc_or_title)
+                .unwrap_or_else(|| cleaned.clone());
+            let eff_appid = resolved_appid.or_else(|| hit.and_then(|g| g.app_id));
+            let launcher = hit
+                .map(|g| g.launcher.clone())
+                .or_else(|| proc_catalog_match.map(|(_, _, l)| l))
+                .unwrap_or_else(|| "Launcher".to_string());
+            (hit, eff_title, eff_appid, launcher)
+        };
+
+        let cached_meta = steam_api::lookup_cached_only(effective_appid, &effective_title);
+
+        if (is_launcher_host || catalog_hit.is_some() || effective_appid.is_some())
+            && cached_meta.as_ref().map_or(true, steam_api::is_dom_learned_only)
+            && !steam_api::is_generic_storefront_title(&effective_title)
+        {
+            prefetch(effective_appid, &effective_title);
+        }
+
+        let mut effective_title = effective_title;
+        let mut verdict = steam_api::match_game_against_filters(
+            &effective_title,
+            &[],
+            cached_meta.as_ref(),
+            filters,
+        );
+        if verdict.is_none() && is_launcher_host && effective_title != cleaned {
+            // O catálogo só tinha um jogo parecido: o nome proibido vale no título real da janela.
+            verdict = steam_api::match_game_against_filters(&cleaned, &[], None, filters);
+            if verdict.is_some() {
+                effective_title = cleaned.clone();
+            }
+        }
+        if let Some((kind, term)) = verdict {
+            let close_reason = format!("launcher_filter:{kind}:{term}");
+            let closed_ok = close_window(w, &close_reason);
+            let can_kill = w.pid > 0
+                && !is_launcher_host
+                && !is_common_program_window(w, proc_sample)
+                && !is_protected_window_process(w, proc_sample)
+                && !proc_sample.is_some_and(|p| {
+                    let cmd_l = p.cmds.join(" ").to_lowercase();
+                    is_pure_launcher_binary(&p.name, &cmd_l)
+                });
+            let killed_ok = if can_kill {
+                kill_pid(w.pid, &close_reason)
+            } else {
+                false
+            };
+
+            if closed_ok || killed_ok {
+                eprintln!(
+                    "chronos launcher block: window title={} class={} pid={} reason={kind}:{term}",
+                    w.title, w.class, w.pid
+                );
+                if killed_ok {
+                    let pname = proc_sample
+                        .map(|p| p.name.as_str())
+                        .unwrap_or(w.class.as_str());
+                    clear_kill_failure_for(w.pid, pname);
+                }
+                blocked_event = Some(LauncherBlockEvent {
+                    title: effective_title,
+                    launcher: matched_launcher,
+                    reason: format!("{kind}: {term}"),
+                    timestamp_utc: now_utc(),
+                });
+            } else if can_kill {
+                let pname = proc_sample
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| w.class.clone());
+                record_kill_failure_once(
+                    LauncherKillFailureEvent {
+                        pid: w.pid,
+                        process_name: pname,
+                        title: effective_title,
+                        launcher: matched_launcher,
+                        reason: format!("{kind}: {term}"),
+                        timestamp_utc: now_utc(),
+                    },
+                    &mut kill_failures,
+                    &mut notify,
+                );
+            }
+        }
+    }
+
+    if let Some(ref ev) = blocked_event {
+        notify(LauncherNotifyMessage {
+            summary: "Conteúdo Bloqueado no Launcher".to_string(),
+            body: format!("{} bloqueado ({})", ev.title, ev.reason),
+        });
+    }
+
+    LauncherEnforceOutcome {
+        blocked_event,
+        kill_failures,
     }
 }
 
@@ -1323,7 +2827,7 @@ pub fn detect_and_enforce_launcher_filters_with_options(force: bool) -> Option<L
     let now_m = now_ms();
     {
         let mut last = LAST_ENFORCE_MS.lock();
-        if !force && (now_m - *last) < 1800 {
+        if !force && enforce_is_throttled(now_m, *last) {
             return LAST_BLOCK_EVENT.lock().clone();
         }
         *last = now_m;
@@ -1335,12 +2839,13 @@ pub fn detect_and_enforce_launcher_filters_with_options(force: bool) -> Option<L
         .filter_map(|g| g.app_id.map(|id| (id, g)))
         .collect();
 
-    let mut blocked_event: Option<LauncherBlockEvent> = None;
-
     // 1. Inspect running processes for SteamAppId/UMU_ID/WINEPREFIX or matching install_dir/exec
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
+    let mut processes: Vec<RunningProcessSample> = Vec::new();
+    let mut proc_meta_by_pid: HashMap<u32, (String, String)> = HashMap::new();
     for process in sys.processes().values() {
+        let pid = process.pid().as_u32();
         let pname = process.name().to_string_lossy().to_string();
         let cmds: Vec<String> = process
             .cmd()
@@ -1352,153 +2857,105 @@ pub fn detect_and_enforce_launcher_filters_with_options(force: bool) -> Option<L
             .map(|p| p.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         let cmd_joined = cmds.join(" ").to_lowercase();
-        if is_pure_launcher_binary(&pname, &cmd_joined) {
-            continue;
-        }
-        let env = detector::read_process_environ_map(process.pid().as_u32());
-
-        let matched_entry = match_running_process_to_catalog(
-            &catalog,
-            &by_appid,
-            &pname,
-            &exe_str,
-            &cmds,
-            &cmd_joined,
-            &env,
-        );
-
-        if let Some((app_id, title, launcher)) = matched_entry {
-            let cached_meta = steam_api::lookup_cached_only(app_id, &title);
-            if cached_meta.as_ref().map_or(true, steam_api::is_dom_learned_only) {
-                trigger_async_metadata_prefetch(app_id, &title);
-            }
-            if let Some((kind, term)) =
-                steam_api::match_game_against_filters(&title, &[], cached_meta.as_ref(), &filters)
-            {
-                let killed = process.kill();
-                eprintln!(
-                    "chronos launcher block: killed={killed} pid={} name={pname} title={title} reason={kind}:{term}",
-                    process.pid()
-                );
-                blocked_event = Some(LauncherBlockEvent {
-                    title,
-                    launcher,
-                    reason: format!("{kind}: {term}"),
-                    timestamp_utc: now_utc(),
-                });
-            }
-        }
+        let exe_opt = (!exe_str.trim().is_empty()).then_some(exe_str.as_str());
+        let env = if is_pure_launcher_binary(&pname, &cmd_joined)
+            || is_protected_process_for_filter(pid, &pname, exe_opt)
+            || is_common_program_identifier(&pname)
+            || exe_opt.is_some_and(is_common_program_identifier)
+        {
+            HashMap::new()
+        } else {
+            detector::read_process_environ_map(pid)
+        };
+        proc_meta_by_pid.insert(pid, (pname.clone(), exe_str.clone()));
+        processes.push(RunningProcessSample {
+            pid,
+            name: pname,
+            exe: exe_str,
+            cmds,
+            env,
+        });
     }
 
     // 2. Inspect non-browser windows and launcher/game subwindows currently open on screen
     let windows = detector::ActivityDetector::get_all_windows_info();
-    for w in &windows {
-        if w.is_browser()
-            || crate::self_guard::is_chronos_window(&w.class, &w.initial_class)
-            || crate::self_guard::is_chronos_block_page_title(&w.title)
-            || w.title.trim().is_empty()
-        {
-            continue;
-        }
-        let cleaned = clean_launcher_window_title(&w.title);
-        if cleaned.is_empty()
-            || cleaned.eq_ignore_ascii_case("steam")
-            || cleaned.eq_ignore_ascii_case("heroic games launcher")
-            || cleaned.eq_ignore_ascii_case("heroic")
-            || cleaned.eq_ignore_ascii_case("com.heroicgameslauncher.hgl")
-            || cleaned.eq_ignore_ascii_case("lutris")
-            || cleaned.eq_ignore_ascii_case("net.lutris.lutris")
-            || cleaned.eq_ignore_ascii_case("bottles")
-        {
-            continue;
-        }
-
-        // Check Steam Proton/game class `steam_app_<id>`
-        let win_appid = w
-            .class
-            .strip_prefix("steam_app_")
-            .or_else(|| w.initial_class.strip_prefix("steam_app_"))
-            .and_then(|s| s.parse::<i64>().ok());
-
-        let catalog_hit = win_appid
-            .and_then(|id| by_appid.get(&id).copied())
-            .or_else(|| {
-                let c_norm = steam_api::normalize_match_text(&cleaned);
-                catalog.iter().find(|g| {
-                    let g_norm = steam_api::normalize_match_text(&g.title);
-                    !g_norm.is_empty() && c_norm.contains(&g_norm)
-                })
-            });
-
-        let effective_title = catalog_hit
-            .map(|g| g.title.as_str())
-            .unwrap_or(cleaned.as_str());
-        let effective_appid = win_appid.or_else(|| catalog_hit.and_then(|g| g.app_id));
-        let cached_meta = steam_api::lookup_cached_only(effective_appid, effective_title);
-
-        if (is_launcher_host_window(w) || catalog_hit.is_some())
-            && cached_meta.as_ref().map_or(true, steam_api::is_dom_learned_only)
-            && !steam_api::is_generic_storefront_title(effective_title)
-        {
-            trigger_async_metadata_prefetch(effective_appid, effective_title);
-        }
-
-        if let Some((kind, term)) = steam_api::match_game_against_filters(
-            effective_title,
-            &[],
-            cached_meta.as_ref(),
-            &filters,
-        ) {
-            eprintln!(
-                "chronos launcher block: window title={} class={} pid={} reason={kind}:{term}",
-                w.title, w.class, w.pid
-            );
-            let close_reason = format!("launcher_filter:{kind}:{term}");
+    let outcome = enforce_launcher_cycle_with(
+        &catalog,
+        &by_appid,
+        &filters,
+        &processes,
+        &windows,
+        |app_id, title| trigger_async_metadata_prefetch(app_id, title),
+        |w, close_reason| {
             let close_caller = "launchers::detect_and_enforce_launcher_filters";
-            let _close_dbg = crate::engine::enter_close_debug(&close_reason, close_caller);
+            let _close_dbg = crate::engine::enter_close_debug(close_reason, close_caller);
             if !w.address.is_empty() {
-                let _ = crate::engine::close_window_by_address_logged(
+                crate::engine::close_window_by_address_logged(
                     crate::platform::current().active_window(),
                     &w.address,
-                    &close_reason,
+                    close_reason,
                     close_caller,
-                );
+                )
+                .is_ok()
             } else {
                 detector::ActivityDetector::close_window_by_title(&w.title);
+                true
             }
-            if w.pid > 0 && !is_launcher_host_window(w) {
-                let _ = crate::engine::terminate_pid_logged(
-                    crate::platform::current().process_info(),
-                    w.pid,
-                    &close_reason,
-                    close_caller,
-                );
+        },
+        |pid, close_reason| {
+            let proc_meta = proc_meta_by_pid.get(&pid);
+            let pname = proc_meta.map(|(n, _)| n.as_str()).unwrap_or("");
+            let pexe = proc_meta.and_then(|(_, e)| (!e.is_empty()).then_some(e.as_str()));
+            if is_protected_process_for_filter(pid, pname, pexe)
+                || is_common_program_identifier(pname)
+                || pexe.is_some_and(is_common_program_identifier)
+            {
+                return false;
             }
-            blocked_event = Some(LauncherBlockEvent {
-                title: effective_title.to_string(),
-                launcher: catalog_hit
-                    .map(|g| g.launcher.clone())
-                    .unwrap_or_else(|| "Launcher".to_string()),
-                reason: format!("{kind}: {term}"),
-                timestamp_utc: now_utc(),
+            if close_reason == "launcher_filter" {
+                return sys
+                    .process(sysinfo::Pid::from_u32(pid))
+                    .is_some_and(|p| p.kill());
+            }
+            if let Some(p) = sys.process(sysinfo::Pid::from_u32(pid)) {
+                if p.kill() {
+                    return true;
+                }
+            }
+            let close_caller = "launchers::detect_and_enforce_launcher_filters";
+            crate::engine::terminate_pid_logged(
+                crate::platform::current().process_info(),
+                pid,
+                close_reason,
+                close_caller,
+            )
+            .is_ok()
+        },
+        |msg| {
+            let _ = crate::platform::current().notifier().notify(crate::platform::NotificationRequest {
+                app_name: "Chronos Focus",
+                summary: &msg.summary,
+                body: &msg.body,
+                urgency: crate::platform::NotifyUrgency::Critical,
             });
-        }
-    }
+        },
+    );
 
-    if let Some(ref ev) = blocked_event {
+    if let Some(ref ev) = outcome.blocked_event {
         *LAST_BLOCK_EVENT.lock() = Some(ev.clone());
-        let _ = crate::platform::current().notifier().notify(crate::platform::NotificationRequest {
-            app_name: "Chronos Focus",
-            summary: "Conteúdo Bloqueado no Launcher",
-            body: &format!("{} bloqueado ({})", ev.title, ev.reason),
-            urgency: crate::platform::NotifyUrgency::Critical,
-        });
+    }
+    if let Some(fail) = outcome.kill_failures.last() {
+        *LAST_KILL_FAILURE_EVENT.lock() = Some(fail.clone());
     }
 
-    blocked_event
+    outcome.blocked_event
 }
 
-fn find_proxy_ca_cert(home: &Path) -> Option<PathBuf> {
+#[cfg(target_os = "linux")]
+mod linux_proxy {
+    use super::*;
+
+    pub(super) fn find_proxy_ca_cert(home: &Path) -> Option<PathBuf> {
     let candidates = [
         home.join(".local/share/chronos/ca/chronos-proxy-ca.crt"),
         PathBuf::from("/usr/local/share/chronos/chronos-proxy-ca.crt"),
@@ -1509,7 +2966,7 @@ fn find_proxy_ca_cert(home: &Path) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-fn build_combined_ca_bundle(home: &Path, ca_cert: &Path) -> Option<PathBuf> {
+    pub(super) fn build_combined_ca_bundle(home: &Path, ca_cert: &Path) -> Option<PathBuf> {
     let ca_pem = std::fs::read_to_string(ca_cert).ok()?;
     if !ca_pem.contains("BEGIN CERTIFICATE") {
         return None;
@@ -1582,7 +3039,7 @@ fn find_steamrt_libnss3(home: &Path) -> Option<PathBuf> {
     candidates.into_iter().map(|(_, p)| p).next()
 }
 
-fn pem_to_der_bytes(ca_cert: &Path) -> Option<Vec<u8>> {
+    pub(super) fn pem_to_der_bytes(ca_cert: &Path) -> Option<Vec<u8>> {
     let pem = std::fs::read(ca_cert).ok()?;
     let x509 = openssl::x509::X509::from_pem(&pem).ok()?;
     x509.to_der().ok()
@@ -2204,6 +3661,39 @@ exec "$@"
         "Proteção de loja/comunidade ativada ({wrapped_count} atalho(s) de launcher configurado(s) + CA NSS). Reinicie a Steam/Heroic/Lutris para aplicar na loja interna."
     ))
 }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_proxy::{
+    configure_native_launcher_proxy, configure_native_launcher_proxy_for_home,
+    configure_native_launcher_proxy_for_home_with_dirs, has_launcher_proxy_configured,
+    has_launcher_proxy_configured_in_home, needs_launcher_proxy_resync_in_home,
+    needs_launcher_proxy_resync_in_home_with_dirs, sync_launcher_proxy_if_configured,
+    sync_launcher_proxy_if_needed,
+};
+
+#[cfg(all(target_os = "linux", test))]
+use linux_proxy::{build_combined_ca_bundle, find_proxy_ca_cert, pem_to_der_bytes};
+
+#[cfg(not(target_os = "linux"))]
+pub fn has_launcher_proxy_configured() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn sync_launcher_proxy_if_configured() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn sync_launcher_proxy_if_needed() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn configure_native_launcher_proxy(_enable: bool) -> Result<String, String> {
+    Err(crate::platform::UNSUPPORTED_MSG.to_string())
+}
 
 #[cfg(test)]
 mod tests {
@@ -2275,6 +3765,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_find_proxy_ca_cert_and_combined_bundle() {
         let tmp = std::env::temp_dir().join(format!("chronos_ca_bundle_test_{}", std::process::id()));
@@ -2299,6 +3790,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_has_launcher_proxy_and_wrapper_generation() {
         let tmp = std::env::temp_dir().join(format!("chronos_launcher_wrap_{}", std::process::id()));
@@ -2329,6 +3821,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_lutris_hidden_category_sync_and_new_yaml_dir() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2431,6 +3924,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_lutris_discovery_yaml_pga_and_wine_process_matching() {
         let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2543,6 +4037,7 @@ runner: wine
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_flatpak_heroic_lutris_nss_ca_staging_and_wrapper_resync() {
         let tmp = std::env::temp_dir().join(format!("chronos_flatpak_wrap_{}", std::process::id()));
@@ -2603,5 +4098,1239 @@ runner: wine
         assert!(!heroic_app_dir.join("data/chronos-ca").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn write_acf(steamapps: &Path, appid: i64, name: &str, installdir: &str) {
+        std::fs::create_dir_all(steamapps).unwrap();
+        let body = format!(
+            "\"AppState\"\n{{\n\t\"appid\"\t\t\"{appid}\"\n\t\"name\"\t\t\"{name}\"\n\t\"installdir\"\t\t\"{installdir}\"\n}}\n"
+        );
+        std::fs::write(steamapps.join(format!("appmanifest_{appid}.acf")), body).unwrap();
+    }
+
+    #[test]
+    fn win_steam_1_libraries_c_and_d_with_backslash_vdf() {
+        let vdf_win = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\SteamLibrary\"\n\t}\n}\n";
+        let parsed = parse_steam_library_folders_vdf(vdf_win);
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed[0].to_string_lossy().contains("Program Files (x86)"));
+        assert!(parsed[1].to_string_lossy().contains("SteamLibrary"));
+
+        let tmp = std::env::temp_dir().join(format!("chronos_winstm_1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let c_steam = tmp.join("C_Drive/Program Files (x86)/Steam");
+        let d_lib = tmp.join("D_Drive/SteamLibrary");
+        std::fs::create_dir_all(c_steam.join("steamapps")).unwrap();
+        std::fs::create_dir_all(d_lib.join("steamapps")).unwrap();
+
+        let vdf_disk = format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+            c_steam.to_string_lossy().replace('\\', "\\\\"),
+            d_lib.to_string_lossy().replace('\\', "\\\\"),
+        );
+        std::fs::write(c_steam.join("steamapps/libraryfolders.vdf"), vdf_disk).unwrap();
+        write_acf(&c_steam.join("steamapps"), 730, "Counter-Strike 2", "Counter-Strike Global Offensive");
+        write_acf(&d_lib.join("steamapps"), 1145360, "Hades", "Hades");
+
+        let reg = |hive: WinRegHive, subkey: &str, val: &str| -> Option<String> {
+            if hive == WinRegHive::Hkcu && subkey == r"Software\Valve\Steam" && val == "SteamPath" {
+                Some(c_steam.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        };
+        let games = discover_windows_steam_games_with(&reg, None);
+        assert_eq!(games.len(), 2, "expected games from C: and D:, got {:?}", games);
+        assert!(games.iter().any(|g| g.app_id == Some(730) && g.title == "Counter-Strike 2"));
+        assert!(games.iter().any(|g| g.app_id == Some(1145360) && g.title == "Hades"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn win_steam_2_match_exe_in_subfolder_without_env_or_cmd() {
+        let catalog = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            exec_hint: String::new(),
+            install_dir: r"D:\SteamLibrary\steamapps\common\Hades".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let by_appid: HashMap<i64, &LauncherGameEntry> =
+            catalog.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+
+        let matched = match_running_process_to_catalog(
+            &catalog,
+            &by_appid,
+            "Hades.exe",
+            r"D:\SteamLibrary\steamapps\common\Hades\x64\Hades.exe",
+            &[],
+            "",
+            &HashMap::new(),
+        );
+        assert_eq!(
+            matched,
+            Some((Some(1145360), "Hades".to_string(), "Steam".to_string()))
+        );
+    }
+
+    #[test]
+    fn win_steam_3_hades_vs_hades_ii_component_match() {
+        let hades_only = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            exec_hint: String::new(),
+            install_dir: r"D:\SteamLibrary\steamapps\common\Hades".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let by_id_one: HashMap<i64, &LauncherGameEntry> =
+            hades_only.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+
+        // "Hades" must NOT match "Hades II"
+        assert_eq!(
+            match_running_process_to_catalog(
+                &hades_only,
+                &by_id_one,
+                "Hades2.exe",
+                r"D:\SteamLibrary\steamapps\common\Hades II\Hades2.exe",
+                &[],
+                "",
+                &HashMap::new(),
+            ),
+            None
+        );
+
+        let both = vec![
+            hades_only[0].clone(),
+            LauncherGameEntry {
+                id: "steam:1145350".to_string(),
+                launcher: "Steam".to_string(),
+                app_id: Some(1145350),
+                title: "Hades II".to_string(),
+                exec_hint: String::new(),
+                install_dir: r"D:\SteamLibrary\steamapps\common\Hades II".to_string(),
+                wine_prefix: String::new(),
+                tags: Vec::new(),
+                genres: Vec::new(),
+                categories: Vec::new(),
+            },
+        ];
+        let by_id_both: HashMap<i64, &LauncherGameEntry> =
+            both.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+
+        assert_eq!(
+            match_running_process_to_catalog(
+                &both,
+                &by_id_both,
+                "Hades2.exe",
+                r"D:\SteamLibrary\steamapps\common\Hades II\Ship\Hades2.exe",
+                &[],
+                "",
+                &HashMap::new(),
+            ),
+            Some((Some(1145350), "Hades II".to_string(), "Steam".to_string()))
+        );
+        assert_eq!(
+            match_running_process_to_catalog(
+                &both,
+                &by_id_both,
+                "Hades.exe",
+                r"D:\SteamLibrary\steamapps\common\Hades\x64\Hades.exe",
+                &[],
+                "",
+                &HashMap::new(),
+            ),
+            Some((Some(1145360), "Hades".to_string(), "Steam".to_string()))
+        );
+    }
+
+    #[test]
+    fn win_steam_4_case_insensitive_and_mixed_slashes() {
+        let catalog = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            exec_hint: String::new(),
+            install_dir: r"D:/SteamLibrary\steamapps/Common\Hades/".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let by_appid: HashMap<i64, &LauncherGameEntry> =
+            catalog.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+
+        let matched = match_running_process_to_catalog(
+            &catalog,
+            &by_appid,
+            "HADES.EXE",
+            r"d:\steamlibrary\SteamApps\common\HADES\X64\hades.exe",
+            &[],
+            "",
+            &HashMap::new(),
+        );
+        assert_eq!(
+            matched,
+            Some((Some(1145360), "Hades".to_string(), "Steam".to_string()))
+        );
+    }
+
+    #[test]
+    fn win_steam_5_missing_drive_and_corrupt_vdf_or_acf_ignored() {
+        let tmp = std::env::temp_dir().join(format!("chronos_winstm_5_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let steam = tmp.join("Steam");
+        let steamapps = steam.join("steamapps");
+        std::fs::create_dir_all(&steamapps).unwrap();
+
+        // Missing Z: drive + valid acf + empty acf + invalid UTF-8 acf + malformed acf
+        let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"Z:\\\\MissingDrive\\\\SteamLibrary\"\n\t}\n\t\"unclosed\n}\n";
+        std::fs::write(steamapps.join("libraryfolders.vdf"), vdf).unwrap();
+        write_acf(&steamapps, 1145360, "Hades", "Hades");
+        std::fs::write(steamapps.join("appmanifest_1.acf"), "").unwrap();
+        std::fs::write(steamapps.join("appmanifest_2.acf"), [0xFFu8, 0xFE, 0x00, 0x80]).unwrap();
+        std::fs::write(steamapps.join("appmanifest_3.acf"), "\"AppState\" { \"appid\" \"abc\" }").unwrap();
+
+        let reg = |hive: WinRegHive, subkey: &str, val: &str| -> Option<String> {
+            if hive == WinRegHive::Hklm
+                && subkey == r"SOFTWARE\WOW6432Node\Valve\Steam"
+                && val == "InstallPath"
+            {
+                Some(steam.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        };
+        let games = discover_windows_steam_games_with(&reg, None);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].app_id, Some(1145360));
+
+        // Corrupt binary VDF still keeps primary steamapps
+        std::fs::write(steamapps.join("libraryfolders.vdf"), [0xFFu8, 0xFE, 0x80]).unwrap();
+        let games2 = discover_windows_steam_games_with(&reg, None);
+        assert_eq!(games2.len(), 1);
+        assert_eq!(games2[0].app_id, Some(1145360));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn win_steam_6_no_steam_empty_registry_missing_home_no_tmp_fallback() {
+        let reg_empty = |_: WinRegHive, _: &str, _: &str| -> Option<String> { None };
+        let tmp_pf = std::env::temp_dir().join(format!("chronos_winstm_6_missing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_pf);
+
+        // Even if /tmp had Steam files, missing HOME / empty Windows registry must NOT read /tmp
+        let sentinel = PathBuf::from("/tmp/.local/share/Steam/steamapps/appmanifest_999999.acf");
+        let created_sentinel = if !sentinel.exists() {
+            let _ = std::fs::create_dir_all(sentinel.parent().unwrap());
+            let _ = std::fs::write(
+                &sentinel,
+                "\"AppState\" { \"appid\" \"999999\" \"name\" \"TmpSentinel\" \"installdir\" \"TmpSentinel\" }",
+            );
+            true
+        } else {
+            false
+        };
+
+        let games_win = discover_windows_steam_games_with(&reg_empty, Some(&tmp_pf));
+        assert!(games_win.is_empty());
+
+        let games_no_home = discover_platform_catalog_games_with(None);
+        assert!(
+            !games_no_home.iter().any(|g| g.title == "TmpSentinel"),
+            "must never fall back to /tmp when HOME is absent"
+        );
+
+        // Also test ProgramFiles(x86) fallback when registry is empty
+        let pf_steam = tmp_pf.join("Steam");
+        write_acf(&pf_steam.join("steamapps"), 105600, "Terraria", "Terraria");
+        let games_pf = discover_windows_steam_games_with(&reg_empty, Some(&tmp_pf));
+        assert_eq!(games_pf.len(), 1);
+        assert_eq!(games_pf[0].app_id, Some(105600));
+
+        if created_sentinel {
+            let _ = std::fs::remove_file(&sentinel);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_pf);
+    }
+
+    #[test]
+    fn win_steam_7_never_matches_steam_exes_or_redistributables() {
+        let redist = "\"AppState\" { \"appid\" \"228980\" \"name\" \"Steamworks Common Redistributables\" \"installdir\" \"Steamworks Shared\" }";
+        assert!(parse_steam_appmanifest_acf(redist).is_none());
+
+        let proton = "\"AppState\" { \"appid\" \"1493710\" \"name\" \"Proton Experimental\" \"installdir\" \"Proton - Experimental\" }";
+        assert!(parse_steam_appmanifest_acf(proton).is_none());
+
+        let runtime = "\"AppState\" { \"appid\" \"1628350\" \"name\" \"Steam Linux Runtime 3.0 (sniper)\" \"installdir\" \"SteamLinuxRuntime_sniper\" }";
+        assert!(parse_steam_appmanifest_acf(runtime).is_none());
+
+        let catalog = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Steam".to_string(),
+            exec_hint: String::new(),
+            install_dir: r"C:\Program Files (x86)\Steam".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let by_appid: HashMap<i64, &LauncherGameEntry> =
+            catalog.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+
+        for proc_name in ["steam.exe", "steamwebhelper.exe", "steamservice.exe", "STEAM.EXE"] {
+            assert_eq!(
+                match_running_process_to_catalog(
+                    &catalog,
+                    &by_appid,
+                    proc_name,
+                    &format!(r"c:\program files (x86)\steam\{proc_name}"),
+                    &[],
+                    "",
+                    &HashMap::new(),
+                ),
+                None,
+                "{proc_name} must never be treated as a game"
+            );
+        }
+    }
+
+    #[test]
+    fn win_steam_8_folder_with_accents_and_spaces() {
+        let tmp = std::env::temp_dir().join(format!("chronos_winstm_8_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let steam = tmp.join("Steam Áçêntos");
+        write_acf(&steam.join("steamapps"), 413150, "Café & Espaço", "Café & Espaço");
+
+        let reg = |hive: WinRegHive, _: &str, _: &str| -> Option<String> {
+            (hive == WinRegHive::Hkcu).then(|| steam.to_string_lossy().to_string())
+        };
+        let games = discover_windows_steam_games_with(&reg, None);
+        assert_eq!(games.len(), 1);
+        let by_appid: HashMap<i64, &LauncherGameEntry> =
+            games.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+
+        let exe_path = format!(
+            "{}\\steamapps\\common\\CAFÉ & ESPAÇO\\Sub Pasta\\Jogo.exe",
+            steam.to_string_lossy()
+        );
+        let matched = match_running_process_to_catalog(
+            &games,
+            &by_appid,
+            "Jogo.exe",
+            &exe_path,
+            &[],
+            "",
+            &HashMap::new(),
+        );
+        assert_eq!(
+            matched,
+            Some((Some(413150), "Café & Espaço".to_string(), "Steam".to_string()))
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn win_steam_9_cached_tag_blocks_matching_game_and_allows_non_matching() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("chronos_winstm_9_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        db::init_db(tmp.join("chronos.db").to_str().unwrap()).unwrap();
+
+        let meta_hades = steam_api::GameMetadata {
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            tags: vec!["Roguelike".to_string(), "Action".to_string()],
+            genres: Vec::new(),
+            categories: Vec::new(),
+            source: "steam_appdetails".to_string(),
+        };
+        let meta_terraria = steam_api::GameMetadata {
+            app_id: Some(105600),
+            title: "Terraria".to_string(),
+            tags: vec!["Sandbox".to_string()],
+            genres: Vec::new(),
+            categories: Vec::new(),
+            source: "steam_appdetails".to_string(),
+        };
+        steam_api::save_cached_metadata("appid:1145360", &meta_hades);
+        steam_api::save_cached_metadata("appid:105600", &meta_terraria);
+
+        let catalog = vec![
+            LauncherGameEntry {
+                id: "steam:1145360".to_string(),
+                launcher: "Steam".to_string(),
+                app_id: Some(1145360),
+                title: "Hades".to_string(),
+                exec_hint: String::new(),
+                install_dir: r"D:\SteamLibrary\steamapps\common\Hades".to_string(),
+                wine_prefix: String::new(),
+                tags: Vec::new(),
+                genres: Vec::new(),
+                categories: Vec::new(),
+            },
+            LauncherGameEntry {
+                id: "steam:105600".to_string(),
+                launcher: "Steam".to_string(),
+                app_id: Some(105600),
+                title: "Terraria".to_string(),
+                exec_hint: String::new(),
+                install_dir: r"D:\SteamLibrary\steamapps\common\Terraria".to_string(),
+                wine_prefix: String::new(),
+                tags: Vec::new(),
+                genres: Vec::new(),
+                categories: Vec::new(),
+            },
+        ];
+        let by_appid: HashMap<i64, &LauncherGameEntry> =
+            catalog.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+
+        let mut filters = db::FocusFilters::default();
+        filters.launcher_filter_enabled = true;
+        filters.launcher_blocked_tags = vec!["Roguelike".to_string()];
+
+        // Terraria (no Roguelike tag) -> not blocked
+        let mut killed_pids = Vec::new();
+        let ev_ok = enforce_running_processes_with(
+            &catalog,
+            &by_appid,
+            &filters,
+            &[RunningProcessSample {
+                pid: 101,
+                name: "Terraria.exe".to_string(),
+                exe: r"D:\SteamLibrary\steamapps\common\Terraria\Terraria.exe".to_string(),
+                cmds: Vec::new(),
+                env: HashMap::new(),
+            }],
+            |_, _| {},
+            |pid| {
+                killed_pids.push(pid);
+                true
+            },
+        );
+        assert!(ev_ok.is_none());
+        assert!(killed_pids.is_empty());
+
+        // Hades (has Roguelike tag) -> blocked and killed
+        let ev_block = enforce_running_processes_with(
+            &catalog,
+            &by_appid,
+            &filters,
+            &[RunningProcessSample {
+                pid: 202,
+                name: "Hades.exe".to_string(),
+                exe: r"D:\SteamLibrary\steamapps\common\Hades\x64\Hades.exe".to_string(),
+                cmds: Vec::new(),
+                env: HashMap::new(),
+            }],
+            |_, _| {},
+            |pid| {
+                killed_pids.push(pid);
+                true
+            },
+        );
+        let ev = ev_block.expect("Hades should be blocked by tag");
+        assert_eq!(ev.title, "Hades");
+        assert_eq!(ev.launcher, "Steam");
+        assert_eq!(killed_pids, vec![202]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn win_steam_10_missing_metadata_prefetches_once_and_blocks_next_tick() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let tmp = std::env::temp_dir().join(format!("chronos_winstm_10_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        db::init_db(tmp.join("chronos.db").to_str().unwrap()).unwrap();
+
+        let catalog = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            exec_hint: String::new(),
+            install_dir: r"D:\SteamLibrary\steamapps\common\Hades".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let by_appid: HashMap<i64, &LauncherGameEntry> =
+            catalog.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+
+        let mut filters = db::FocusFilters::default();
+        filters.launcher_filter_enabled = true;
+        filters.launcher_blocked_tags = vec!["Roguelike".to_string()];
+
+        let procs = vec![RunningProcessSample {
+            pid: 303,
+            name: "Hades.exe".to_string(),
+            exe: r"D:\SteamLibrary\steamapps\common\Hades\x64\Hades.exe".to_string(),
+            cmds: Vec::new(),
+            env: HashMap::new(),
+        }];
+
+        let mut fetch_requests = 0usize;
+        let mut killed = Vec::new();
+        // Tick 1: no metadata -> requests prefetch once, does not kill yet
+        let ev1 = enforce_running_processes_with(
+            &catalog,
+            &by_appid,
+            &filters,
+            &procs,
+            |app_id, title| {
+                if mark_metadata_prefetch_pending(app_id, title) {
+                    fetch_requests += 1;
+                }
+            },
+            |pid| {
+                killed.push(pid);
+                true
+            },
+        );
+        assert!(ev1.is_none());
+        assert_eq!(fetch_requests, 1);
+        assert!(killed.is_empty());
+
+        // Tick 1b: still missing metadata -> does NOT request again
+        let ev1b = enforce_running_processes_with(
+            &catalog,
+            &by_appid,
+            &filters,
+            &procs,
+            |app_id, title| {
+                if mark_metadata_prefetch_pending(app_id, title) {
+                    fetch_requests += 1;
+                }
+            },
+            |pid| {
+                killed.push(pid);
+                true
+            },
+        );
+        assert!(ev1b.is_none());
+        assert_eq!(fetch_requests, 1);
+
+        // Metadata arrives in cache -> next tick blocks immediately
+        steam_api::save_cached_metadata(
+            "appid:1145360",
+            &steam_api::GameMetadata {
+                app_id: Some(1145360),
+                title: "Hades".to_string(),
+                tags: vec!["Roguelike".to_string()],
+                genres: Vec::new(),
+                categories: Vec::new(),
+                source: "steam_appdetails".to_string(),
+            },
+        );
+        let ev2 = enforce_running_processes_with(
+            &catalog,
+            &by_appid,
+            &filters,
+            &procs,
+            |app_id, title| {
+                if mark_metadata_prefetch_pending(app_id, title) {
+                    fetch_requests += 1;
+                }
+            },
+            |pid| {
+                killed.push(pid);
+                true
+            },
+        );
+        assert!(ev2.is_some());
+        assert_eq!(killed, vec![303]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn win_steam_11_newly_installed_game_appears_after_cache_expires() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        *GAME_CATALOG_CACHE.lock() = None;
+
+        let tmp = std::env::temp_dir().join(format!("chronos_winstm_11_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let steam = tmp.join("Steam");
+        write_acf(&steam.join("steamapps"), 1145360, "Hades", "Hades");
+
+        let reg = |hive: WinRegHive, _: &str, _: &str| -> Option<String> {
+            (hive == WinRegHive::Hkcu).then(|| steam.to_string_lossy().to_string())
+        };
+
+        let c1 = cached_catalog_at(1000, || discover_windows_steam_games_with(&reg, None));
+        assert_eq!(c1.len(), 1);
+
+        // Install a new game while cache is still warm
+        write_acf(&steam.join("steamapps"), 105600, "Terraria", "Terraria");
+        let c2 = cached_catalog_at(1030, || discover_windows_steam_games_with(&reg, None));
+        assert_eq!(c2.len(), 1, "should still use warm cache before 60s");
+
+        // After TTL expires (>= 60s), newly installed game is discovered
+        let c3 = cached_catalog_at(1061, || discover_windows_steam_games_with(&reg, None));
+        assert_eq!(c3.len(), 2);
+        assert!(c3.iter().any(|g| g.app_id == Some(105600)));
+
+        *GAME_CATALOG_CACHE.lock() = None;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn make_win(addr: &str, class: &str, title: &str, pid: u32) -> detector::WindowInfo {
+        detector::WindowInfo {
+            address: addr.to_string(),
+            class: class.to_string(),
+            initial_class: class.to_string(),
+            title: title.to_string(),
+            pid,
+        }
+    }
+
+    fn make_proc(pid: u32, name: &str, exe: &str) -> RunningProcessSample {
+        RunningProcessSample {
+            pid,
+            name: name.to_string(),
+            exe: exe.to_string(),
+            cmds: Vec::new(),
+            env: HashMap::new(),
+        }
+    }
+
+    fn blocked_name_filters(names: &[&str]) -> db::FocusFilters {
+        let mut f = db::FocusFilters::default();
+        f.launcher_filter_enabled = true;
+        f.launcher_blocked_names = names.iter().map(|s| s.to_string()).collect();
+        f
+    }
+
+    fn run_cycle_collect(
+        catalog: &[LauncherGameEntry],
+        filters: &db::FocusFilters,
+        procs: &[RunningProcessSample],
+        wins: &[detector::WindowInfo],
+        kill_succeeds: bool,
+    ) -> (LauncherEnforceOutcome, Vec<String>, Vec<u32>, Vec<LauncherNotifyMessage>) {
+        let by_appid: HashMap<i64, &LauncherGameEntry> =
+            catalog.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+        let mut closed = Vec::new();
+        let mut killed = Vec::new();
+        let mut notices = Vec::new();
+        let outcome = enforce_launcher_cycle_with(
+            catalog,
+            &by_appid,
+            filters,
+            procs,
+            wins,
+            |_, _| {},
+            |w, _| {
+                closed.push(w.address.clone());
+                true
+            },
+            |pid, _| {
+                killed.push(pid);
+                kill_succeeds
+            },
+            |msg| notices.push(msg),
+        );
+        (outcome, closed, killed, notices)
+    }
+
+    #[test]
+    fn jogos2_1_explorer_minecraft_with_blocked_name_does_nothing() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let filters = blocked_name_filters(&["Minecraft"]);
+        let procs = vec![make_proc(101, "explorer.exe", r"C:\Windows\explorer.exe")];
+        let wins = vec![make_win("0x101", "explorer", "Minecraft", 101)];
+        let (out, closed, killed, notices) = run_cycle_collect(&[], &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_none());
+        assert!(closed.is_empty(), "explorer must not be closed: {closed:?}");
+        assert!(killed.is_empty(), "explorer must not be killed: {killed:?}");
+        assert!(notices.is_empty());
+
+        // Even without process sample (e.g. only window class = explorer.exe)
+        let wins2 = vec![make_win("0x102", "explorer.exe", "Minecraft", 102)];
+        let (out2, closed2, killed2, _) = run_cycle_collect(&[], &filters, &[], &wins2, true);
+        assert!(out2.blocked_event.is_none());
+        assert!(closed2.is_empty());
+        assert!(killed2.is_empty());
+    }
+
+    #[test]
+    fn jogos2_2_notepad_discord_code_terminal_minecraft_do_nothing() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let filters = blocked_name_filters(&["Minecraft"]);
+        let procs = vec![
+            make_proc(201, "notepad.exe", r"C:\Windows\System32\notepad.exe"),
+            make_proc(202, "Discord.exe", r"C:\Users\u\AppData\Local\Discord\Discord.exe"),
+            make_proc(203, "Code.exe", r"C:\Users\u\AppData\Local\Programs\Microsoft VS Code\Code.exe"),
+            make_proc(204, "WindowsTerminal.exe", r"C:\Program Files\WindowsApps\WindowsTerminal.exe"),
+        ];
+        let wins = vec![
+            make_win("0x201", "notepad", "minecraft.txt - Bloco de notas", 201),
+            make_win("0x202", "discord", "#minecraft", 202),
+            make_win("0x203", "code", "minecraft-mod", 203),
+            make_win("0x204", "windowsterminal", "minecraft-mod - PowerShell", 204),
+        ];
+        let (out, closed, killed, _) = run_cycle_collect(&[], &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_none());
+        assert!(closed.is_empty(), "common apps must not be closed: {closed:?}");
+        assert!(killed.is_empty(), "common apps must not be killed: {killed:?}");
+    }
+
+    #[test]
+    fn jogos2_3_linux_nautilus_kitty_code_vlc_do_nothing() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let filters = blocked_name_filters(&["Minecraft"]);
+        let procs = vec![
+            make_proc(301, "nautilus", "/usr/bin/nautilus"),
+            make_proc(302, "kitty", "/usr/bin/kitty"),
+            make_proc(303, "code", "/usr/share/code/code"),
+            make_proc(304, "vlc", "/usr/bin/vlc"),
+        ];
+        let wins = vec![
+            make_win("0x301", "org.gnome.Nautilus", "Minecraft", 301),
+            make_win("0x302", "kitty", "cd ~/Minecraft", 302),
+            make_win("0x303", "code", "Minecraft - Visual Studio Code", 303),
+            make_win("0x304", "vlc", "Minecraft Gameplay.mp4 - VLC media player", 304),
+        ];
+        let (out, closed, killed, _) = run_cycle_collect(&[], &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_none());
+        assert!(closed.is_empty(), "Linux common apps must not be closed: {closed:?}");
+        assert!(killed.is_empty(), "Linux common apps must not be killed: {killed:?}");
+    }
+
+    #[test]
+    fn jogos2_4_javaw_and_linux_java_minecraft_version_closes_and_kills() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let filters = blocked_name_filters(&["Minecraft"]);
+
+        // Windows javaw.exe
+        let procs_w = vec![make_proc(401, "javaw.exe", r"C:\Program Files\Java\bin\javaw.exe")];
+        let wins_w = vec![make_win("0x401", "javaw", "Minecraft 1.20.4", 401)];
+        let (out_w, closed_w, killed_w, _) = run_cycle_collect(&[], &filters, &procs_w, &wins_w, true);
+        assert!(out_w.blocked_event.is_some(), "javaw Minecraft 1.20.4 should be blocked");
+        assert_eq!(closed_w, vec!["0x401"]);
+        assert_eq!(killed_w, vec![401]);
+
+        // Linux java
+        let procs_l = vec![make_proc(402, "java", "/usr/lib/jvm/java-21/bin/java")];
+        let wins_l = vec![make_win("0x402", "minecraft 1.20.4", "Minecraft 1.20.4", 402)];
+        let (out_l, closed_l, killed_l, _) = run_cycle_collect(&[], &filters, &procs_l, &wins_l, true);
+        assert!(out_l.blocked_event.is_some(), "Linux java Minecraft 1.20.4 should be blocked");
+        assert_eq!(closed_l, vec!["0x402"]);
+        assert_eq!(killed_l, vec![402]);
+    }
+
+    #[test]
+    fn jogos2_5_hades_in_steam_install_dir_with_any_title_closes_and_kills() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let catalog = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            exec_hint: String::new(),
+            install_dir: r"D:\SteamLibrary\steamapps\common\Hades".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let filters = blocked_name_filters(&["Hades"]);
+        let procs = vec![make_proc(
+            501,
+            "Hades.exe",
+            r"D:\SteamLibrary\steamapps\common\Hades\x64\Hades.exe",
+        )];
+        // Arbitrary unrelated window title!
+        let wins = vec![make_win("0x501", "enginewindow", "SplashScreen - Initializing...", 501)];
+        let (out, closed, killed, _) = run_cycle_collect(&catalog, &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_some(), "Hades.exe in install_dir with any title must block");
+        assert_eq!(closed, vec!["0x501"]);
+        assert!(killed.contains(&501));
+    }
+
+    #[test]
+    fn jogos2_6_explorer_folder_hades_with_hades_in_catalog_does_nothing() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let catalog = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            exec_hint: String::new(),
+            install_dir: r"D:\SteamLibrary\steamapps\common\Hades".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let filters = blocked_name_filters(&["Hades"]);
+        let procs = vec![make_proc(601, "explorer.exe", r"C:\Windows\explorer.exe")];
+        let wins = vec![make_win("0x601", "explorer", "Hades", 601)];
+        let (out, closed, killed, _) = run_cycle_collect(&catalog, &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_none());
+        assert!(closed.is_empty(), "Explorer folder 'Hades' must not be closed");
+        assert!(killed.is_empty(), "Explorer must not be killed");
+    }
+
+    #[test]
+    fn jogos2_7_steam_app_1145360_closes() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let catalog = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            exec_hint: String::new(),
+            install_dir: "/home/u/.local/share/Steam/steamapps/common/Hades".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let filters = blocked_name_filters(&["Hades"]);
+        let wins = vec![make_win("0x701", "steam_app_1145360", "Hades", 701)];
+        let (out, closed, _, _) = run_cycle_collect(&catalog, &filters, &[], &wins, true);
+        assert!(out.blocked_event.is_some());
+        assert_eq!(closed, vec!["0x701"]);
+    }
+
+    #[test]
+    fn jogos2_8_steam_window_showing_prohibited_game_closes_window_without_killing_steam() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let filters = blocked_name_filters(&["Hades"]);
+        let procs = vec![make_proc(801, "steamwebhelper.exe", r"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe")];
+        let wins = vec![make_win("0x801", "steamwebhelper", "Hades - Steam", 801)];
+        let (out, closed, killed, _) = run_cycle_collect(&[], &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_some());
+        assert_eq!(closed, vec!["0x801"]);
+        assert!(killed.is_empty(), "Steam launcher PID must never be killed: {killed:?}");
+    }
+
+    #[test]
+    fn jogos2_9_zenless_zone_zero_prohibited_closes_not_treated_as_browser() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let filters = blocked_name_filters(&["Zenless Zone Zero", "ZenlessZoneZero"]);
+        let procs = vec![make_proc(
+            901,
+            "ZenlessZoneZero.exe",
+            r"C:\Program Files\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+        )];
+        let wins = vec![make_win("0x901", "zenlesszonezero", "ZenlessZoneZero", 901)];
+        assert!(!wins[0].is_browser(), "ZenlessZoneZero must NOT be misclassified as Zen browser");
+        let (out, closed, killed, _) = run_cycle_collect(&[], &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_some(), "ZenlessZoneZero.exe must be blocked");
+        assert_eq!(closed, vec!["0x901"]);
+        assert_eq!(killed, vec![901]);
+
+        // Real Zen browser must still be treated as browser and never closed
+        let zen_win = make_win("0x902", "zen", "Zenless Zone Zero - Zen Browser", 902);
+        assert!(zen_win.is_browser());
+        let zen_proc = vec![make_proc(902, "zen.exe", r"C:\Program Files\Zen Browser\zen.exe")];
+        let (out_zen, closed_zen, killed_zen, _) = run_cycle_collect(&[], &filters, &zen_proc, &[zen_win], true);
+        assert!(out_zen.blocked_event.is_none());
+        assert!(closed_zen.is_empty());
+        assert!(killed_zen.is_empty());
+    }
+
+    #[test]
+    fn jogos2_10_kill_failure_emits_own_event_not_blocked_and_warns_once_in_10_ticks() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let catalog = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            exec_hint: String::new(),
+            install_dir: r"D:\SteamLibrary\steamapps\common\Hades".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let filters = blocked_name_filters(&["Hades"]);
+        let procs = vec![make_proc(
+            1001,
+            "Hades.exe",
+            r"D:\SteamLibrary\steamapps\common\Hades\x64\Hades.exe",
+        )];
+
+        let mut total_notices = Vec::new();
+        let mut total_failures = 0usize;
+        for _tick in 0..10 {
+            let (out, _closed, _killed, notices) =
+                run_cycle_collect(&catalog, &filters, &procs, &[], false);
+            assert!(
+                out.blocked_event.is_none(),
+                "killed=false must NOT be reported as LauncherBlockEvent"
+            );
+            total_failures += out.kill_failures.len();
+            total_notices.extend(notices);
+        }
+        assert_eq!(total_failures, 1, "failure event should be emitted once per process");
+        assert_eq!(total_notices.len(), 1, "must warn only once across 10 ticks, got {:?}", total_notices);
+    }
+
+    #[test]
+    fn jogos2_11_pid_zero_empty_title_empty_class_no_panic() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let filters = blocked_name_filters(&["Minecraft"]);
+        let procs = vec![make_proc(0, "", "")];
+        let wins = vec![
+            make_win("", "", "", 0),
+            make_win("0x1102", "", "Minecraft", 0),
+        ];
+        let (out, closed, killed, notices) = run_cycle_collect(&[], &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_none());
+        assert!(closed.is_empty());
+        assert!(killed.is_empty());
+        assert!(notices.is_empty());
+    }
+
+    #[test]
+    fn jogos2_12_short_term_go_never_closes_common_programs() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let filters = blocked_name_filters(&["go"]);
+        let procs = vec![
+            make_proc(1201, "explorer.exe", r"C:\Windows\explorer.exe"),
+            make_proc(1202, "Code.exe", r"C:\Program Files\Microsoft VS Code\Code.exe"),
+            make_proc(1203, "gnome-terminal-server", "/usr/libexec/gnome-terminal-server"),
+            make_proc(1204, "vlc", "/usr/bin/vlc"),
+            make_proc(1205, "Discord.exe", r"C:\Users\u\Discord.exe"),
+        ];
+        let wins = vec![
+            make_win("0x1201", "explorer", "Google Drive", 1201),
+            make_win("0x1202", "code", "go-service - Visual Studio Code", 1202),
+            make_win("0x1203", "org.gnome.Terminal", "go test ./...", 1203),
+            make_win("0x1204", "vlc", "Algo.mp4", 1204),
+            make_win("0x1205", "discord", "#go-lang", 1205),
+            make_win("0x1206", "unknown_tool", "Go ahead", 1206),
+        ];
+        let (out, closed, killed, _) = run_cycle_collect(&[], &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_none());
+        assert!(closed.is_empty(), "short term 'go' must not close common programs: {closed:?}");
+        assert!(killed.is_empty());
+    }
+
+    #[test]
+    fn jogos2_protected_system_processes_never_killed_in_any_path() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let catalog = vec![LauncherGameEntry {
+            id: "steam:1145360".to_string(),
+            launcher: "Steam".to_string(),
+            app_id: Some(1145360),
+            title: "Hades".to_string(),
+            exec_hint: String::new(),
+            install_dir: r"D:\SteamLibrary\steamapps\common\Hades".to_string(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }];
+        let filters = blocked_name_filters(&["Hades", "svchost"]);
+        let mut env_injected = HashMap::new();
+        env_injected.insert("SteamAppId".to_string(), "1145360".to_string());
+        let procs = vec![
+            RunningProcessSample {
+                pid: 1301,
+                name: "svchost.exe".to_string(),
+                exe: r"C:\Windows\System32\svchost.exe".to_string(),
+                cmds: Vec::new(),
+                env: env_injected.clone(),
+            },
+            RunningProcessSample {
+                pid: 1302,
+                name: "chronos_app.exe".to_string(),
+                exe: r"C:\Program Files\Chronos\chronos_app.exe".to_string(),
+                cmds: Vec::new(),
+                env: env_injected,
+            },
+        ];
+        let wins = vec![make_win("0x1301", "svchost", "Hades", 1301)];
+        let (out, closed, killed, _) = run_cycle_collect(&catalog, &filters, &procs, &wins, true);
+        assert!(out.blocked_event.is_none());
+        assert!(closed.is_empty());
+        assert!(killed.is_empty(), "protected system processes must NEVER be killed: {killed:?}");
+    }
+
+    // ---- J-14 / J-15 (swarm B-jogos) ----
+
+    fn j_entry(app_id: Option<i64>, title: &str, exec: &str, launcher: &str) -> LauncherGameEntry {
+        LauncherGameEntry {
+            id: format!("t:{title}"),
+            launcher: launcher.to_string(),
+            app_id,
+            title: title.to_string(),
+            exec_hint: exec.to_string(),
+            install_dir: app_id.map(|_| format!(r"D:\S\steamapps\common\{title}")).unwrap_or_default(),
+            wine_prefix: String::new(),
+            tags: Vec::new(),
+            genres: Vec::new(),
+            categories: Vec::new(),
+        }
+    }
+
+    fn j_temp_db(tag: &str) -> PathBuf {
+        let tmp = std::env::temp_dir().join(format!("chronos_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        db::init_db(tmp.join("chronos.db").to_str().unwrap()).unwrap();
+        tmp
+    }
+
+    /// Um tick de processos; devolve (chaves cuja busca começou, pids encerrados).
+    fn j14_tick(
+        catalog: &[LauncherGameEntry],
+        filters: &db::FocusFilters,
+        now: i64,
+    ) -> (Vec<(Option<i64>, String)>, Vec<u32>) {
+        let by_appid: HashMap<i64, &LauncherGameEntry> =
+            catalog.iter().filter_map(|g| g.app_id.map(|id| (id, g))).collect();
+        let procs: Vec<RunningProcessSample> = catalog
+            .iter()
+            .enumerate()
+            .map(|(i, g)| make_proc(5000 + i as u32, "game.exe", &format!(r"{}\game.exe", g.install_dir)))
+            .collect();
+        let mut started = Vec::new();
+        let mut killed = Vec::new();
+        enforce_running_processes_with(
+            catalog,
+            &by_appid,
+            filters,
+            &procs,
+            |id, title| {
+                if begin_metadata_prefetch_at(id, title, now) {
+                    started.push((id, title.to_string()));
+                }
+            },
+            |pid| {
+                killed.push(pid);
+                true
+            },
+        );
+        (started, killed)
+    }
+
+    fn j14_filters() -> db::FocusFilters {
+        let mut f = db::FocusFilters::default();
+        f.launcher_filter_enabled = true;
+        f.launcher_blocked_tags = vec!["Roguelike".to_string()];
+        f
+    }
+
+    #[test]
+    fn j14_1_first_lookup_fails_second_answers_and_blocks() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_metadata_prefetch_for_test();
+        let tmp = j_temp_db("j14_1");
+        let catalog = vec![j_entry(Some(1145360), "Hades", "", "Steam")];
+        let f = j14_filters();
+
+        let (s, k) = j14_tick(&catalog, &f, 0);
+        assert_eq!((s.len(), k.len()), (1, 0));
+        // Busca em andamento: nenhum tick abre outra.
+        assert!(j14_tick(&catalog, &f, 1_800).0.is_empty());
+        finish_metadata_prefetch_at(Some(1145360), "Hades", false, 5_000);
+        // Antes da espera não tenta; depois tenta de novo.
+        assert!(j14_tick(&catalog, &f, 34_000).0.is_empty(), "retry burst");
+        assert_eq!(j14_tick(&catalog, &f, 35_000).0.len(), 1, "failed lookup must be retried");
+        steam_api::save_cached_metadata(
+            "appid:1145360",
+            &steam_api::GameMetadata {
+                app_id: Some(1145360),
+                title: "Hades".to_string(),
+                tags: vec!["Roguelike".to_string()],
+                source: "steam_browse".to_string(),
+                ..Default::default()
+            },
+        );
+        finish_metadata_prefetch_at(Some(1145360), "Hades", true, 36_000);
+        let (s, k) = j14_tick(&catalog, &f, 36_500);
+        assert!(s.is_empty());
+        assert_eq!(k, vec![5000]);
+        reset_metadata_prefetch_for_test();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn j14_2_three_hundred_games_never_stop_the_lookups_nor_burst() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_metadata_prefetch_for_test();
+        let mut tries: HashMap<i64, u32> = HashMap::new();
+        let mut now = 0;
+        // Provedor fora do ar por 30 min de ticks de 1,8 s; cada busca falha até o tick seguinte.
+        for _ in 0..1000 {
+            let started: Vec<i64> = (0..300)
+                .map(|i| 900_000 + i)
+                .filter(|id| begin_metadata_prefetch_at(Some(*id), "Jogo", now))
+                .collect();
+            assert!(started.len() <= 4, "network burst: {} lookups in one tick", started.len());
+            now += 1_800;
+            for id in started {
+                *tries.entry(id).or_default() += 1;
+                finish_metadata_prefetch_at(Some(id), "Jogo", false, now);
+            }
+        }
+        assert_eq!(tries.len(), 300, "every game must be looked up");
+        assert!(tries.values().all(|&n| (2..=8).contains(&n)), "{:?}", tries.values().max());
+        reset_metadata_prefetch_for_test();
+    }
+
+    #[test]
+    fn j14_3_filter_change_mid_lookup_retries_waiting_and_keeps_running_one() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_metadata_prefetch_for_test();
+        assert!(begin_metadata_prefetch_at(Some(1), "Em andamento", 0));
+        assert!(begin_metadata_prefetch_at(Some(2), "Falhou", 0));
+        finish_metadata_prefetch_at(Some(2), "Falhou", false, 1_000);
+        invalidate_launcher_caches();
+        assert!(begin_metadata_prefetch_at(Some(2), "Falhou", 2_000), "new filter retries at once");
+        assert!(
+            !begin_metadata_prefetch_at(Some(1), "Em andamento", 2_000),
+            "running lookup must not be duplicated"
+        );
+        reset_metadata_prefetch_for_test();
+    }
+
+    #[test]
+    fn j14_4_wait_grows_up_to_ten_minutes_and_restarts_after_success() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_metadata_prefetch_for_test();
+        let mut now = 0;
+        for wait_s in [30, 60, 120, 240, 480, 600, 600, 600] {
+            assert!(begin_metadata_prefetch_at(None, "Jogo", now), "{wait_s}");
+            finish_metadata_prefetch_at(None, "Jogo", false, now);
+            assert!(!begin_metadata_prefetch_at(None, "Jogo", now + wait_s * 1000 - 1), "{wait_s}");
+            now += wait_s * 1000;
+        }
+        assert!(begin_metadata_prefetch_at(None, "Jogo", now));
+        finish_metadata_prefetch_at(None, "Jogo", true, now);
+        assert!(begin_metadata_prefetch_at(None, "Jogo", now + 30_000));
+        finish_metadata_prefetch_at(None, "Jogo", false, now + 30_000);
+        assert!(begin_metadata_prefetch_at(None, "Jogo", now + 60_000));
+        reset_metadata_prefetch_for_test();
+    }
+
+    #[test]
+    fn j14_5_panicking_lookup_releases_the_slot() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_metadata_prefetch_for_test();
+        assert!(begin_metadata_prefetch_at(Some(7), "Quebra", metadata_clock_ms()));
+        let t = std::thread::spawn(|| run_metadata_prefetch(Some(7), "Quebra", || panic!("boom")));
+        assert!(t.join().is_err());
+        assert!(
+            begin_metadata_prefetch_at(Some(7), "Quebra", metadata_clock_ms() + 31_000),
+            "a crashed lookup must be retried"
+        );
+        reset_metadata_prefetch_for_test();
+    }
+
+    #[test]
+    fn j15_1_launcher_clients_stay_out_of_the_catalog() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = j_temp_db("j15_1");
+        let raw = vec![
+            j_entry(None, "Steam", "steam.exe", "Desktop"),
+            j_entry(None, "Steam (Runtime)", "/usr/bin/STEAM", "Desktop"),
+            j_entry(None, "Steam Flatpak", "com.valvesoftware.Steam", "Desktop"),
+            j_entry(None, "Epic Games", r"C:\Program Files\Epic Games\Launcher\EpicGamesLauncher.exe", "Desktop"),
+            j_entry(None, "GOG GALAXY", "GalaxyClient.exe", "Desktop"),
+            j_entry(None, "Heroic", "heroic", "Desktop"),
+            j_entry(None, "Lutris", "Lutris", "Desktop"),
+            j_entry(None, "Battle.net", "Battle.net.exe", "Lutris"),
+            j_entry(None, "Hearthstone", "Battle.net.exe", "Lutris"),
+            j_entry(Some(252410), "SteamWorld Dig", "", "Steam"),
+            j_entry(None, "SteamWorld Heist", "SteamWorldHeist.exe", "Desktop"),
+            j_entry(None, "SuperTuxKart", "supertuxkart", "Desktop"),
+        ];
+        let titles: Vec<String> = finalize_catalog_entries(raw).into_iter().map(|g| g.title).collect();
+        assert_eq!(titles, vec!["Hearthstone", "SteamWorld Dig", "SteamWorld Heist", "SuperTuxKart"]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn j15_2_steam_window_keeps_the_real_game_title() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let tmp = j_temp_db("j15_2");
+        // Mesmo se "Steam" escapar para o catálogo, não pode tomar o lugar do jogo.
+        let catalog = vec![
+            j_entry(None, "Steam", "outra-coisa", "Desktop"),
+            j_entry(Some(252410), "SteamWorld Dig", "", "Steam"),
+        ];
+        let f = blocked_name_filters(&["SteamWorld Dig"]);
+        let wins = vec![make_win("0x1", "steamwebhelper.exe", "SteamWorld Dig - Steam", 0)];
+        let (out, closed, killed, _) = run_cycle_collect(&catalog, &f, &[], &wins, true);
+        assert_eq!(out.blocked_event.expect("must block").title, "SteamWorld Dig");
+        assert_eq!(closed, vec!["0x1"]);
+        assert!(killed.is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn j15_3_launcher_window_prefers_the_exact_or_longest_game() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_launcher_caches();
+        let tmp = j_temp_db("j15_3");
+        let hades = j_entry(Some(1145360), "Hades", "", "Steam");
+        let hades2 = j_entry(Some(1145350), "Hades II", "", "Steam");
+        let f = blocked_name_filters(&["Hades II"]);
+        let wins = vec![make_win("0x2", "steamwebhelper", "Hades II", 0)];
+        for catalog in [vec![hades.clone(), hades2], vec![hades]] {
+            let (out, closed, _, _) = run_cycle_collect(&catalog, &f, &[], &wins, true);
+            assert_eq!(out.blocked_event.expect("Hades II is forbidden").title, "Hades II");
+            assert_eq!(closed, vec!["0x2"]);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn clock_moved_back_does_not_pause_the_filter() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(enforce_is_throttled(1_000_000, 999_000));
+        assert!(!enforce_is_throttled(1_000_000, 998_000));
+        assert!(!enforce_is_throttled(1_000_000, 90_000_000), "clock moved back one day");
+    }
+
+    #[test]
+    fn clock_moved_back_does_not_freeze_the_catalog() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        *GAME_CATALOG_CACHE.lock() = None;
+        let one = || vec![j_entry(Some(1), "Um", "", "Steam")];
+        assert_eq!(cached_catalog_at(100_000, one).len(), 1);
+        assert_eq!(cached_catalog_at(13_600, Vec::new).len(), 0, "stale catalog after clock change");
+        *GAME_CATALOG_CACHE.lock() = None;
     }
 }

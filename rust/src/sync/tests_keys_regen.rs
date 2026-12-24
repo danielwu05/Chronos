@@ -242,6 +242,37 @@ fn kr_ephemeral_keys_never_reanchor() {
     let _ = std::fs::remove_file(path);
 }
 
+/// O filho segue com o mesmo responsável quando ele troca de id: a senha continua valendo e uma prova de saída assinada
+/// antes de o filho (desligado) saber da troca não é "mais antiga que o pareamento".
+#[test]
+fn kr_child_keeps_password_and_pairing_date_of_guardian_with_new_id() {
+    let mom_keys = DeviceKeys::generate().unwrap();
+    let (mom, mp) = open_db("PARENTAL", "PARENT");
+    heartbeat(&mom, &DeviceKeys::generate().unwrap(), "DEV-OLD1", T0);
+    let new_id = ensure_local_identity_matches_keys(&mom, &mom_keys, T0 + 1).unwrap().unwrap();
+    let rec = registry::local_record(&mom, &mom_keys, T0 + 2).unwrap();
+
+    let (child, cp) = open_db("PARENTAL", "CHILD");
+    set_cfg(&child, "device_id", "DEV-FILHO");
+    set_cfg(&child, "anti_cheat_mode", "CHALLENGE");
+    super::merge::remove_paired_device(&child, "DEV-PAI").unwrap();
+    register_paired_device(&child, "DEV-OLD1", "Mãe", "PARENT", &mom_keys.public_keys(), 10).unwrap();
+    let hash = super::auth::hash_guardian_password("senha-da-mae").unwrap();
+    super::auth::store_parent_guardian_password_hash(&child, "DEV-OLD1", &hash).unwrap();
+    let left_at = T0 + 5;
+    registry::apply_records(&child, &[rec], T0 + 1000).unwrap();
+
+    let now_mom = super::merge::get_paired_device(&child, &new_id).unwrap().unwrap();
+    assert!(super::auth::verify_stored_guardian_password(&child, "senha-da-mae"), "a senha da mãe se perdeu");
+    let proof = crate::guardian_release::ReleaseProof::sign(&mom_keys, &new_id, "DEV-FILHO", left_at);
+    let key = std::env::temp_dir().join(format!("kr_child_{}.json", std::process::id()));
+    assert!(crate::guardian_release::guardian_left(&child, &now_mom, &key, Some(&proof), T0 + 1001).unwrap());
+    assert_eq!(super::merge::local_app_mode(&child), "SELF_CONTROL");
+    for p in [mp, cp, key] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 #[test]
 fn kr_parental_parent_follows_succession_of_known_coguardian() {
     // Caso real 18/12: pai L (PARENTAL/PARENT) tem o W corresponsável como DEV-OLD1 com a chave ATUAL do W.

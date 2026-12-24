@@ -38,6 +38,7 @@ class ChronosAccessibilityService : AccessibilityService() {
     }
 
     private var packageChangeReceiver: BroadcastReceiver? = null
+    private var screenLockReceiver: BroadcastReceiver? = null
 
     private val filterGuardCoordinator by lazy {
         FilterGuardOverlayCoordinator(
@@ -114,6 +115,12 @@ class ChronosAccessibilityService : AccessibilityService() {
         instance = this
         isServiceConnected = true
         registerPackageChangeReceiver()
+        registerScreenLockReceiver()
+        BlockOverlayManager.attachLockGate(
+            service = this,
+            onLocked = { ChronosPlatformChannel.notifyScreenLockChanged(locked = true) },
+            onUnlocked = ::onScreenUnlocked
+        )
         BlockOverlayManager.setOnUserDismissListener { dismissedPkg ->
             ChronosPlatformChannel.notifyBlockOverlayDismissed(dismissedPkg)
         }
@@ -129,6 +136,11 @@ class ChronosAccessibilityService : AccessibilityService() {
             } catch (_: Throwable) {
             }
         }
+        inspectActiveWindow()
+    }
+
+    /** What is in front when no window event told us: service just connected, or unlocked after that. */
+    private fun inspectActiveWindow() {
         val root = rootInActiveWindow
         val initialPkg = root?.packageName?.toString()?.trim()
         val initialWinType = if (initialPkg == packageName) {
@@ -136,7 +148,7 @@ class ChronosAccessibilityService : AccessibilityService() {
         } else {
             null
         }
-        Log.d(TAG, "onServiceConnected initialPkg=$initialPkg winType=$initialWinType")
+        Log.d(TAG, "inspectActiveWindow initialPkg=$initialPkg winType=$initialWinType")
         if (!initialPkg.isNullOrEmpty() && !shouldIgnorePackage(initialPkg, "", initialWinType)) {
             if (inspectProtectedScreen(initialPkg, "", null)) {
                 return
@@ -155,7 +167,9 @@ class ChronosAccessibilityService : AccessibilityService() {
                     siteTracker.onBrowserWindowStateChanged(
                         isTransientPopup = false,
                         nowUptimeMs = SystemClock.uptimeMillis(),
-                        outcome = outcome
+                        outcome = outcome,
+                        browserPkg = initialPkg,
+                        windowId = root.windowId
                     )
                 )
             }
@@ -226,7 +240,9 @@ class ChronosAccessibilityService : AccessibilityService() {
                     isTransientPopup = isTransientPopup,
                     nowUptimeMs = nowMs,
                     outcome = outcome,
-                    preserveHostOnNoBar = preserveHostOnNoBar
+                    preserveHostOnNoBar = preserveHostOnNoBar,
+                    browserPkg = pkg,
+                    windowId = root?.windowId ?: -1
                 )
                 applySiteDecision(pkg, decision)
                 // Custom Tabs / newly opened links often render the address bar shortly after WINDOW_STATE_CHANGED.
@@ -275,8 +291,10 @@ class ChronosAccessibilityService : AccessibilityService() {
                     else -> return
                 }
 
-                val decision = siteTracker.onBrowserContentEvent(nowMs) {
+                var windowId = -1
+                val decision = siteTracker.onBrowserContentEvent(nowMs, activeBrowserPkg, { windowId }) {
                     val root = resolveRootForPackage(activeBrowserPkg, event.source)
+                    windowId = root?.windowId ?: -1
                     BrowserUrlExtractor.scanRoot(root, activeBrowserPkg)
                 }
                 applySiteDecision(activeBrowserPkg, decision)
@@ -317,7 +335,7 @@ class ChronosAccessibilityService : AccessibilityService() {
             }
             val root = resolveRootForPackage(pkg, null) ?: return@Runnable
             val nowMs = SystemClock.uptimeMillis()
-            val decision = siteTracker.onDeferredRescan(nowMs) {
+            val decision = siteTracker.onDeferredRescan(nowMs, pkg, { root.windowId }) {
                 BrowserUrlExtractor.scanRoot(root, pkg)
             }
             Log.d(TAG, "deferredRescan pkg=$pkg decision=$decision")
@@ -537,10 +555,19 @@ class ChronosAccessibilityService : AccessibilityService() {
             if (!desc.isNullOrEmpty()) eventTexts.add(desc)
         }
 
-        val root = try {
+        val activeRoot = try {
             rootInActiveWindow
         } catch (_: Throwable) {
             null
+        }
+        val root = if (ProtectedScreenDetector.isCandidatePackage(
+                activeRoot?.packageName?.toString(),
+                packageName
+            )
+        ) {
+            activeRoot
+        } else {
+            resolveRootForPackage(pkg, event?.source)
         }
         val nodeTexts = collectNodeTexts(root)
         val snapshot = ProtectedScreenDetector.WindowSnapshot(
@@ -548,6 +575,7 @@ class ChronosAccessibilityService : AccessibilityService() {
             className = cls,
             eventTexts = eventTexts,
             nodeTexts = nodeTexts,
+            nodesPackageName = root?.packageName?.toString(),
             chronosPackageName = packageName,
             chronosAppLabel = "Chronos"
         )
@@ -555,7 +583,8 @@ class ChronosAccessibilityService : AccessibilityService() {
             snapshot = snapshot,
             state = ProtectedScreenDetector.ProtectionState(
                 antiCheatActive = true,
-                chronosVpnActive = ChronosDnsVpnService.isRunning
+                chronosVpnActive = ChronosDnsVpnService.isRunning,
+                deviceAdminActive = ChronosDeviceAdminReceiver.isDeviceAdminActive(this)
             )
         ) ?: return false
 
@@ -671,6 +700,44 @@ class ChronosAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun registerScreenLockReceiver() {
+        if (screenLockReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                BlockOverlayManager.checkScreenLock()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            registerReceiver(receiver, filter)
+            screenLockReceiver = receiver
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterScreenLockReceiver() {
+        val receiver = screenLockReceiver ?: return
+        screenLockReceiver = null
+        try {
+            unregisterReceiver(receiver)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Whatever is in front is blocked again at once: locking is not a way around the block. */
+    private fun onScreenUnlocked() {
+        BlockOverlayManager.clearSiteDismissCooldown()
+        filterGuardCoordinator.clearDismissCooldown()
+        if (!BlockOverlayManager.isShowing) {
+            if (currentForegroundPackage == null) inspectActiveWindow() else recheckFilterGuard()
+        }
+        ChronosPlatformChannel.notifyScreenLockChanged(locked = false)
+    }
+
     private fun unregisterPackageChangeReceiver() {
         val receiver = packageChangeReceiver ?: return
         packageChangeReceiver = null
@@ -682,10 +749,12 @@ class ChronosAccessibilityService : AccessibilityService() {
 
     private fun cleanup() {
         unregisterPackageChangeReceiver()
+        unregisterScreenLockReceiver()
         cancelPendingBrowserScan()
         siteTracker.reset()
         filterGuardCoordinator.reset()
         BlockOverlayManager.hide()
+        BlockOverlayManager.detachLockGate()
         GrayscaleOverlayManager.hide()
         PillOverlayManager.hide()
         isServiceConnected = false
@@ -706,9 +775,7 @@ class ChronosAccessibilityService : AccessibilityService() {
         } ?: return emptyList()
         val appWins = list.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         if (appWins.size < 2 && appWins.all { it.isActive || it.isFocused }) return emptyList()
-        val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
-        val interactive = (pm?.isInteractive ?: true) && !(km?.isKeyguardLocked ?: false)
+        val interactive = isScreenInUse(this)
         val snaps = appWins.map { w ->
             val focused = w.isActive || w.isFocused
             val root = try {
@@ -723,7 +790,7 @@ class ChronosAccessibilityService : AccessibilityService() {
                 } catch (_: Throwable) {
                     null
                 }
-                (outcome as? BrowserUrlExtractor.ScanOutcome.HostFound)?.host
+                outcome?.let { siteTracker.hostForVisibleWindow(w.id, it) }
             } else {
                 null
             }
@@ -796,6 +863,13 @@ class ChronosAccessibilityService : AccessibilityService() {
         @Volatile
         var currentBrowserHost: String? = null
             private set
+
+        /** False with the screen off or on the lock screen: nothing is being used. */
+        fun isScreenInUse(context: Context): Boolean {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            return (pm?.isInteractive ?: true) && !(km?.isKeyguardLocked ?: false)
+        }
 
         fun addForegroundAppListener(listener: (String) -> Unit) {
             listeners.add(listener)

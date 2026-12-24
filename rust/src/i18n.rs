@@ -122,6 +122,7 @@ pub static ENTRIES: &[(&str, &str, &str, &str)] = &[
     ("Entidade '{}' bloqueada completamente!", "'{}' fully blocked!", "已完全拦截“{}”！", "已完全攔截「{}」！"),
     ("Item de quarentena REJEITADO e bloqueado.", "Quarantine item REJECTED and blocked.", "隔离项目已被拒绝并拦截。", "隔離項目已被拒絕並攔截。"),
     ("Anti-Burla ativo: não é possível liberar a guia anônima agora.", "Anti-Bypass on: incognito can't be allowed now.", "防绕过已开启：现在无法允许无痕模式。", "防繞過已開啟：現在無法允許無痕模式。"),
+    ("Anti-Burla ativo: desative-o antes de colocar este aparelho sob um responsável.", "Anti-Bypass on: turn it off before placing this device under a guardian.", "防绕过已开启：请先关闭它，再将此设备交由监护人管理。", "防繞過已開啟：請先關閉它，再將此裝置交由監護人管理。"),
     ("Anti-Burla ativo: não é possível liberar o modo convidado agora.", "Anti-Bypass on: guest mode can't be allowed now.", "防绕过已开启：现在无法允许访客模式。", "防繞過已開啟：現在無法允許訪客模式。"),
     ("Filtro de conteúdo adulto salvo.", "Adult content filter saved.", "成人内容过滤已保存。", "成人內容過濾已儲存。"),
     ("Configuração inicial concluída com sucesso!", "Initial setup finished!", "初始设置已完成！", "初始設定已完成！"),
@@ -159,6 +160,22 @@ pub static ENTRIES: &[(&str, &str, &str, &str)] = &[
     ("Modo Anti-Burla está ativo! A remoção de '{}' exige desativar o Anti-Burla primeiro.", "Anti-Bypass mode is on! Removing '{}' requires turning off Anti-Bypass first.", "防绕过模式已开启！移除“{}”前需要先关闭防绕过。", "防繞過模式已開啟！移除“{}”前需要先關閉防繞過。"),
     ("Modo Anti-Burla está ativo! Não é possível desligar o filtro +18 do Reddit.", "Anti-Bypass mode is on! The Reddit 18+ filter can't be turned off.", "防绕过模式已开启！无法关闭 Reddit 成人过滤。", "防繞過模式已開啟！無法關閉 Reddit 成人過濾。"),
     ("Modo Anti-Burla está ativo! Não é possível desligar o filtro +18 do X/Twitter.", "Anti-Bypass mode is on! The X/Twitter 18+ filter can't be turned off.", "防绕过模式已开启！无法关闭 X/Twitter 成人过滤。", "防繞過模式已開啟！無法關閉 X/Twitter 成人過濾。"),
+    ("Modo Anti-Burla está ativo! Não é possível desligar o filtro {}.", "Anti-Bypass mode is on! The {} filter can't be turned off.", "防绕过模式已开启！无法关闭{}过滤。", "防繞過模式已開啟！無法關閉{}過濾。"),
+    ("Shorts do YouTube", "YouTube Shorts", "YouTube Shorts", "YouTube Shorts"),
+    ("Playables do YouTube", "YouTube Playables", "YouTube Playables", "YouTube Playables"),
+    ("Modo Educacional do YouTube", "YouTube Educational Mode", "YouTube 教育模式", "YouTube 教育模式"),
+    ("Barra Lateral do YouTube", "YouTube Sidebar", "YouTube 侧边栏", "YouTube 側邊欄"),
+    ("Comentários do YouTube", "YouTube Comments", "YouTube 评论", "YouTube 評論"),
+    ("Reels do Instagram", "Instagram Reels", "Instagram Reels", "Instagram Reels"),
+    ("Feed do Instagram", "Instagram Feed", "Instagram 动态", "Instagram 動態"),
+    ("Comentários do Instagram", "Instagram Comments", "Instagram 评论", "Instagram 評論"),
+    ("Feed do TikTok", "TikTok Feed", "TikTok 动态", "TikTok 動態"),
+    ("Feed do LinkedIn", "LinkedIn Feed", "LinkedIn 动态", "LinkedIn 動態"),
+    ("Feed do Reddit", "Reddit Feed", "Reddit 动态", "Reddit 動態"),
+    ("Comentários do Reddit", "Reddit Comments", "Reddit 评论", "Reddit 評論"),
+    ("Feed do X/Twitter", "X/Twitter Feed", "X/Twitter 动态", "X/Twitter 動態"),
+    ("Tendências do X/Twitter", "X/Twitter Trends", "X/Twitter 趋势", "X/Twitter 趨勢"),
+    ("Bloquear Notificações", "Block Notifications", "屏蔽通知", "遮蔽通知"),
     ("Modo Anti-Burla está ativo! Não é possível desligar o 'Mostrar apenas' do YouTube.", "Anti-Bypass mode is on! YouTube 'Show only' can't be turned off.", "防绕过模式已开启！无法关闭 YouTube 的“只显示”。", "防繞過模式已開啟！無法關閉 YouTube 的“只顯示”。"),
     ("Modo Anti-Burla está ativo! Adicionar o tipo '{}' ao 'Mostrar apenas' exige desativar o Anti-Burla.", "Anti-Bypass mode is on! Adding the type '{}' to 'Show only' requires turning off Anti-Bypass.", "防绕过模式已开启！将类型“{}”加入“只显示”需要先关闭防绕过。", "防繞過模式已開啟！將型別“{}”加入“只顯示”需要先關閉防繞過。"),
     ("Modo Anti-Burla está ativo! Não é possível desligar ou afrouxar o filtro de conteúdo adulto.", "Anti-Bypass mode is on! The adult content filter can't be turned off or loosened.", "防绕过模式已开启！无法关闭或放宽成人内容过滤。", "防繞過模式已開啟！無法關閉或放寬成人內容過濾。"),
@@ -391,6 +408,12 @@ pub static ENTRIES: &[(&str, &str, &str, &str)] = &[
     ("(fim do foco)", "(end of focus)", "（专注结束）", "（專注結束）"),
     ("Fim do foco", "End of focus", "专注结束", "專注結束"),
     ("Durante o Modo Foco (Pomodoro), tokens de emergência não liberam este site.", "During Focus Mode (Pomodoro), emergency tokens do not unlock this site.", "在专注模式（番茄钟）期间，紧急令牌无法解锁此网站。", "在專注模式（番茄鐘）期間，緊急令牌無法解鎖此網站。"),
+    (
+        "O Chronos está gravando outros dados agora. Tente de novo em alguns segundos.",
+        "Chronos is saving other data right now. Try again in a few seconds.",
+        "Chronos 正在保存其他数据，请几秒后再试。",
+        "Chronos 正在儲存其他資料，請幾秒後再試。",
+    ),
 ];
 
 fn pick(e: &(&'static str, &'static str, &'static str, &'static str), lang: &str) -> &'static str {
@@ -601,5 +624,18 @@ mod pill_word_tests {
         assert_eq!(super::tr_msg_in("Só explícito", "en-US"), "Explicit only");
         assert_eq!(super::tr_msg_in("Equilibrado", "zh-Hans"), "均衡");
         assert_eq!(super::tr_msg_in("Rigoroso", "zh-Hant"), "嚴格");
+    }
+
+    #[test]
+    fn db_busy_message_has_all_translations() {
+        let pt = crate::attempts::DB_BUSY_MESSAGE;
+        assert_eq!(super::tr_msg_in(pt, "pt-BR"), pt);
+        let en = super::tr_msg_in(pt, "en-US");
+        let zh_s = super::tr_msg_in(pt, "zh-Hans");
+        let zh_t = super::tr_msg_in(pt, "zh-Hant");
+        assert_ne!(en, pt);
+        assert_ne!(zh_s, pt);
+        assert_ne!(zh_t, pt);
+        assert_ne!(zh_s, zh_t);
     }
 }

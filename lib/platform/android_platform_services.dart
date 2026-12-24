@@ -416,6 +416,15 @@ class AndroidPlatformServices extends PlatformServices {
     }
   }
 
+  /// Whether the screen is on and unlocked. Unknown counts as in use, so usage is never lost.
+  Future<bool> isScreenInUse() async {
+    try {
+      return await _channel.invokeMethod<bool>('isScreenInUse') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
   /// Streams normalized active browser host updates from `chronos/platform/site_events`.
   Stream<String?> watchForegroundSite() {
     return _siteEventChannel

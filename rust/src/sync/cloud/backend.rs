@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::account::{
-    oauth_client_for, save_account, CloudAccount, PROVIDER_DROPBOX, PROVIDER_GDRIVE,
-    PROVIDER_ONEDRIVE, PROVIDER_WEBDAV,
+    load_account, oauth_client_for, provider_unavailable_message, save_account, CloudAccount, PROVIDER_DROPBOX,
+    PROVIDER_GDRIVE, PROVIDER_ONEDRIVE, PROVIDER_WEBDAV,
 };
 use super::guard_ipc::CloudGuardClient;
 use super::http::{
@@ -46,6 +46,8 @@ pub struct Endpoints {
     pub token_url: String,
     /// Client OAuth fixo (testes); `None` = o da config de build.
     pub client: Option<super::account::OAuthClient>,
+    /// Em testes, força "build sem client ID" mesmo quando `cloud_clients.json` existe no disco.
+    pub disable_embedded_client: bool,
 }
 
 impl Default for Endpoints {
@@ -58,6 +60,7 @@ impl Default for Endpoints {
             dropbox_content: "https://content.dropboxapi.com".into(),
             token_url: String::new(),
             client: None,
+            disable_embedded_client: false,
         }
     }
 }
@@ -81,8 +84,19 @@ pub struct CloudBackend {
     endpoints: Endpoints,
 }
 
+/// O Drive também responde 403 para cota cheia e excesso de pedidos: não é credencial recusada.
+fn is_quota_or_rate_limit(resp: &HttpResponse) -> bool {
+    let body = resp.text();
+    ["storageQuotaExceeded", "ateLimitExceeded", "dailyLimitExceeded"]
+        .iter()
+        .any(|reason| body.contains(reason))
+}
+
 fn status_error(what: &str, resp: &HttpResponse) -> SyncError {
     match resp.status {
+        403 if is_quota_or_rate_limit(resp) => SyncError::Network(format!(
+            "{what}: a nuvem está sem espaço ou recebeu pedidos demais (HTTP 403)"
+        )),
         401 | 403 => SyncError::Unauthorized(format!(
             "A nuvem recusou o acesso ({what}): credenciais inválidas ou revogadas."
         )),
@@ -323,7 +337,9 @@ impl CloudBackend {
 
     // ───────────────────────────── OAuth (token) ─────────────────────────────
 
-    async fn bearer(&self) -> Result<String, SyncError> {
+    /// `rejected`: token que o provedor acabou de recusar (401) apesar de parecer válido pelo relógio
+    /// deste aparelho; não é reaproveitado.
+    async fn bearer(&self, rejected: Option<&str>) -> Result<String, SyncError> {
         let (provider, refresh, expires, access) = {
             let a = self.account.lock();
             (
@@ -334,7 +350,10 @@ impl CloudBackend {
             )
         };
         let now = crate::trusted_time::now_secs();
-        if !access.is_empty() && (expires == 0 || expires - 60 > now) {
+        if !access.is_empty()
+            && rejected != Some(access.as_str())
+            && (expires == 0 || expires - 60 > now)
+        {
             return Ok(access);
         }
         if refresh.is_empty() {
@@ -342,9 +361,18 @@ impl CloudBackend {
                 "Sessão da nuvem expirada: conecte a conta de novo.".into(),
             ));
         }
-        let client = self.endpoints.client.clone().or_else(|| oauth_client_for(&provider)).ok_or_else(|| {
-            SyncError::Unauthorized("Provedor sem client ID neste build.".into())
-        })?;
+        let client = self
+            .endpoints
+            .client
+            .clone()
+            .or_else(|| {
+                (!self.endpoints.disable_embedded_client)
+                    .then(|| oauth_client_for(&provider))
+                    .flatten()
+            })
+            .ok_or_else(|| {
+                SyncError::ProviderUnavailable(provider_unavailable_message(&provider))
+            })?;
         let mut pairs: Vec<(&str, &str)> = vec![
             ("grant_type", "refresh_token"),
             ("refresh_token", &refresh),
@@ -366,7 +394,8 @@ impl CloudBackend {
         .await?;
         if !resp.is_success() {
             // invalid_grant = token revogado pelo usuário no provedor.
-            return Err(if (400..500).contains(&resp.status) {
+            // 408/429 = falha passageira do provedor.
+            return Err(if (400..500).contains(&resp.status) && !matches!(resp.status, 408 | 429) {
                 SyncError::Unauthorized("Acesso à nuvem revogado: conecte a conta de novo.".into())
             } else {
                 status_error("renovação do token", &resp)
@@ -391,16 +420,30 @@ impl CloudBackend {
         if let Some(ref hook) = self.save_hook {
             let _ = hook(&snapshot);
         } else if let Some(path) = &self.account_path {
-            let _ = save_account(path, &snapshot);
+            // A conta pode ter sido desconectada ou trocada durante a rodada: só grava por cima da mesma.
+            let still_same = matches!(load_account(path), Ok(Some(disk))
+                if disk.provider == provider && disk.refresh_token == refresh);
+            if still_same {
+                let _ = save_account(path, &snapshot);
+            }
         }
         Ok(token)
     }
 
     /// Requisição autenticada que segue redirecionamentos (OneDrive responde 302 no download).
-    async fn api(&self, mut req: HttpRequest) -> Result<HttpResponse, SyncError> {
-        let token = self.bearer().await?;
-        req = req.header("Authorization", format!("Bearer {token}"));
-        let mut resp = send(req.clone()).await?;
+    async fn api(&self, req: HttpRequest) -> Result<HttpResponse, SyncError> {
+        let token = self.bearer(None).await?;
+        let mut resp = send(req.clone().header("Authorization", format!("Bearer {token}"))).await?;
+        if resp.status == 401 && !self.account.lock().refresh_token.is_empty() {
+            match self.bearer(Some(&token)).await {
+                Ok(fresh) => {
+                    resp = send(req.header("Authorization", format!("Bearer {fresh}"))).await?;
+                }
+                // Sem client ID para renovar: vale a recusa original.
+                Err(SyncError::ProviderUnavailable(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
         for _ in 0..3 {
             if !matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
                 break;

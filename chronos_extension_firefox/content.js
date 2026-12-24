@@ -262,10 +262,15 @@
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, bubbles: true }));
   }
 
+  function hostIs(hostname, domain) {
+    const h = String(hostname || "").toLowerCase().replace(/\.+$/, "");
+    return h === domain || h.endsWith("." + domain);
+  }
+
   function runYoutubeTypeFilter() {
     const ytFilter = globalThis.ChronosYoutubeTypeFilter;
     if (!ytFilter || typeof ytFilter.apply !== "function" || !activeFocusFilters) return;
-    if (!window.location.hostname.toLowerCase().includes("youtube.com")) return;
+    if (!hostIs(window.location.hostname, "youtube.com")) return;
     ytFilter.apply(activeFocusFilters, {
       document,
       location: window.location,
@@ -327,7 +332,7 @@
   try {
     const h = window.location.hostname.toLowerCase();
     const mv2 = chrome.runtime.getManifest().manifest_version === 2;
-    if (mv2 && (h === "x.com" || h.endsWith(".x.com") || h.includes("twitter.com"))) {
+    if (mv2 && (hostIs(h, "x.com") || hostIs(h, "twitter.com"))) {
       const s = document.createElement("script");
       s.src = chrome.runtime.getURL("x_sensitive_hook.js");
       s.onload = () => s.remove();
@@ -354,7 +359,7 @@
   function runAdultSocialFilter() {
     if (!core || typeof core.scanAdultSocial !== "function" || !activeFocusFilters) return;
     const host = window.location.hostname.toLowerCase();
-    if (!host.includes("reddit.com") && !host.includes("twitter.com") && host !== "x.com" && !host.endsWith(".x.com")) return;
+    if (!["reddit.com", "twitter.com", "x.com"].some((d) => hostIs(host, d))) return;
     let reason = null;
     try {
       reason = core.scanAdultSocial(activeFocusFilters, host, window.location.pathname, document, xSensitive);
@@ -492,10 +497,8 @@
             return;
           }
 
-          if (response.requiresBreath && response.breathUrl) {
-            window.location.replace(response.breathUrl);
-            return;
-          }
+          // The background opens the breath page: this page may not navigate to it.
+          if (response.requiresBreath) return;
 
           if (
             response.focusFilters &&
@@ -688,6 +691,15 @@
   document.addEventListener("yt-navigate-start", onRouteChange);
   document.addEventListener("yt-navigate-finish", onRouteChange);
   document.addEventListener("yt-page-data-updated", onRouteChange);
+  // "Back" may restore this page from the bfcache with its state: report a +18 page again.
+  window.addEventListener("pageshow", (ev) => {
+    if (!ev || !ev.persisted) return;
+    adultPageReported = "";
+    if (core && core.imageNsfwFilter) core.imageNsfwFilter.resetReport();
+    checkCurrentPage();
+    runAdultSocialFilter();
+    runImageNsfwFilter();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       checkCurrentPage();

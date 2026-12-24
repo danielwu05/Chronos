@@ -814,6 +814,11 @@ struct ApiState {
     /// O link pré-assinado do OneDrive recebeu Authorization (não pode).
     leaked_auth_on_download: bool,
     port: u16,
+    force_status: Option<u16>,
+    /// Corpo devolvido junto com `force_status`.
+    force_body: String,
+    /// Resposta forçada só na renovação do token.
+    token_status: Option<u16>,
 }
 
 #[derive(Clone)]
@@ -854,6 +859,7 @@ impl FakeApi {
                 client_id: "cid".into(),
                 client_secret: String::new(),
             }),
+            disable_embedded_client: false,
         }
     }
 
@@ -963,9 +969,15 @@ fn api_respond(
     let path_only = raw.split('?').next().unwrap_or(raw).to_string();
     let path = percent_decode(&path_only);
     let ok = |b: serde_json::Value| (200u16, String::new(), b.to_string().into_bytes());
+    if let Some(code) = s.force_status {
+        return (code, String::new(), s.force_body.clone().into_bytes());
+    }
 
     // Renovação do token (form urlencoded).
     if path == "/token" {
+        if let Some(code) = s.token_status {
+            return (code, String::new(), Vec::new());
+        }
         let form = String::from_utf8_lossy(&body).to_string();
         if form.contains("grant_type=refresh_token") && form.contains("refresh_token=ref-ok") {
             s.refreshes += 1;
@@ -1193,7 +1205,11 @@ fn exercise_oauth_provider(provider: &'static str) {
         assert!(expired.account_snapshot().access_token.starts_with("tok-"));
 
         // Acesso revogado no provedor depois de funcionar = tamper (não é só erro de rede).
-        api.state.lock().valid_token = "revogado".into();
+        {
+            let mut s = api.state.lock();
+            s.valid_token = "revogado".into();
+            s.token_status = Some(400); // revogado de verdade: a renovação também é recusada
+        }
         let out = sync(&a, &be, NOW + 5).await;
         assert!(out.unauthorized, "{provider}");
         assert!(out.tamper_kinds.contains(&TAMPER_TOKEN_REVOKED.to_string()), "{:?}", out.tamper_kinds);
@@ -2585,6 +2601,8 @@ fn cloud_owner_repairs_truncated_own_batch_without_tamper_flag() {
 
 #[test]
 fn cloud_tampered_length_field_still_flags_corrupt_not_truncated() {
+    // Outro teste pode definir CHRONOS_VAULT_DIR, que desvia o tamper.log.
+    let _env = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (a, b) = two_devices();
     add_rule(&a, "yt", 3600);
     add_usage(&a, "iv_a", "yt", "DEV-A", NOW - 500, NOW - 200);
@@ -2691,6 +2709,8 @@ fn add_parental_rule(dev: &Dev, entity: &str, quota: i64) {
 
 #[test]
 fn adv_cloud_stale_epoch_inflated_range_does_not_swallow_real_batches() {
+    // Outro teste pode definir CHRONOS_VAULT_DIR, que desvia o tamper.log.
+    let _env = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let gk_dir = Arc::new(TempDirGuard::new("stale_a_gk"));
     let db_dir_a = TempDirGuard::new("stale_a_dba");
     let db_dir_b = TempDirGuard::new("stale_a_dbb");
@@ -2837,6 +2857,8 @@ fn adv_cloud_stale_epoch_inflated_range_does_not_swallow_real_batches() {
 
 #[test]
 fn adv_cloud_stale_epoch_without_readable_version_skips_flags_and_reanchors() {
+    // Outro teste pode definir CHRONOS_VAULT_DIR, que desvia o tamper.log.
+    let _env = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let gk_dir = Arc::new(TempDirGuard::new("stale_b_gk"));
     let db_dir_a = TempDirGuard::new("stale_b_dba");
     let db_dir_b = TempDirGuard::new("stale_b_dbb");
@@ -2957,6 +2979,8 @@ fn m35_stale_epoch_without_newer_batch_alerts_only_once() {
 
 #[test]
 fn adv_cloud_stale_epoch_consecutive_blobs_coalesce_into_one_tamper() {
+    // Outro teste pode definir CHRONOS_VAULT_DIR, que desvia o tamper.log.
+    let _env = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let gk_dir = Arc::new(TempDirGuard::new("stale_c_gk"));
     let db_dir_a = TempDirGuard::new("stale_c_dba");
     let db_dir_b = TempDirGuard::new("stale_c_dbb");
@@ -3142,4 +3166,716 @@ fn pgj_sibling_joins_parental_from_invite_in_real_cloud_round() {
     for d in [a, b, x] {
         let _ = std::fs::remove_file(&d.path);
     }
+}
+
+fn no_client_endpoints(api: &FakeApi) -> super::backend::Endpoints {
+    let mut ep = api.endpoints();
+    ep.client = None;
+    ep.disable_embedded_client = true;
+    ep
+}
+
+fn save_oauth_account(dev: &Dev, provider: &str, access: &str, refresh: &str, expires_at: i64) -> PathBuf {
+    let path = account_path(&dev.ctx.group_key_path);
+    let acc = CloudAccount {
+        provider: provider.into(),
+        label: super::account::provider_display_name(provider).into(),
+        access_token: access.into(),
+        refresh_token: refresh.into(),
+        expires_at_utc: expires_at,
+        ..Default::default()
+    };
+    save_account(&path, &acc).unwrap();
+    path
+}
+
+#[test]
+fn cloud_no_client_id_gdrive_expired_token_does_not_tamper_and_keeps_account() {
+    let (a, _b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    let rt = rt();
+    rt.block_on(async {
+        let api = FakeApi::start().await;
+        let acc_path = save_oauth_account(&a, "gdrive", "tok-1", "ref-ok", 0);
+        let be_ok = CloudBackend::with_endpoints(
+            load_account(&acc_path).unwrap().unwrap(),
+            Some(acc_path.clone()),
+            api.endpoints(),
+        );
+        assert!(sync(&a, &be_ok, NOW).await.ok());
+        assert!(load_state(&a.db.lock()).verified);
+
+        // Build sem client ID + token vencido na conta salva anteriormente.
+        save_oauth_account(&a, "gdrive", "tok-velho", "ref-ok", 1);
+        let be_no_id = CloudBackend::with_endpoints(
+            load_account(&acc_path).unwrap().unwrap(),
+            Some(acc_path.clone()),
+            no_client_endpoints(&api),
+        );
+        let out = sync(&a, &be_no_id, NOW + 10).await;
+        assert!(!out.ok());
+        assert!(!out.unauthorized, "provedor sem client ID não é credencial revogada: {:?}", out.error);
+        assert!(out.tamper_kinds.is_empty(), "{:?}", out.tamper_kinds);
+        assert!(!out.reserve_engaged);
+        assert_eq!(
+            out.error.as_deref(),
+            Some("Google Drive não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.")
+        );
+        assert!(tamper_kinds_in_local_journal(&a).is_empty());
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 0);
+
+        let kept = load_account(&acc_path).unwrap().expect("conta deve permanecer intacta");
+        assert_eq!(kept.provider, "gdrive");
+        assert_eq!(kept.refresh_token, "ref-ok");
+
+        // Volta sozinho num build com client ID usando a conta intacta.
+        let be_back = CloudBackend::with_endpoints(kept, Some(acc_path), api.endpoints());
+        let out_back = sync(&a, &be_back, NOW + 20).await;
+        assert!(out_back.ok(), "{:?}", out_back.error);
+        assert!(load_state(&a.db.lock()).last_error.is_none());
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 0);
+    });
+    cleanup(&[&a, &_b]);
+}
+
+#[test]
+fn cloud_no_client_id_with_anti_cheat_does_not_engage_reserve_and_keeps_protections() {
+    let (a, b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    add_rule(&b, "yt", 3600);
+    add_usage(&b, "iv_b", "yt", "DEV-B", NOW - 3000, NOW - 1000);
+    set_config(&a, "anti_cheat_mode", "CHALLENGE");
+    let rt = rt();
+    rt.block_on(async {
+        let api = FakeApi::start().await;
+        let acc_path = save_oauth_account(&a, "gdrive", "tok-1", "ref-ok", 0);
+        let be_ok = CloudBackend::with_endpoints(
+            load_account(&acc_path).unwrap().unwrap(),
+            Some(acc_path.clone()),
+            api.endpoints(),
+        );
+        assert!(sync(&a, &be_ok, NOW).await.ok());
+
+        save_oauth_account(&a, "gdrive", "tok-velho", "ref-ok", 1);
+        let be_no_id = CloudBackend::with_endpoints(
+            load_account(&acc_path).unwrap().unwrap(),
+            Some(acc_path.clone()),
+            no_client_endpoints(&api),
+        );
+        for i in 1..=5 {
+            let out = sync(&a, &be_no_id, NOW + i * 60).await;
+            assert!(!out.unauthorized);
+            assert!(out.tamper_kinds.is_empty(), "{:?}", out.tamper_kinds);
+            assert!(!out.reserve_engaged, "sem client ID nunca aciona reserva");
+        }
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 0);
+        assert!(tamper_kinds_in_local_journal(&a).is_empty());
+        assert!(load_account(&acc_path).unwrap().is_some());
+
+        // Proteções locais seguem ativas sob Anti-Burla.
+        assert!(crate::sync::merge::local_anti_cheat_active(&a.db.lock(), NOW + 300));
+        let err = disconnect_account(&a.db.lock(), &a.ctx.keys, &a.ctx.group_key_path, NOW + 300).unwrap_err();
+        assert!(matches!(err, SyncError::LooseningRejected { .. }), "{err:?}");
+        let quota: i64 = a
+            .db
+            .lock()
+            .query_row("SELECT daily_quota_seconds FROM rules WHERE entity_id = 'yt'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(quota, 3600);
+    });
+    cleanup(&[&a, &b]);
+}
+
+#[test]
+fn cloud_revoked_invalid_grant_records_one_tamper() {
+    let (a, _b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    set_config(&a, "anti_cheat_mode", "CHALLENGE");
+    let rt = rt();
+    rt.block_on(async {
+        let api = FakeApi::start().await;
+        let be_ok = oauth_backend(&api, "gdrive", "tok-1", 0);
+        assert!(sync(&a, &be_ok, NOW).await.ok());
+
+        let be_revoked = CloudBackend::with_endpoints(
+            CloudAccount {
+                provider: "gdrive".into(),
+                label: "Google Drive".into(),
+                access_token: "tok-velho".into(),
+                refresh_token: "revoked-ref".into(),
+                expires_at_utc: 1,
+                ..Default::default()
+            },
+            None,
+            api.endpoints(),
+        );
+        let out = sync(&a, &be_revoked, NOW + 10).await;
+        assert!(out.unauthorized);
+        assert_eq!(out.tamper_kinds, vec![TAMPER_TOKEN_REVOKED.to_string()]);
+        assert!(out.reserve_engaged);
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 1);
+        assert_eq!(tamper_kinds_in_local_journal(&a), vec![TAMPER_TOKEN_REVOKED.to_string()]);
+    });
+    cleanup(&[&a, &_b]);
+}
+
+#[test]
+fn cloud_revoked_10_rounds_records_only_one_tamper() {
+    let (a, _b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    set_config(&a, "anti_cheat_mode", "CHALLENGE");
+    let rt = rt();
+    rt.block_on(async {
+        let api = FakeApi::start().await;
+        let be_ok = oauth_backend(&api, "gdrive", "tok-1", 0);
+        assert!(sync(&a, &be_ok, NOW).await.ok());
+
+        let be_revoked = CloudBackend::with_endpoints(
+            CloudAccount {
+                provider: "gdrive".into(),
+                label: "Google Drive".into(),
+                access_token: "tok-velho".into(),
+                refresh_token: "revoked-ref".into(),
+                expires_at_utc: 1,
+                ..Default::default()
+            },
+            None,
+            api.endpoints(),
+        );
+        for round in 1..=10 {
+            let out = sync(&a, &be_revoked, NOW + round * 60).await;
+            assert!(out.unauthorized, "round {round}");
+            if round == 1 {
+                assert_eq!(out.tamper_kinds, vec![TAMPER_TOKEN_REVOKED.to_string()]);
+                assert!(out.reserve_engaged);
+            } else {
+                assert!(out.tamper_kinds.is_empty(), "round {round} repetiu tamper: {:?}", out.tamper_kinds);
+            }
+        }
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 1);
+        assert_eq!(tamper_kinds_in_local_journal(&a).len(), 1);
+    });
+    cleanup(&[&a, &_b]);
+}
+
+#[test]
+fn cloud_revoked_recovers_then_revokes_again_records_two_tampers() {
+    let (a, _b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    let rt = rt();
+    rt.block_on(async {
+        let api = FakeApi::start().await;
+        let be_ok = oauth_backend(&api, "gdrive", "tok-1", 0);
+        assert!(sync(&a, &be_ok, NOW).await.ok());
+
+        let be_revoked = CloudBackend::with_endpoints(
+            CloudAccount {
+                provider: "gdrive".into(),
+                label: "Google Drive".into(),
+                access_token: "tok-velho".into(),
+                refresh_token: "revoked-ref".into(),
+                expires_at_utc: 1,
+                ..Default::default()
+            },
+            None,
+            api.endpoints(),
+        );
+        for r in 1..=3 {
+            let out = sync(&a, &be_revoked, NOW + r * 10).await;
+            assert!(out.unauthorized);
+        }
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 1);
+
+        // Recupera com refresh válido.
+        let be_recover = oauth_backend(&api, "gdrive", "tok-velho", 1);
+        let out_ok = sync(&a, &be_recover, NOW + 100).await;
+        assert!(out_ok.ok(), "{:?}", out_ok.error);
+        assert!(load_state(&a.db.lock()).last_error.is_none());
+
+        // Revoga de novo → segundo tamper (e não mais que 2 em rodadas seguintes).
+        for r in 1..=3 {
+            let out = sync(&a, &be_revoked, NOW + 200 + r * 10).await;
+            assert!(out.unauthorized);
+        }
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 2);
+        assert_eq!(tamper_kinds_in_local_journal(&a).len(), 2);
+    });
+    cleanup(&[&a, &_b]);
+}
+
+#[test]
+fn cloud_valid_token_without_client_id_still_works() {
+    let (a, _b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    let rt = rt();
+    rt.block_on(async {
+        let api = FakeApi::start().await;
+        let be = CloudBackend::with_endpoints(
+            CloudAccount {
+                provider: "gdrive".into(),
+                label: "Google Drive".into(),
+                access_token: "tok-1".into(),
+                refresh_token: "ref-ok".into(),
+                expires_at_utc: 0,
+                ..Default::default()
+            },
+            None,
+            no_client_endpoints(&api),
+        );
+        let out = sync(&a, &be, NOW).await;
+        assert!(out.ok(), "{:?}", out.error);
+        assert!(out.tamper_kinds.is_empty());
+    });
+    cleanup(&[&a, &_b]);
+}
+
+#[test]
+fn cloud_empty_refresh_token_expired_access_returns_reconnect_message() {
+    let (a, _b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    let rt = rt();
+    rt.block_on(async {
+        let api = FakeApi::start().await;
+        assert!(sync(&a, &oauth_backend(&api, "gdrive", "tok-1", 0), NOW).await.ok());
+
+        let be_empty_ref = CloudBackend::with_endpoints(
+            CloudAccount {
+                provider: "gdrive".into(),
+                label: "Google Drive".into(),
+                access_token: "tok-velho".into(),
+                refresh_token: String::new(),
+                expires_at_utc: 1,
+                ..Default::default()
+            },
+            None,
+            no_client_endpoints(&api),
+        );
+        let out = sync(&a, &be_empty_ref, NOW + 10).await;
+        assert!(out.unauthorized);
+        assert_eq!(
+            out.error.as_deref(),
+            Some("Sessão da nuvem expirada: conecte a conta de novo.")
+        );
+    });
+    cleanup(&[&a, &_b]);
+}
+
+#[test]
+fn cloud_webdav_unchanged_and_401_tamper_once_per_state_change() {
+    let (a, _b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    let rt = rt();
+    rt.block_on(async {
+        let dav = FakeDav::start(None).await;
+        let be = backend_for(&dav);
+        assert!(sync(&a, &be, NOW).await.ok());
+
+        dav.state.lock().reject = Some(401);
+        for r in 1..=5 {
+            let out = sync(&a, &be, NOW + r * 10).await;
+            assert!(out.unauthorized);
+        }
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 1);
+
+        dav.state.lock().reject = None;
+        assert!(sync(&a, &be, NOW + 100).await.ok());
+
+        dav.state.lock().reject = Some(401);
+        let out2 = sync(&a, &be, NOW + 200).await;
+        assert!(out2.unauthorized);
+        assert_eq!(out2.tamper_kinds, vec![TAMPER_TOKEN_REVOKED.to_string()]);
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 2);
+    });
+    cleanup(&[&a, &_b]);
+}
+
+#[test]
+fn cloud_no_client_id_dropbox_and_onedrive_match_gdrive() {
+    for (provider, expected_msg) in [
+        (
+            "dropbox",
+            "Dropbox não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.",
+        ),
+        (
+            "onedrive",
+            "OneDrive não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.",
+        ),
+    ] {
+        let (a, _b) = two_devices();
+        add_rule(&a, "yt", 3600);
+        let rt = rt();
+        rt.block_on(async {
+            let api = FakeApi::start().await;
+            let acc_path = save_oauth_account(&a, provider, "tok-1", "ref-ok", 0);
+            let be_ok = CloudBackend::with_endpoints(
+                load_account(&acc_path).unwrap().unwrap(),
+                Some(acc_path.clone()),
+                api.endpoints(),
+            );
+            assert!(sync(&a, &be_ok, NOW).await.ok(), "{provider}");
+
+            save_oauth_account(&a, provider, "tok-velho", "ref-ok", 1);
+            let be_no_id = CloudBackend::with_endpoints(
+                load_account(&acc_path).unwrap().unwrap(),
+                Some(acc_path.clone()),
+                no_client_endpoints(&api),
+            );
+            let out = sync(&a, &be_no_id, NOW + 10).await;
+            assert!(!out.ok(), "{provider}");
+            assert!(!out.unauthorized, "{provider}");
+            assert!(out.tamper_kinds.is_empty(), "{provider}: {:?}", out.tamper_kinds);
+            assert!(!out.reserve_engaged, "{provider}");
+            assert_eq!(out.error.as_deref(), Some(expected_msg), "{provider}");
+            assert_eq!(load_state(&a.db.lock()).tamper_count, 0, "{provider}");
+            assert_eq!(load_account(&acc_path).unwrap().unwrap().provider, provider);
+        });
+        cleanup(&[&a, &_b]);
+    }
+}
+
+#[test]
+fn cloud_network_error_is_not_tamper() {
+    let (a, _b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    set_config(&a, "anti_cheat_mode", "CHALLENGE");
+    let rt = rt();
+    rt.block_on(async {
+        let api = FakeApi::start().await;
+        let be = oauth_backend(&api, "gdrive", "tok-1", 0);
+        assert!(sync(&a, &be, NOW).await.ok());
+
+        api.state.lock().force_status = Some(500);
+        let out = sync(&a, &be, NOW + 10).await;
+        assert!(!out.ok());
+        assert!(!out.unauthorized);
+        assert!(out.tamper_kinds.is_empty(), "{:?}", out.tamper_kinds);
+        assert!(!out.reserve_engaged);
+        assert_eq!(load_state(&a.db.lock()).tamper_count, 0);
+        assert!(tamper_kinds_in_local_journal(&a).is_empty());
+    });
+    cleanup(&[&a, &_b]);
+}
+
+#[test]
+fn cloud_guard_ipc_preserves_provider_unavailable_without_tamper() {
+    use super::guard_ipc::{
+        decode_cloud_ipc_response, CloudIpcResponse, GuardClientError,
+    };
+    let msg = super::account::provider_unavailable_message("gdrive");
+    let resp = CloudIpcResponse::err_kind("provider_unavailable", msg.clone());
+    let client_err = decode_cloud_ipc_response(resp).unwrap_err();
+    assert_eq!(client_err, GuardClientError::ProviderUnavailable(msg.clone()));
+    let sync_err = SyncError::from(client_err);
+    assert_eq!(sync_err, SyncError::ProviderUnavailable(msg));
+}
+
+// ───────────── SWARM 23/12 (G-sync): defeitos provados na caça a bugs ─────────────
+
+/// Drive responde 403 também para cota/limite de uso: não é acesso revogado (nem adulteração).
+#[test]
+fn gsync_drive_403_quota_or_rate_limit_is_not_token_revoked() {
+    for reason in ["storageQuotaExceeded", "userRateLimitExceeded"] {
+        let (a, b) = two_devices();
+        add_rule(&a, "yt", 3600);
+        set_config(&a, "anti_cheat_mode", "CHALLENGE");
+        rt().block_on(async {
+            let api = FakeApi::start().await;
+            let be = oauth_backend(&api, "gdrive", "tok-1", 0);
+            assert!(sync(&a, &be, NOW).await.ok());
+            {
+                let mut s = api.state.lock();
+                s.force_status = Some(403);
+                s.force_body = format!(r#"{{"error":{{"code":403,"errors":[{{"reason":"{reason}"}}]}}}}"#);
+            }
+            let out = sync(&a, &be, NOW + 10).await;
+            assert!(!out.ok(), "{reason}");
+            assert!(!out.unauthorized, "{reason}: {:?}", out.error);
+            assert!(out.tamper_kinds.is_empty(), "{reason}: {:?}", out.tamper_kinds);
+            assert!(!out.reserve_engaged, "{reason}");
+
+            // 403 sem motivo de cota continua sendo acesso recusado.
+            api.state.lock().force_body = r#"{"error":{"errors":[{"reason":"insufficientPermissions"}]}}"#.into();
+            let out = sync(&a, &be, NOW + 20).await;
+            assert!(out.unauthorized && out.tamper_kinds == vec![TAMPER_TOKEN_REVOKED.to_string()]);
+        });
+        cleanup(&[&a, &b]);
+    }
+}
+
+/// 408/429 na renovação do token é falha passageira do provedor, não `invalid_grant`.
+#[test]
+fn gsync_token_refresh_throttled_is_not_token_revoked() {
+    for status in [408u16, 429] {
+        let (a, b) = two_devices();
+        add_rule(&a, "yt", 3600);
+        set_config(&a, "anti_cheat_mode", "CHALLENGE");
+        rt().block_on(async {
+            let api = FakeApi::start().await;
+            assert!(sync(&a, &oauth_backend(&api, "dropbox", "tok-1", 0), NOW).await.ok());
+            api.state.lock().token_status = Some(status);
+            let out = sync(&a, &oauth_backend(&api, "dropbox", "tok-velho", 1), NOW + 10).await;
+            assert!(!out.ok() && !out.unauthorized, "HTTP {status}: {:?}", out.error);
+            assert!(out.tamper_kinds.is_empty(), "HTTP {status}: {:?}", out.tamper_kinds);
+        });
+        cleanup(&[&a, &b]);
+    }
+}
+
+/// Relógio errado: o token parece válido aqui, mas o provedor responde 401. Renova e segue.
+#[test]
+fn gsync_401_with_token_that_looks_valid_refreshes_before_giving_up() {
+    let (a, b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    set_config(&a, "anti_cheat_mode", "CHALLENGE");
+    rt().block_on(async {
+        let api = FakeApi::start().await;
+        assert!(sync(&a, &oauth_backend(&api, "gdrive", "tok-1", 0), NOW).await.ok());
+        let far = crate::trusted_time::now_secs() + 10 * 86_400;
+        let be = oauth_backend(&api, "gdrive", "tok-vencido", far);
+        let out = sync(&a, &be, NOW + 10).await;
+        assert!(out.ok(), "{:?}", out.error);
+        assert!(out.tamper_kinds.is_empty(), "{:?}", out.tamper_kinds);
+        assert_eq!(api.state.lock().refreshes, 1, "uma renovação só");
+    });
+    cleanup(&[&a, &b]);
+}
+
+/// Renovação de uma rodada em andamento não recria a conta desconectada nem troca a conta nova.
+#[test]
+fn gsync_token_refresh_does_not_resurrect_removed_or_replaced_account() {
+    let (a, b) = two_devices();
+    rt().block_on(async {
+        let api = FakeApi::start().await;
+        let path = save_oauth_account(&a, "gdrive", "tok-velho", "ref-ok", 1);
+        let mk = || CloudBackend::with_endpoints(load_account(&path).unwrap().unwrap(), Some(path.clone()), api.endpoints());
+
+        // Conta intacta: o token novo é gravado.
+        mk().probe().await.unwrap();
+        assert!(load_account(&path).unwrap().unwrap().access_token.starts_with("tok-"));
+        assert_ne!(load_account(&path).unwrap().unwrap().access_token, "tok-velho");
+
+        save_oauth_account(&a, "gdrive", "tok-velho", "ref-ok", 1);
+        let running = mk();
+        super::account::clear_account(&path).unwrap();
+        running.probe().await.unwrap();
+        assert!(load_account(&path).unwrap().is_none(), "conta desconectada voltou ao disco");
+
+        save_oauth_account(&a, "gdrive", "tok-velho", "ref-ok", 1);
+        let running = mk();
+        save_oauth_account(&a, "dropbox", "tok-novo", "ref-novo", 0);
+        running.probe().await.unwrap();
+        assert_eq!(load_account(&path).unwrap().unwrap().provider, "dropbox", "conta trocada foi desfeita");
+    });
+    cleanup(&[&a, &b]);
+}
+
+/// Trocar de conta no meio de uma rodada: o estado da nuvem antiga não pode voltar, senão a conta
+/// nova (vazia) parece uma pasta apagada.
+#[test]
+fn gsync_round_in_progress_does_not_restore_state_after_account_switch() {
+    let (a, b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    set_config(&a, "anti_cheat_mode", "CHALLENGE");
+    rt().block_on(async {
+        let old = FakeDav::start(None).await;
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        assert!(sync(&a, &backend_for(&old), NOW).await.ok());
+        add_usage(&a, "iv1", "yt", "DEV-A", NOW + 10, NOW + 60);
+        old.state.lock().hold_first_put = Some((Arc::clone(&started), Arc::clone(&release)));
+        let ctx = a.ctx.clone();
+        let be_old = backend_for(&old);
+        let round = tokio::spawn(async move { cloud_sync_once(&ctx, &be_old, &HashSet::new(), NOW + 100).await });
+        started.notified().await;
+        clear_state(&a.db.lock());
+        release.notify_one();
+        round.await.unwrap();
+        assert!(load_state(&a.db.lock()).own_uploaded.is_empty(), "estado da nuvem antiga voltou");
+
+        let new = FakeDav::start(None).await;
+        let out = sync(&a, &backend_for(&new), NOW + 200).await;
+        assert!(out.ok(), "{:?}", out.error);
+        assert!(out.tamper_kinds.is_empty(), "{:?}", out.tamper_kinds);
+        assert!(!new.names("DEV-A").is_empty());
+    });
+    cleanup(&[&a, &b]);
+}
+
+/// Lote de par sumido e sem cópia local: alerta uma vez, não a cada rodada. Se voltar e sumir de
+/// novo, alerta de novo.
+#[test]
+fn gsync_missing_peer_batch_without_local_copy_alerts_once_per_disappearance() {
+    let (a, b) = two_devices();
+    add_rule(&a, "yt", 3600);
+    set_config(&a, "anti_cheat_mode", "CHALLENGE");
+    rt().block_on(async {
+        let dav = FakeDav::start(None).await;
+        let be = backend_for(&dav);
+        be.put("DEV-B", "1-3.chronos", b"ilegivel".to_vec()).await.unwrap();
+        sync(&a, &be, NOW).await;
+        dav.delete_file("DEV-B", "1-3.chronos");
+        let missing = |o: &CloudSyncOutcome| {
+            o.tamper_kinds.iter().filter(|k| *k == TAMPER_BATCH_MISSING || *k == TAMPER_FOLDER_WIPED).count()
+        };
+        let out = sync(&a, &be, NOW + 60).await;
+        assert_eq!(missing(&out), 1, "{:?}", out.tamper_kinds);
+        for i in 2..5 {
+            let out = sync(&a, &be, NOW + i * 60).await;
+            assert_eq!(missing(&out), 0, "rodada {i} repetiu o alerta");
+            assert!(out.warnings.iter().any(|w| w.contains("sem cópia local")), "{:?}", out.warnings);
+        }
+        be.put("DEV-B", "1-3.chronos", b"ilegivel".to_vec()).await.unwrap();
+        sync(&a, &be, NOW + 400).await;
+        dav.delete_file("DEV-B", "1-3.chronos");
+        assert_eq!(missing(&sync(&a, &be, NOW + 460).await), 1, "segundo sumiço também alerta");
+    });
+    cleanup(&[&a, &b]);
+}
+
+/// O alerta de lote sumido sai uma vez, mas a reserva de tempo continua valendo enquanto ele não volta.
+#[test]
+fn gsync2_missing_batch_keeps_reserve_engaged_every_round() {
+    for (mode, engaged) in [("CHALLENGE", true), ("OFF", false)] {
+        let (a, b) = two_devices();
+        add_rule(&a, "yt", 3600);
+        set_config(&a, "anti_cheat_mode", mode);
+        rt().block_on(async {
+            let dav = FakeDav::start(None).await;
+            let be = backend_for(&dav);
+            be.put("DEV-B", "1-3.chronos", b"ilegivel".to_vec()).await.unwrap();
+            sync(&a, &be, NOW).await;
+            dav.delete_file("DEV-B", "1-3.chronos");
+            for i in 1..5 {
+                let out = sync(&a, &be, NOW + i * 60).await;
+                assert_eq!(out.reserve_engaged, engaged, "{mode}, rodada {i}");
+            }
+            be.put("DEV-B", "1-3.chronos", b"ilegivel".to_vec()).await.unwrap();
+            sync(&a, &be, NOW + 400).await;
+            assert!(load_state(&a.db.lock()).reported_missing.is_empty(), "{mode}: lote voltou, a pendência acaba");
+        });
+        cleanup(&[&a, &b]);
+    }
+}
+
+/// Renovação de token em andamento no serviço não recria a conta desconectada nem desfaz a troca.
+#[cfg(target_os = "linux")]
+#[test]
+fn gsync2_guard_save_hook_only_overwrites_the_same_account() {
+    use super::account::CloudAccount;
+    use super::guard_ipc::{LinuxVaultCloudStore, PrivilegedCloudStore};
+    let dir = std::env::temp_dir().join(format!("chronos_gsync2_hook_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = LinuxVaultCloudStore {
+        user: "alice".into(),
+        db_path: dir.join("x.db"),
+        account_file_override: Some(dir.join("conta.json")),
+    };
+    let acc = |provider: &str, access: &str, refresh: &str| CloudAccount {
+        provider: provider.into(),
+        access_token: access.into(),
+        refresh_token: refresh.into(),
+        ..CloudAccount::webdav("https://x", "", "")
+    };
+    let disk = || store.load_account().unwrap().map(|a| (a.provider.clone(), a.access_token.clone()));
+
+    store.save_account(&acc("gdrive", "velho", "r1")).unwrap();
+    let hook = store.save_hook();
+    hook(&acc("gdrive", "t2", "r2")).unwrap();
+    hook(&acc("gdrive", "t3", "r3")).unwrap();
+    assert_eq!(disk(), Some(("gdrive".into(), "t3".into())), "renovações seguidas gravam, mesmo trocando o refresh");
+
+    store.save_account(&acc("dropbox", "novo", "outro")).unwrap();
+    let _ = hook(&acc("gdrive", "t4", "r3"));
+    assert_eq!(disk(), Some(("dropbox".into(), "novo".into())), "conta trocada foi desfeita");
+
+    store.clear_account().unwrap();
+    let _ = hook(&acc("gdrive", "t5", "r3"));
+    assert_eq!(disk(), None, "conta desconectada voltou ao disco");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Guard que demora a responder e conta a hora em que a chamada começou.
+struct SlowGuard {
+    connected: bool,
+    entered: std::sync::mpsc::Sender<()>,
+}
+
+const SLOW_GUARD: std::time::Duration = std::time::Duration::from_millis(1500);
+
+impl SlowGuard {
+    fn wait(&self) {
+        let _ = self.entered.send(());
+        std::thread::sleep(SLOW_GUARD);
+    }
+}
+
+impl super::guard_ipc::CloudGuardClient for SlowGuard {
+    fn status(&self) -> Result<super::account::CloudAccountSummary, super::guard_ipc::GuardClientError> {
+        self.wait();
+        Ok(super::account::CloudAccountSummary { connected: self.connected, provider: "webdav".into(), ..Default::default() })
+    }
+    fn set_account(&self, _: &CloudAccount) -> Result<(), super::guard_ipc::GuardClientError> {
+        self.wait();
+        Ok(())
+    }
+    fn disconnect(&self, _: Option<&str>, _: bool) -> Result<(), super::guard_ipc::GuardClientError> {
+        self.wait();
+        Ok(())
+    }
+    fn probe(&self) -> Result<(), super::guard_ipc::GuardClientError> {
+        Ok(())
+    }
+    fn list(&self, _: &str) -> Result<super::backend::ListOutcome, super::guard_ipc::GuardClientError> {
+        Err(super::guard_ipc::GuardClientError::ServiceAbsent("teste".into()))
+    }
+    fn put(&self, _: &str, _: &str, _: &[u8]) -> Result<(), super::guard_ipc::GuardClientError> {
+        Err(super::guard_ipc::GuardClientError::ServiceAbsent("teste".into()))
+    }
+    fn get(&self, _: &str, _: &str) -> Result<Vec<u8>, super::guard_ipc::GuardClientError> {
+        Err(super::guard_ipc::GuardClientError::ServiceAbsent("teste".into()))
+    }
+}
+
+/// Roda `op` com o Guard lento e confere que o banco continua livre (é dele que o `/api/check` depende).
+fn assert_db_free_during_slow_guard(label: &str, ctx: &SyncContext, connected: bool, op: impl FnOnce(&SyncContext) + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker_ctx = ctx.clone();
+    let worker = std::thread::spawn(move || {
+        let _scope = super::guard_ipc::TestGuardScope::install(Arc::new(SlowGuard { connected, entered: tx }));
+        op(&worker_ctx);
+    });
+    let mut calls = 0;
+    while rx.recv_timeout(SLOW_GUARD * 4).is_ok() {
+        calls += 1;
+        let t = std::time::Instant::now();
+        ctx.db.with_conn(|c| Ok(load_state(c))).unwrap();
+        assert!(t.elapsed().as_millis() < 500, "{label}: banco preso por {:?} esperando o Guard", t.elapsed());
+    }
+    worker.join().unwrap();
+    assert!(calls > 0, "{label}: o Guard nem foi chamado");
+}
+
+#[test]
+fn gsync2_slow_guard_does_not_hold_the_database() {
+    let (a, b) = two_devices();
+    let acc = CloudAccount::webdav("https://dav.exemplo.com", "u", "s");
+    for mode in ["OFF", "CHALLENGE"] {
+        set_config(&a, "anti_cheat_mode", mode);
+        if mode == "CHALLENGE" {
+            super::account::save_account(&account_path(&a.ctx.group_key_path), &acc).unwrap();
+        }
+        assert_db_free_during_slow_guard(&format!("rodada, {mode}"), &a.ctx, false, |ctx| {
+            rt().block_on(async { sync_with_cloud_for_mode(ctx, &HashSet::new(), NOW).await });
+        });
+    }
+    assert!(!account_path(&a.ctx.group_key_path).exists(), "conta migrada para o serviço");
+    let acc2 = acc.clone();
+    assert_db_free_during_slow_guard("gravar conta", &a.ctx, false, move |ctx| {
+        save_cloud_account(&ctx.db, &ctx.group_key_path, &acc2, NOW).unwrap();
+    });
+    assert_db_free_during_slow_guard("estado", &a.ctx, true, |ctx| {
+        assert!(resolve_cloud_status(&ctx.db, &ctx.group_key_path, NOW).unwrap().is_some());
+    });
+    cleanup(&[&a, &b]);
 }

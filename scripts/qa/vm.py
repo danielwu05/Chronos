@@ -23,6 +23,17 @@ def click(x, y, btn='left'):
     time.sleep(0.1)
     ev([{"type": "btn", "data": {"down": True, "button": btn}}]); time.sleep(0.08)
     ev([{"type": "btn", "data": {"down": False, "button": btn}}])
+def drag(x1, y1, x2, y2, steps=25):
+    """Pixels reais da VM (sem a escala de 60%); W H vêm do ambiente VM_W/VM_H."""
+    W, H = int(os.environ['VM_W']), int(os.environ['VM_H'])
+    def mv(x, y):
+        ev([{"type": "abs", "data": {"axis": "x", "value": int(x / (W - 1) * 32767)}}, {"type": "abs", "data": {"axis": "y", "value": int(y / (H - 1) * 32767)}}])
+    mv(x1, y1); time.sleep(0.2)
+    ev([{"type": "btn", "data": {"down": True, "button": "left"}}]); time.sleep(0.15)
+    for i in range(1, steps + 1):
+        mv(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps); time.sleep(0.03)
+    time.sleep(0.2)
+    ev([{"type": "btn", "data": {"down": False, "button": "left"}}])
 def key(combo):
     ks = combo.split('+')
     ev([{"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": k}}} for k in ks]); time.sleep(0.06)
@@ -56,6 +67,8 @@ if a[1] == 'click':
 elif a[1] == 'move':     # move X Y (só passa o mouse; ex.: abrir tooltip)
     W, H = dims()
     ev([{"type": "abs", "data": {"axis": "x", "value": int(float(a[2]) / SC / W * 32767)}}, {"type": "abs", "data": {"axis": "y", "value": int(float(a[3]) / SC / H * 32767)}}])
+elif a[1] == 'drag':     # drag X1 Y1 X2 Y2 (pixels reais; exige VM_W e VM_H)
+    drag(*map(float, a[2:6]))
 elif a[1] == 'rclick':   # clique direito
     click(float(a[2]), float(a[3]), 'right')
 elif a[1] == 'scroll':   # scroll X Y N  (N>0 desce, N<0 sobe)

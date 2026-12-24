@@ -260,14 +260,14 @@ fn w_breath_noext_decision_parity() {
     let now: i64 = 1_700_000_000_000;
     let sec = 1_000_i64;
 
-    // 1. Sem extensão, sem AB, primeiro plano + respiro pendente -> fecha
+    // 1. Sem extensão, sem AB, primeiro plano + respiro pendente (após carência de 20 s) -> fecha
     assert!(should_close_browser_without_extension_or_breath(
         false,
         false,
         "edge",
         now,
         None,
-        Some(now),
+        Some(now - 21 * sec),
         false,
         None,
         None,
@@ -278,6 +278,7 @@ fn w_breath_noext_decision_parity() {
         "chrome",
         now,
         None,
+        Some(now - 21 * sec),
         None,
         true,
         true,
@@ -385,6 +386,7 @@ fn w_breath_noext_foreground_window_and_title_matching() {
         pid: 101,
         geometry: None,
         fullscreen: false,
+        visibility: None,
     };
     let found = collect_open_browser_windows_from_focused(&windows, Some(&focused_edge));
     assert_eq!(found.len(), 2);

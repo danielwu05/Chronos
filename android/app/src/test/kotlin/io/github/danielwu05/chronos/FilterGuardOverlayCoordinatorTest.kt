@@ -394,4 +394,25 @@ class FilterGuardOverlayCoordinatorTest {
             )
         )
     }
+
+    @Test
+    fun unlockClearsTheDismissCooldownSoTheSiteIsBlockedAgainAtOnce() {
+        val nowMs = 1_000L
+        val host = FakeOverlayHost()
+        val coordinator = FilterGuardOverlayCoordinator(host = host, nowMsProvider = { nowMs })
+        fun visit() = coordinator.onGuardedBrowserSite(
+            browserPkg = "org.mozilla.firefox",
+            siteHost = "m.youtube.com",
+            serviceId = "youtube",
+            displayName = "YouTube",
+            blockedUrl = "http://127.0.0.1:5545/blocked?entity=filter_guard&site=m.youtube.com"
+        )
+        visit()
+        coordinator.onUserDismiss()
+        visit()
+        assertEquals(1, host.showCount)
+        coordinator.clearDismissCooldown()
+        visit()
+        assertEquals(2, host.showCount)
+    }
 }

@@ -35,6 +35,8 @@ pub const CHECK_FILE: &str = "check.chronos";
 const CHECK_PLAIN: &[u8] = b"chronos-group-check-v1";
 const KEY_AAD: &[u8] = b"chronos-group-key-v1";
 const KDF_ITERATIONS: u32 = 310_000;
+/// Teto aceito num arquivo vindo da nuvem (mesmo do convite): acima disso a derivação travaria o app.
+const MAX_KDF_ITERATIONS: u32 = 5_000_000;
 
 pub const KIND_DESKTOP: &str = "desktop";
 pub const KIND_LAPTOP: &str = "laptop";
@@ -135,6 +137,9 @@ pub fn unwrap_group_key(bytes: &[u8], password: &str) -> Result<GroupKeyState, S
         .map_err(|e| SyncError::InvalidPacket(format!("chave do grupo na nuvem inválida: {e}")))?;
     if w.v != 1 || w.kdf != "pbkdf2-sha256" {
         return Err(SyncError::InvalidPacket("formato da chave do grupo não suportado".into()));
+    }
+    if !(1..=MAX_KDF_ITERATIONS).contains(&w.iterations) {
+        return Err(SyncError::InvalidPacket("chave do grupo na nuvem com parâmetros inválidos".into()));
     }
     let salt = decode_hex_vec(&w.salt_hex).map_err(SyncError::InvalidPacket)?;
     let nonce = decode_hex_vec(&w.nonce_hex).map_err(SyncError::InvalidPacket)?;
@@ -624,6 +629,14 @@ pub fn apply_records(conn: &Connection, records: &[DeviceRecord], now_utc: i64) 
                 None,
                 &new_rec_keys,
                 now_utc,
+            )?;
+            // É a mesma pessoa: seguem a senha de responsável e a data do pareamento (uma prova de saída anterior a hoje vale).
+            conn.execute(
+                "UPDATE paired_devices SET
+                    paired_at_utc = (SELECT paired_at_utc FROM paired_devices WHERE device_id = ?2),
+                    guardian_password_hash = (SELECT guardian_password_hash FROM paired_devices WHERE device_id = ?2)
+                 WHERE device_id = ?1",
+                rusqlite::params![rec.device_id, old_peer.device_id],
             )?;
             newly_added.insert(rec.device_id.clone());
         }

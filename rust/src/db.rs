@@ -849,15 +849,29 @@ pub(crate) fn init_schema_on_conn(conn: &Connection) -> Result<()> {
          END;",
     )?;
 
-    // Remove presets antigos inseridos automaticamente em versões anteriores
-    let _ = conn.execute(
-        "DELETE FROM usage_intervals WHERE entity_id IN ('youtube', 'discord', 'steam', 'twitter', 'reddit', 'group_youtube__v_deos___shorts_', 'group_redes_sociais__instagram_x_tiktok_', 'group_steam___jogos', 'group_discord___mensageiros')",
-        [],
-    );
-    let _ = conn.execute(
-        "DELETE FROM rules WHERE entity_id IN ('youtube', 'discord', 'steam', 'twitter', 'reddit') OR display_name IN ('YouTube (Vídeos & Shorts)', 'Redes Sociais (Instagram/X/TikTok)', 'Steam & Jogos', 'Discord / Mensageiros')",
-        [],
-    );
+    // Remove presets antigos inseridos automaticamente em versões anteriores (uma vez só: depois disso,
+    // uma regra com esse nome foi criada pelo usuário).
+    let presets_removed = conn
+        .query_row(
+            "SELECT 1 FROM app_config WHERE key = 'legacy_presets_removed'",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok();
+    if !presets_removed {
+        let _ = conn.execute(
+            "DELETE FROM usage_intervals WHERE entity_id IN ('youtube', 'discord', 'steam', 'twitter', 'reddit', 'group_youtube__v_deos___shorts_', 'group_redes_sociais__instagram_x_tiktok_', 'group_steam___jogos', 'group_discord___mensageiros')",
+            [],
+        );
+        let _ = conn.execute(
+            "DELETE FROM rules WHERE entity_id IN ('youtube', 'discord', 'steam', 'twitter', 'reddit') OR display_name IN ('YouTube (Vídeos & Shorts)', 'Redes Sociais (Instagram/X/TikTok)', 'Steam & Jogos', 'Discord / Mensageiros')",
+            [],
+        );
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO app_config (key, value, updated_at_utc) VALUES ('legacy_presets_removed', '1', 0)",
+            [],
+        );
+    }
 
     migrate_sync_tables(conn)?;
     Ok(())
@@ -1175,39 +1189,180 @@ pub fn get_steam_language_and_country() -> (&'static str, &'static str) {
 
 /// Incrementa revisão monotônica em memória e SQLite para propagação imediata via SSE/watchdog.
 pub fn bump_state_revision() -> i64 {
+    #[derive(Default)]
+    struct PendingRev {
+        dirty: bool,
+        min_rev: i64,
+        db_path: Option<std::path::PathBuf>,
+    }
+
+    static PENDING_REV: OnceLock<(Mutex<PendingRev>, parking_lot::Condvar)> = OnceLock::new();
+    static REV_FLUSHER_STARTED: std::sync::Once = std::sync::Once::new();
+
+    fn pending_rev() -> &'static (Mutex<PendingRev>, parking_lot::Condvar) {
+        PENDING_REV.get_or_init(|| (Mutex::new(PendingRev::default()), parking_lot::Condvar::new()))
+    }
+
+    fn read_db_rev_on_conn(conn: &Connection) -> std::result::Result<i64, rusqlite::Error> {
+        match conn.query_row(
+            "SELECT CAST(value AS INTEGER) FROM app_config WHERE key = 'state_revision'",
+            [],
+            |r| r.get(0),
+        ) {
+            Ok(v) => Ok(v),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn write_rev_on_conn(conn: &Connection, min_rev: i64) -> std::result::Result<i64, rusqlite::Error> {
+        let db_curr = read_db_rev_on_conn(conn)?;
+        let target = min_rev.max(db_curr + 1);
+        STATE_REVISION.fetch_max(target, Ordering::SeqCst);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        conn.execute(
+            "INSERT INTO app_config (key, value, updated_at_utc) VALUES ('state_revision', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET
+                value = CAST(MAX(COALESCE(CAST(app_config.value AS INTEGER), 0), CAST(excluded.value AS INTEGER)) AS TEXT),
+                updated_at_utc = excluded.updated_at_utc",
+            (target.to_string(), now),
+        )?;
+        Ok(target)
+    }
+
+    fn run_rev_flusher() {
+        let (lock, cvar) = pending_rev();
+        loop {
+            let (min_rev, target_path) = {
+                let mut state = lock.lock();
+                while !state.dirty {
+                    cvar.wait(&mut state);
+                }
+                (state.min_rev, state.db_path.clone())
+            };
+
+            if db_file_path() != target_path {
+                let mut state = lock.lock();
+                if state.db_path == target_path {
+                    state.dirty = false;
+                }
+                continue;
+            }
+
+            let Some(conn_mutex) = try_get_conn() else {
+                let mut state = lock.lock();
+                if state.dirty {
+                    cvar.wait_for(&mut state, std::time::Duration::from_millis(50));
+                }
+                continue;
+            };
+
+            let Some(conn) = conn_mutex.try_lock_for(std::time::Duration::from_millis(20)) else {
+                let mut state = lock.lock();
+                if state.dirty {
+                    cvar.wait_for(&mut state, std::time::Duration::from_millis(40));
+                }
+                continue;
+            };
+
+            let written = {
+                let _bt = crate::attempts::BusyTimeoutGuard::new(&conn, 0);
+                write_rev_on_conn(&conn, min_rev)
+            };
+
+            match written {
+                Ok(target) => {
+                    #[cfg(target_os = "android")]
+                    let android_snap = db_file_path()
+                        .is_some()
+                        .then(|| crate::rules_snapshot::snapshot_from_conn_at(&conn, crate::trusted_time::now_secs()));
+                    drop(conn);
+                    #[cfg(target_os = "android")]
+                    if let Some(snap) = android_snap {
+                        crate::api::android::sync_android_rules_snapshot_from_snapshot(&snap);
+                    }
+                    let mut state = lock.lock();
+                    if state.db_path == target_path && state.min_rev <= target {
+                        state.dirty = false;
+                    }
+                }
+                Err(e) if crate::attempts::is_sqlite_busy(&e) => {
+                    drop(conn);
+                    let mut state = lock.lock();
+                    if state.dirty {
+                        cvar.wait_for(&mut state, std::time::Duration::from_millis(40));
+                    }
+                }
+                Err(_) => {
+                    drop(conn);
+                    let mut state = lock.lock();
+                    if state.db_path == target_path && state.min_rev <= min_rev {
+                        state.dirty = false;
+                    }
+                }
+            }
+        }
+    }
+
+    fn queue_pending_rev(min_rev: i64, path: Option<std::path::PathBuf>) {
+        REV_FLUSHER_STARTED.call_once(|| {
+            let _ = std::thread::Builder::new()
+                .name("chronos-rev-flusher".into())
+                .spawn(run_rev_flusher);
+        });
+        let (lock, cvar) = pending_rev();
+        let mut state = lock.lock();
+        if state.db_path != path {
+            state.db_path = path;
+            state.min_rev = min_rev;
+        } else {
+            state.min_rev = state.min_rev.max(min_rev);
+        }
+        state.dirty = true;
+        cvar.notify_one();
+    }
+
     let local_next = STATE_REVISION.fetch_add(1, Ordering::SeqCst) + 1;
     let Some(conn_mutex) = try_get_conn() else {
         return local_next;
     };
-    let conn = conn_mutex.lock();
-    let db_curr: i64 = conn
-        .query_row(
-            "SELECT CAST(value AS INTEGER) FROM app_config WHERE key = 'state_revision'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let next = local_next.max(db_curr + 1);
-    STATE_REVISION.store(next, Ordering::SeqCst);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    let _ = conn.execute(
-        "INSERT INTO app_config (key, value, updated_at_utc) VALUES ('state_revision', ?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_utc = excluded.updated_at_utc",
-        (next.to_string(), now),
-    );
-    #[cfg(target_os = "android")]
-    let android_snap = db_file_path()
-        .is_some()
-        .then(|| crate::rules_snapshot::snapshot_from_conn_at(&conn, crate::trusted_time::now_secs()));
-    drop(conn);
-    #[cfg(target_os = "android")]
-    if let Some(snap) = android_snap {
-        crate::api::android::sync_android_rules_snapshot_from_snapshot(&snap);
+    let path = db_file_path();
+    let Some(conn) = conn_mutex.try_lock_for(std::time::Duration::from_millis(50)) else {
+        queue_pending_rev(local_next, path);
+        return local_next;
+    };
+    let res = {
+        let _bt = crate::attempts::BusyTimeoutGuard::new(&conn, 0);
+        write_rev_on_conn(&conn, local_next)
+    };
+    match res {
+        Ok(target) => {
+            #[cfg(target_os = "android")]
+            let android_snap = path
+                .is_some()
+                .then(|| crate::rules_snapshot::snapshot_from_conn_at(&conn, crate::trusted_time::now_secs()));
+            drop(conn);
+            #[cfg(target_os = "android")]
+            if let Some(snap) = android_snap {
+                crate::api::android::sync_android_rules_snapshot_from_snapshot(&snap);
+            }
+            let (lock, _) = pending_rev();
+            let mut state = lock.lock();
+            if state.db_path == path && state.min_rev <= target {
+                state.dirty = false;
+            }
+            target
+        }
+        Err(e) if crate::attempts::is_sqlite_busy(&e) => {
+            drop(conn);
+            queue_pending_rev(local_next, path);
+            local_next
+        }
+        Err(_) => local_next,
     }
-    next
 }
 
 pub fn get_state_revision() -> i64 {
@@ -2728,22 +2883,93 @@ pub fn validate_focus_filters_anti_cheat(
     next: &FocusFilters,
     anti_cheat_active: bool,
 ) -> Result<(), String> {
+    // Exhaustive destructuring (no `..`) so any new FocusFilters field forces an
+    // explicit Anti-Bypass decision at compile time.
+    let FocusFilters {
+        block_shorts: _,
+        grayscale_mode: _,
+        educational_only: _,
+        block_feed: _,
+        block_comments: _,
+        block_notifications: _,
+        yt_block_shorts: cur_yt_shorts,
+        yt_block_playables: cur_yt_playables,
+        yt_educational_mode: cur_yt_edu,
+        yt_block_sidebar: cur_yt_sidebar,
+        yt_block_comments: cur_yt_comments,
+        yt_show_only_enabled: cur_yt_show_only_enabled,
+        yt_show_only_types: ref cur_yt_show_only_types,
+        ig_block_reels: cur_ig_reels,
+        ig_block_feed: cur_ig_feed,
+        ig_block_comments: cur_ig_comments,
+        tt_block_feed: cur_tt_feed,
+        rd_block_feed: cur_rd_feed,
+        rd_block_comments: cur_rd_comments,
+        rd_block_nsfw: cur_rd_nsfw,
+        tw_block_feed: cur_tw_feed,
+        tw_block_trends: cur_tw_trends,
+        tw_block_sensitive: cur_tw_sensitive,
+        li_block_feed: cur_li_feed,
+        global_grayscale: _,
+        global_block_notifications: cur_global_notifications,
+        hud_alpha: _,
+        hud_hide_to_eye: _,
+        hud_scale: _,
+        launcher_filter_enabled: cur_launcher_enabled,
+        launcher_blocked_tags: ref cur_launcher_tags,
+        launcher_blocked_names: ref cur_launcher_names,
+    } = *current;
+
+    let FocusFilters {
+        block_shorts: _,
+        grayscale_mode: _,
+        educational_only: _,
+        block_feed: _,
+        block_comments: _,
+        block_notifications: _,
+        yt_block_shorts: next_yt_shorts,
+        yt_block_playables: next_yt_playables,
+        yt_educational_mode: next_yt_edu,
+        yt_block_sidebar: next_yt_sidebar,
+        yt_block_comments: next_yt_comments,
+        yt_show_only_enabled: next_yt_show_only_enabled,
+        yt_show_only_types: ref next_yt_show_only_types,
+        ig_block_reels: next_ig_reels,
+        ig_block_feed: next_ig_feed,
+        ig_block_comments: next_ig_comments,
+        tt_block_feed: next_tt_feed,
+        rd_block_feed: next_rd_feed,
+        rd_block_comments: next_rd_comments,
+        rd_block_nsfw: next_rd_nsfw,
+        tw_block_feed: next_tw_feed,
+        tw_block_trends: next_tw_trends,
+        tw_block_sensitive: next_tw_sensitive,
+        li_block_feed: next_li_feed,
+        global_grayscale: _,
+        global_block_notifications: next_global_notifications,
+        hud_alpha: _,
+        hud_hide_to_eye: _,
+        hud_scale: _,
+        launcher_filter_enabled: next_launcher_enabled,
+        launcher_blocked_tags: ref next_launcher_tags,
+        launcher_blocked_names: ref next_launcher_names,
+    } = *next;
+
     if !anti_cheat_active {
         return Ok(());
     }
-    if current.launcher_filter_enabled && !next.launcher_filter_enabled {
+    if cur_launcher_enabled && !next_launcher_enabled {
         return Err(
             "Modo Anti-Burla está ativo! Não é possível desativar o filtro de jogos/launchers enquanto o Anti-Burla estiver ligado."
                 .to_string(),
         );
     }
-    let next_tags: std::collections::HashSet<String> = next
-        .launcher_blocked_tags
+    let next_tags: std::collections::HashSet<String> = next_launcher_tags
         .iter()
         .map(|s| crate::steam_api::canonical_tag_to_english(s).trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    for old_tag in &current.launcher_blocked_tags {
+    for old_tag in cur_launcher_tags {
         let key = crate::steam_api::canonical_tag_to_english(old_tag)
             .trim()
             .to_lowercase();
@@ -2753,13 +2979,12 @@ pub fn validate_focus_filters_anti_cheat(
             ));
         }
     }
-    let next_names: std::collections::HashSet<String> = next
-        .launcher_blocked_names
+    let next_names: std::collections::HashSet<String> = next_launcher_names
         .iter()
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    for old_name in &current.launcher_blocked_names {
+    for old_name in cur_launcher_names {
         let key = old_name.trim().to_lowercase();
         if !key.is_empty() && !next_names.contains(&key) {
             return Err(format!(
@@ -2767,37 +2992,47 @@ pub fn validate_focus_filters_anti_cheat(
             ));
         }
     }
-    if current.rd_block_nsfw && !next.rd_block_nsfw {
-        return Err("Modo Anti-Burla está ativo! Não é possível desligar o filtro +18 do Reddit.".to_string());
-    }
-    if current.tw_block_sensitive && !next.tw_block_sensitive {
-        return Err("Modo Anti-Burla está ativo! Não é possível desligar o filtro +18 do X/Twitter.".to_string());
+    let locked_toggles: [(bool, bool, &str); 17] = [
+        (cur_yt_shorts, next_yt_shorts, "Shorts do YouTube"),
+        (cur_yt_playables, next_yt_playables, "Playables do YouTube"),
+        (cur_yt_edu, next_yt_edu, "Modo Educacional do YouTube"),
+        (cur_yt_sidebar, next_yt_sidebar, "Barra Lateral do YouTube"),
+        (cur_yt_comments, next_yt_comments, "Comentários do YouTube"),
+        (cur_ig_reels, next_ig_reels, "Reels do Instagram"),
+        (cur_ig_feed, next_ig_feed, "Feed do Instagram"),
+        (cur_ig_comments, next_ig_comments, "Comentários do Instagram"),
+        (cur_tt_feed, next_tt_feed, "Feed do TikTok"),
+        (cur_li_feed, next_li_feed, "Feed do LinkedIn"),
+        (cur_rd_feed, next_rd_feed, "Feed do Reddit"),
+        (cur_rd_comments, next_rd_comments, "Comentários do Reddit"),
+        (cur_rd_nsfw, next_rd_nsfw, "+18 do Reddit"),
+        (cur_tw_feed, next_tw_feed, "Feed do X/Twitter"),
+        (cur_tw_trends, next_tw_trends, "Tendências do X/Twitter"),
+        (cur_tw_sensitive, next_tw_sensitive, "+18 do X/Twitter"),
+        (cur_global_notifications, next_global_notifications, "Bloquear Notificações"),
+    ];
+    for (was_on, is_on, label) in locked_toggles {
+        if was_on && !is_on {
+            return Err(format!(
+                "Modo Anti-Burla está ativo! Não é possível desligar o filtro {label}."
+            ));
+        }
     }
     // YouTube "mostrar apenas": tightening (removing types) is allowed, loosening is not.
-    if current.yt_show_only_enabled {
-        if !next.yt_show_only_enabled {
+    if cur_yt_show_only_enabled {
+        if !next_yt_show_only_enabled {
             return Err(
                 "Modo Anti-Burla está ativo! Não é possível desligar o 'Mostrar apenas' do YouTube.".to_string(),
             );
         }
         let allowed: std::collections::HashSet<String> =
-            current.yt_show_only_types.iter().map(|t| t.trim().to_lowercase()).collect();
-        if let Some(added) = next
-            .yt_show_only_types
+            cur_yt_show_only_types.iter().map(|t| t.trim().to_lowercase()).collect();
+        if let Some(added) = next_yt_show_only_types
             .iter()
             .find(|t| !allowed.contains(&t.trim().to_lowercase()))
         {
             return Err(format!(
                 "Modo Anti-Burla está ativo! Adicionar o tipo '{added}' ao 'Mostrar apenas' exige desativar o Anti-Burla."
-            ));
-        }
-    }
-    // FILTER-GUARD: disabling the last active filter of a service turns off the guard for that service.
-    for svc in crate::filter_guard::FilterService::ALL {
-        if svc.is_filter_active(current) && !svc.is_filter_active(next) {
-            return Err(format!(
-                "Modo Anti-Burla está ativo! Não é possível desligar o último filtro de {}.",
-                svc.display_name()
             ));
         }
     }
@@ -3192,6 +3427,41 @@ pub fn apply_backup_import_with_attempts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SWARM 23/12 (G-sync): a limpeza dos modelos antigos roda uma vez só; regra do usuário com o
+    /// mesmo nome não pode sumir ao reabrir o app.
+    #[test]
+    fn gsync_user_rule_named_like_old_preset_survives_reopen() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema_on_conn(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, is_blocked_completely, mode, updated_at_utc, target_type, pattern)
+             VALUES ('group_1766000000000_steam', 'Steam & Jogos', 0, 1, 'SELF_CONTROL', 1766000000, 'GROUP', 'steam')",
+            [],
+        )
+        .unwrap();
+        let count = || -> i64 { conn.query_row("SELECT COUNT(*) FROM rules", [], |r| r.get(0)).unwrap() };
+        assert_eq!(count(), 1);
+        init_schema_on_conn(&conn).unwrap();
+        assert_eq!(count(), 1, "a regra do usuário foi apagada ao reabrir");
+    }
+
+    /// Banco antigo (sem a marca) ainda tem os modelos automáticos removidos na 1ª abertura.
+    #[test]
+    fn gsync_old_presets_are_still_removed_once_from_legacy_db() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema_on_conn(&conn).unwrap();
+        conn.execute("DELETE FROM app_config WHERE key = 'legacy_presets_removed'", []).unwrap();
+        conn.execute(
+            "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, mode, updated_at_utc, target_type, pattern)
+             VALUES ('youtube', 'YouTube', 3600, 'SELF_CONTROL', 1, 'SITE', 'youtube.com')",
+            [],
+        )
+        .unwrap();
+        init_schema_on_conn(&conn).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM rules", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
 
     #[test]
     fn ui_style_round_trips() {
@@ -4293,5 +4563,784 @@ mod tests {
         assert_eq!(summary.daily_breakdown_7d[5].date_str, "06/12");
         assert_eq!(stamp, "20261207-2200");
         assert_eq!(hm, "07/12/2026 22:00");
+    }
+
+    mod ab_filter_loosen_tests {
+        use super::*;
+
+        struct FilterKeySpec {
+            name: &'static str,
+            json_key: &'static str,
+            label: &'static str,
+            set: fn(&mut FocusFilters, bool),
+            get: fn(&FocusFilters) -> bool,
+            set_dto: fn(&mut crate::api::simple::FocusFiltersDto, bool),
+        }
+
+        const ALL_FILTER_KEYS: &[FilterKeySpec] = &[
+            FilterKeySpec {
+                name: "yt_block_shorts",
+                json_key: "ytBlockShorts",
+                label: "Shorts do YouTube",
+                set: |f, v| f.yt_block_shorts = v,
+                get: |f| f.yt_block_shorts,
+                set_dto: |d, v| d.yt_block_shorts = v,
+            },
+            FilterKeySpec {
+                name: "yt_block_playables",
+                json_key: "ytBlockPlayables",
+                label: "Playables do YouTube",
+                set: |f, v| f.yt_block_playables = v,
+                get: |f| f.yt_block_playables,
+                set_dto: |d, v| d.yt_block_playables = v,
+            },
+            FilterKeySpec {
+                name: "yt_educational_mode",
+                json_key: "ytEducationalMode",
+                label: "Modo Educacional do YouTube",
+                set: |f, v| f.yt_educational_mode = v,
+                get: |f| f.yt_educational_mode,
+                set_dto: |d, v| d.yt_educational_mode = v,
+            },
+            FilterKeySpec {
+                name: "yt_block_sidebar",
+                json_key: "ytBlockSidebar",
+                label: "Barra Lateral do YouTube",
+                set: |f, v| f.yt_block_sidebar = v,
+                get: |f| f.yt_block_sidebar,
+                set_dto: |d, v| d.yt_block_sidebar = v,
+            },
+            FilterKeySpec {
+                name: "yt_block_comments",
+                json_key: "ytBlockComments",
+                label: "Comentários do YouTube",
+                set: |f, v| f.yt_block_comments = v,
+                get: |f| f.yt_block_comments,
+                set_dto: |d, v| d.yt_block_comments = v,
+            },
+            FilterKeySpec {
+                name: "ig_block_reels",
+                json_key: "igBlockReels",
+                label: "Reels do Instagram",
+                set: |f, v| f.ig_block_reels = v,
+                get: |f| f.ig_block_reels,
+                set_dto: |d, v| d.ig_block_reels = v,
+            },
+            FilterKeySpec {
+                name: "ig_block_feed",
+                json_key: "igBlockFeed",
+                label: "Feed do Instagram",
+                set: |f, v| f.ig_block_feed = v,
+                get: |f| f.ig_block_feed,
+                set_dto: |d, v| d.ig_block_feed = v,
+            },
+            FilterKeySpec {
+                name: "ig_block_comments",
+                json_key: "igBlockComments",
+                label: "Comentários do Instagram",
+                set: |f, v| f.ig_block_comments = v,
+                get: |f| f.ig_block_comments,
+                set_dto: |d, v| d.ig_block_comments = v,
+            },
+            FilterKeySpec {
+                name: "tt_block_feed",
+                json_key: "ttBlockFeed",
+                label: "Feed do TikTok",
+                set: |f, v| f.tt_block_feed = v,
+                get: |f| f.tt_block_feed,
+                set_dto: |d, v| d.tt_block_feed = v,
+            },
+            FilterKeySpec {
+                name: "li_block_feed",
+                json_key: "liBlockFeed",
+                label: "Feed do LinkedIn",
+                set: |f, v| f.li_block_feed = v,
+                get: |f| f.li_block_feed,
+                set_dto: |d, v| d.li_block_feed = v,
+            },
+            FilterKeySpec {
+                name: "rd_block_feed",
+                json_key: "rdBlockFeed",
+                label: "Feed do Reddit",
+                set: |f, v| f.rd_block_feed = v,
+                get: |f| f.rd_block_feed,
+                set_dto: |d, v| d.rd_block_feed = v,
+            },
+            FilterKeySpec {
+                name: "rd_block_comments",
+                json_key: "rdBlockComments",
+                label: "Comentários do Reddit",
+                set: |f, v| f.rd_block_comments = v,
+                get: |f| f.rd_block_comments,
+                set_dto: |d, v| d.rd_block_comments = v,
+            },
+            FilterKeySpec {
+                name: "rd_block_nsfw",
+                json_key: "rdBlockNsfw",
+                label: "+18 do Reddit",
+                set: |f, v| f.rd_block_nsfw = v,
+                get: |f| f.rd_block_nsfw,
+                set_dto: |d, v| d.rd_block_nsfw = v,
+            },
+            FilterKeySpec {
+                name: "tw_block_feed",
+                json_key: "twBlockFeed",
+                label: "Feed do X/Twitter",
+                set: |f, v| f.tw_block_feed = v,
+                get: |f| f.tw_block_feed,
+                set_dto: |d, v| d.tw_block_feed = v,
+            },
+            FilterKeySpec {
+                name: "tw_block_trends",
+                json_key: "twBlockTrends",
+                label: "Tendências do X/Twitter",
+                set: |f, v| f.tw_block_trends = v,
+                get: |f| f.tw_block_trends,
+                set_dto: |d, v| d.tw_block_trends = v,
+            },
+            FilterKeySpec {
+                name: "tw_block_sensitive",
+                json_key: "twBlockSensitive",
+                label: "+18 do X/Twitter",
+                set: |f, v| f.tw_block_sensitive = v,
+                get: |f| f.tw_block_sensitive,
+                set_dto: |d, v| d.tw_block_sensitive = v,
+            },
+            FilterKeySpec {
+                name: "global_block_notifications",
+                json_key: "globalBlockNotifications",
+                label: "Bloquear Notificações",
+                set: |f, v| f.global_block_notifications = v,
+                get: |f| f.global_block_notifications,
+                set_dto: |d, v| d.global_block_notifications = v,
+            },
+        ];
+
+        fn all_protected_on() -> FocusFilters {
+            let mut f = FocusFilters::all_off();
+            for spec in ALL_FILTER_KEYS {
+                (spec.set)(&mut f, true);
+            }
+            f.normalize_legacy();
+            f
+        }
+
+        fn setup_test_db(tag: &str) -> std::path::PathBuf {
+            let dir = make_temp_test_dir(tag);
+            let db_file = dir.join("chronos.db");
+            init_db(db_file.to_str().unwrap()).unwrap();
+            set_primary_language("pt-BR").unwrap();
+            dir
+        }
+
+        #[test]
+        fn ab_fl_01_turn_off_each_key_with_sibling_on_under_ab_is_rejected_and_db_unchanged() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_01");
+            let initial = all_protected_on();
+            assert!(set_focus_filters(&initial));
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            for spec in ALL_FILTER_KEYS {
+                // 1a. db::set_focus_filters_checked
+                let mut candidate = initial.clone();
+                (spec.set)(&mut candidate, false);
+                let res = set_focus_filters_checked(&candidate, true);
+                assert!(
+                    res.is_err(),
+                    "chave {} deveria ser recusada com AB ativo",
+                    spec.name
+                );
+                let err_msg = res.unwrap_err();
+                assert!(
+                    err_msg.contains("Anti-Burla") && err_msg.contains(spec.label),
+                    "mensagem de erro para {} deve citar Anti-Burla e '{}': {err_msg}",
+                    spec.name,
+                    spec.label
+                );
+                assert_ne!(
+                    crate::i18n::tr_msg_in(&err_msg, "en-US"),
+                    err_msg,
+                    "mensagem de {} deve ter tradução",
+                    spec.name
+                );
+                assert!(
+                    (spec.get)(&get_focus_filters()),
+                    "banco mudou após recusa de {} via set_focus_filters_checked",
+                    spec.name
+                );
+
+                // 1b. api::simple::set_focus_filters
+                let mut dto = crate::api::simple::get_focus_filters();
+                (spec.set_dto)(&mut dto, false);
+                let fb = crate::api::simple::set_focus_filters(dto);
+                assert!(
+                    !fb.success && fb.message.contains(spec.label),
+                    "api::simple::set_focus_filters deveria recusar {} citando '{}': {}",
+                    spec.name,
+                    spec.label,
+                    fb.message
+                );
+                assert!(
+                    (spec.get)(&get_focus_filters()),
+                    "banco mudou após recusa de {} via api::simple",
+                    spec.name
+                );
+
+                // 1c. local_api::apply_focus_filters_update
+                let mut obj = serde_json::Map::new();
+                obj.insert(spec.json_key.to_string(), serde_json::json!(false));
+                let (ok, locked, msg, returned) =
+                    crate::local_api::apply_focus_filters_update(&obj);
+                assert!(
+                    !ok && locked && msg.contains(spec.label),
+                    "local_api deveria recusar {} citando '{}' (ok={ok}, locked={locked}, msg={msg})",
+                    spec.name,
+                    spec.label
+                );
+                assert!(
+                    (spec.get)(&returned) && (spec.get)(&get_focus_filters()),
+                    "banco mudou após recusa de {} via local_api",
+                    spec.name
+                );
+            }
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_02_turn_off_each_key_without_ab_is_accepted() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_02");
+
+            for spec in ALL_FILTER_KEYS {
+                let initial = all_protected_on();
+                assert!(set_focus_filters(&initial));
+
+                let mut dto = crate::api::simple::get_focus_filters();
+                (spec.set_dto)(&mut dto, false);
+                let fb = crate::api::simple::set_focus_filters(dto);
+                assert!(fb.success, "sem AB deveria aceitar desligar {}: {}", spec.name, fb.message);
+                assert!(!(spec.get)(&get_focus_filters()), "{} deveria estar desligado", spec.name);
+            }
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_03_turn_on_each_key_under_ab_is_accepted() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_03");
+            assert!(set_focus_filters(&FocusFilters::all_off()));
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            for spec in ALL_FILTER_KEYS {
+                let mut obj = serde_json::Map::new();
+                obj.insert(spec.json_key.to_string(), serde_json::json!(true));
+                let (ok, locked, msg, saved) = crate::local_api::apply_focus_filters_update(&obj);
+                assert!(
+                    ok && !locked,
+                    "ligar {} com AB deveria ser aceito: {msg}",
+                    spec.name
+                );
+                assert!((spec.get)(&saved) && (spec.get)(&get_focus_filters()));
+            }
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_04_loosen_one_and_tighten_another_in_same_request_is_rejected_atomically() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_04");
+            let mut initial = FocusFilters::all_off();
+            initial.yt_block_shorts = true;
+            initial.yt_block_playables = true;
+            initial.yt_block_sidebar = false;
+            assert!(set_focus_filters(&initial));
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            let mut obj = serde_json::Map::new();
+            obj.insert("ytBlockShorts".to_string(), serde_json::json!(false));
+            obj.insert("ytBlockSidebar".to_string(), serde_json::json!(true));
+            let (ok, locked, _, _) = crate::local_api::apply_focus_filters_update(&obj);
+            assert!(!ok && locked);
+
+            let persisted = get_focus_filters();
+            assert!(persisted.yt_block_shorts, "yt_block_shorts deve permanecer ligado");
+            assert!(!persisted.yt_block_sidebar, "yt_block_sidebar não pode ter sido gravado");
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_05_hud_keys_are_free_under_ab() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_05");
+            assert!(set_focus_filters(&all_protected_on()));
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            let mut obj = serde_json::Map::new();
+            obj.insert("hudAlpha".to_string(), serde_json::json!(0.42));
+            obj.insert("hudScale".to_string(), serde_json::json!(1.35));
+            obj.insert("hudHideToEye".to_string(), serde_json::json!(false));
+            let (ok, locked, msg, saved) = crate::local_api::apply_focus_filters_update(&obj);
+            assert!(ok && !locked, "hud_* deve ser livre sob AB: {msg}");
+            assert!((saved.hud_alpha - 0.42).abs() < 1e-6);
+            assert!((saved.hud_scale - 1.35).abs() < 1e-6);
+            assert!(!saved.hud_hide_to_eye);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_06_legacy_fields_do_not_bypass_or_cause_false_refusal() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_06");
+            let mut initial = FocusFilters::all_off();
+            initial.yt_block_shorts = true;
+            initial.yt_block_playables = true;
+            initial.global_block_notifications = true;
+            initial.normalize_legacy();
+            assert!(set_focus_filters(&initial));
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            // 6a. Legacy blockShorts=false without ytBlockShorts does NOT turn off yt_block_shorts and is not falsely refused.
+            let mut only_legacy = serde_json::Map::new();
+            only_legacy.insert("blockShorts".to_string(), serde_json::json!(false));
+            only_legacy.insert("educationalOnly".to_string(), serde_json::json!(false));
+            let (ok, locked, msg, saved) = crate::local_api::apply_focus_filters_update(&only_legacy);
+            assert!(ok && !locked, "legado sozinho não deve recusar falsamente: {msg}");
+            assert!(saved.yt_block_shorts);
+
+            // 6b. Turning off yt_block_shorts while setting legacy block_shorts=true still gets rejected.
+            let mut bypass = initial.clone();
+            bypass.yt_block_shorts = false;
+            bypass.block_shorts = true;
+            assert!(set_focus_filters_checked(&bypass, true).is_err());
+            assert!(get_focus_filters().yt_block_shorts);
+
+            // 6c. Un-normalized current with block_shorts=true vs normalized next does not falsely refuse.
+            let mut unnorm_cur = initial.clone();
+            unnorm_cur.block_shorts = true;
+            unnorm_cur.educational_only = true;
+            unnorm_cur.block_feed = true;
+            unnorm_cur.block_comments = true;
+            assert!(validate_focus_filters_anti_cheat(&unnorm_cur, &initial, true).is_ok());
+
+            // 6d. Legacy blockNotifications=false cannot disable global_block_notifications under AB.
+            let mut legacy_notif = serde_json::Map::new();
+            legacy_notif.insert("blockNotifications".to_string(), serde_json::json!(false));
+            let (ok_n, locked_n, _, _) = crate::local_api::apply_focus_filters_update(&legacy_notif);
+            assert!(!ok_n && locked_n);
+            assert!(get_focus_filters().global_block_notifications);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_07_partial_local_api_request_preserves_omitted_keys() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_07");
+            let mut initial = FocusFilters::all_off();
+            initial.yt_block_shorts = true;
+            initial.ig_block_reels = true;
+            initial.rd_block_nsfw = false;
+            assert!(set_focus_filters(&initial));
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            let mut partial = serde_json::Map::new();
+            partial.insert("rdBlockNsfw".to_string(), serde_json::json!(true));
+            let (ok, locked, msg, saved) = crate::local_api::apply_focus_filters_update(&partial);
+            assert!(ok && !locked, "pedido parcial deveria aceitar: {msg}");
+            assert!(saved.yt_block_shorts);
+            assert!(saved.ig_block_reels);
+            assert!(saved.rd_block_nsfw);
+
+            // Empty or null partial does not turn anything off
+            let mut null_partial = serde_json::Map::new();
+            null_partial.insert("ytBlockShorts".to_string(), serde_json::Value::Null);
+            let (ok2, locked2, msg2, saved2) =
+                crate::local_api::apply_focus_filters_update(&null_partial);
+            assert!(ok2 && !locked2, "chave nula não deve afrouxar nem recusar: {msg2}");
+            assert!(saved2.yt_block_shorts);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_08_looser_backup_import_under_ab_does_not_loosen() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_08");
+            assert!(set_focus_filters(&all_protected_on()));
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            let backup_file = dir.join("looser-backup.json");
+            std::fs::write(
+                &backup_file,
+                serde_json::json!({
+                    "format": "chronos-backup",
+                    "version": 1,
+                    "exported_at_utc": 1700000000,
+                    "rules": [],
+                    "whitelist_groups": [],
+                    "config": {
+                        "focus_filters": serde_json::to_string(&FocusFilters::all_off()).unwrap()
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let res = crate::api::backup::import_settings_from_file(
+                backup_file.to_string_lossy().into_owned(),
+            );
+            assert!(!res.success, "importação com AB ativo deve ser recusada");
+            let persisted = get_focus_filters();
+            for spec in ALL_FILTER_KEYS {
+                assert!((spec.get)(&persisted), "backup não pode afrouxar {}", spec.name);
+            }
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_09_sync_with_looser_peer_under_ab_does_not_loosen_filters_or_rules() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_09");
+            assert!(set_focus_filters(&all_protected_on()));
+            crate::engine::save_rule(
+                "yt_sync",
+                "YouTube",
+                600,
+                "SELF_CONTROL",
+                "SITE",
+                "youtube.com",
+                None,
+                None,
+            )
+            .unwrap();
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            let now = crate::trusted_time::now_secs();
+            let keys_peer = crate::sync::keys::DeviceKeys::generate().unwrap();
+            {
+                let conn = get_conn().lock();
+                crate::sync::merge::register_paired_device(
+                    &conn,
+                    "DEV-PEER",
+                    "Outro PC",
+                    "PEER",
+                    &keys_peer.public_keys(),
+                    now,
+                )
+                .unwrap();
+                let entry = crate::sync::journal::JournalEntry::sign(
+                    &keys_peer,
+                    "DEV-PEER",
+                    1,
+                    crate::sync::journal::GENESIS_PREV_HASH,
+                    now + 10,
+                    true,
+                    crate::sync::journal::JournalPayload::RuleUpsert {
+                        rule: crate::sync::journal::RuleSnapshot {
+                            entity_id: "yt_sync".to_string(),
+                            display_name: "YouTube".to_string(),
+                            daily_quota_seconds: 7200,
+                            is_blocked_completely: false,
+                            mode: "SELF_CONTROL".to_string(),
+                            ratchet_locked_until_utc: None,
+                            updated_at_utc: now + 10,
+                            target_type: "SITE".to_string(),
+                            pattern: Some("youtube.com".to_string()),
+                            weekend_quota_seconds: None,
+                            schedule_json: None,
+                            reason: None,
+                            icon: None,
+                            device_scope: None,
+                            scope_seen: Default::default(),
+                        },
+                    },
+                )
+                .unwrap();
+                let batch = crate::sync::packet::SyncBatch::new("DEV-PEER", 1, vec![entry]).unwrap();
+                let report = crate::sync::merge::apply_remote_batch(&conn, &batch, now + 10).unwrap();
+                assert_eq!(report.rules_rejected, 1);
+            }
+
+            let persisted = get_focus_filters();
+            for spec in ALL_FILTER_KEYS {
+                assert!((spec.get)(&persisted), "sync não pode afrouxar {}", spec.name);
+            }
+            let r = crate::engine::get_all_rules()
+                .into_iter()
+                .find(|r| r.entity_id == "yt_sync")
+                .unwrap();
+            assert_eq!(r.daily_quota_seconds, 600);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_10_save_unchanged_under_ab_is_accepted() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_10");
+            let initial = all_protected_on();
+            assert!(set_focus_filters(&initial));
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            assert!(set_focus_filters_checked(&initial, true).is_ok());
+            let dto = crate::api::simple::get_focus_filters();
+            let fb = crate::api::simple::set_focus_filters(dto);
+            assert!(fb.success, "salvar sem mudar nada deve aceitar: {}", fb.message);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_11_expired_ab_allows_turning_off_filters() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_11");
+            assert!(set_focus_filters(&all_protected_on()));
+
+            let now = crate::trusted_time::now_secs();
+            set_config("anti_cheat_mode", "NUKE").unwrap();
+            set_config("anti_cheat_nuke_until_utc", &(now - 10).to_string()).unwrap();
+            assert!(!crate::engine::get_anti_cheat_state().is_active);
+
+            let mut obj = serde_json::Map::new();
+            obj.insert("ytBlockShorts".to_string(), serde_json::json!(false));
+            let (ok, locked, msg, saved) = crate::local_api::apply_focus_filters_update(&obj);
+            assert!(ok && !locked, "AB expirado deve aceitar: {msg}");
+            assert!(!saved.yt_block_shorts);
+
+            let mut dto = crate::api::simple::get_focus_filters();
+            dto.ig_block_reels = false;
+            let fb = crate::api::simple::set_focus_filters(dto);
+            assert!(fb.success, "AB expirado deve aceitar via simple API: {}", fb.message);
+            assert!(!get_focus_filters().ig_block_reels);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn ab_fl_12_parental_guardian_flow_unchanged() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = setup_test_db("ab_fl_12");
+            assert!(set_focus_filters(&all_protected_on()));
+
+            let now = crate::trusted_time::now_secs();
+            {
+                let conn = get_conn().lock();
+                let hash = crate::sync::auth::hash_guardian_password("senha-pai").unwrap();
+                crate::sync::auth::store_guardian_password_hash(&conn, &hash, now).unwrap();
+            }
+            set_config("app_mode", "PARENTAL").unwrap();
+            set_config("device_role", "CHILD").unwrap();
+            crate::engine::enable_anti_cheat("CHALLENGE", None).unwrap();
+
+            // Under AB, child cannot loosen filter
+            let mut dto = crate::api::simple::get_focus_filters();
+            dto.yt_block_shorts = false;
+            assert!(!crate::api::simple::set_focus_filters(dto).success);
+            assert!(get_focus_filters().yt_block_shorts);
+
+            // Challenge alone does not unlock in parental mode; guardian password does
+            let challenge = crate::engine::current_challenge_text();
+            assert!(crate::engine::disable_anti_cheat(&challenge).is_err());
+            crate::engine::disable_anti_cheat_with_guardian("senha-pai").unwrap();
+            assert!(!crate::engine::get_anti_cheat_state().is_active);
+
+            // After guardian unlocks AB, loosening succeeds
+            let mut dto2 = crate::api::simple::get_focus_filters();
+            dto2.yt_block_shorts = false;
+            let fb = crate::api::simple::set_focus_filters(dto2);
+            assert!(fb.success, "após desbloqueio do responsável deve aceitar: {}", fb.message);
+            assert!(!get_focus_filters().yt_block_shorts);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    mod db_lock_state_revision_tests {
+        use super::*;
+        use std::time::{Duration, Instant};
+
+        fn init_rev_db(tag: &str) -> std::path::PathBuf {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let db_file = std::env::temp_dir().join(format!("chronos_db_rev_{tag}_{nanos}.db"));
+            let _ = std::fs::remove_file(&db_file);
+            init_db(db_file.to_str().unwrap()).unwrap();
+            db_file
+        }
+
+        fn read_db_state_rev() -> i64 {
+            get_conn()
+                .lock()
+                .query_row(
+                    "SELECT CAST(value AS INTEGER) FROM app_config WHERE key = 'state_revision'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0)
+        }
+
+        fn lock_writes(db_file: &std::path::Path) -> Connection {
+            let ext = Connection::open(db_file).unwrap();
+            ext.execute_batch(
+                "BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('ext_lock', '1', 1);",
+            )
+            .unwrap();
+            ext
+        }
+
+        #[test]
+        fn db_lock_bump_state_revision_uninitialized_db_advances_memory() {
+            let _absent = DbAbsentGuard::new();
+            let before = STATE_REVISION.load(Ordering::SeqCst);
+            let t0 = Instant::now();
+            let r = bump_state_revision();
+            assert!(t0.elapsed() < Duration::from_millis(100));
+            assert!(r > before);
+            assert!(STATE_REVISION.load(Ordering::SeqCst) >= r);
+        }
+
+        #[test]
+        fn db_lock_bump_state_revision_does_not_block_and_flushes_after_6s_lock() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let db_file = init_rev_db("locked_6s");
+            let r0 = bump_state_revision();
+
+            let ext = lock_writes(&db_file);
+            let (hold, (elapsed, rev)) = crate::attempts::lock_probe::max_conn_wait_while(|| {
+                let s = Instant::now();
+                let r = bump_state_revision();
+                (s.elapsed(), r)
+            });
+            assert!(hold < Duration::from_millis(500), "segurou conexao por {hold:?}");
+            assert!(elapsed < Duration::from_millis(500), "demorou {elapsed:?}");
+            assert!(rev > r0, "revisao em memoria devia avancar: r0={r0} rev={rev}");
+            assert!(STATE_REVISION.load(Ordering::SeqCst) >= rev);
+
+            std::thread::sleep(Duration::from_secs(6));
+            ext.execute_batch("ROLLBACK;").unwrap();
+            drop(ext);
+
+            let dl = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < dl {
+                if read_db_state_rev() >= rev {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(
+                read_db_state_rev() >= rev,
+                "revisao pendente devia gravar apos liberar o banco (db={}, esperado>={rev})",
+                read_db_state_rev()
+            );
+            crate::attempts::lock_probe::assert_busy_timeout_restored();
+            let _ = std::fs::remove_file(db_file);
+        }
+
+        #[test]
+        fn db_lock_bump_state_revision_never_decreases_when_other_process_has_higher() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let db_file = init_rev_db("higher");
+            let r0 = bump_state_revision();
+            let higher = r0 + 500;
+
+            // Outro processo grava revisao maior durante a trava e faz commit ao liberar.
+            let ext = Connection::open(&db_file).unwrap();
+            ext.execute_batch(&format!(
+                "BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('state_revision', '{higher}', 1);"
+            ))
+            .unwrap();
+
+            let (hold, (elapsed, _)) = crate::attempts::lock_probe::max_conn_wait_while(|| {
+                let s = Instant::now();
+                let r = bump_state_revision();
+                (s.elapsed(), r)
+            });
+            assert!(hold < Duration::from_millis(500), "segurou conexao por {hold:?}");
+            assert!(elapsed < Duration::from_millis(500), "demorou {elapsed:?}");
+
+            ext.execute_batch("COMMIT;").unwrap();
+
+            let dl = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < dl {
+                if read_db_state_rev() > higher {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let db_after_flush = read_db_state_rev();
+            assert!(
+                db_after_flush > higher,
+                "valor gravado nao pode diminuir nem perder bump pendente: db={db_after_flush} higher={higher}"
+            );
+
+            // Mesmo com outro processo gravando ainda maior com o banco livre, nunca diminui.
+            let much_higher = db_after_flush + 1000;
+            ext.execute(
+                "INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('state_revision', ?1, 1)",
+                [much_higher.to_string()],
+            )
+            .unwrap();
+            let r_next = bump_state_revision();
+            assert!(r_next > much_higher);
+            assert!(read_db_state_rev() > much_higher);
+            crate::attempts::lock_probe::assert_busy_timeout_restored();
+            let _ = std::fs::remove_file(db_file);
+        }
+
+        #[test]
+        fn db_lock_bump_state_revision_two_threads_concurrently_never_decrease() {
+            let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let db_file = init_rev_db("threads");
+            let r0 = bump_state_revision();
+            let ext = lock_writes(&db_file);
+
+            let barrier = std::sync::Barrier::new(2);
+            let b_ref = &barrier;
+            let (r1, r2, e1, e2) = std::thread::scope(|s| {
+                let h1 = s.spawn(move || {
+                    b_ref.wait();
+                    let t = Instant::now();
+                    let r = bump_state_revision();
+                    (r, t.elapsed())
+                });
+                let h2 = s.spawn(move || {
+                    b_ref.wait();
+                    let t = Instant::now();
+                    let r = bump_state_revision();
+                    (r, t.elapsed())
+                });
+                let (r1, e1) = h1.join().unwrap();
+                let (r2, e2) = h2.join().unwrap();
+                (r1, r2, e1, e2)
+            });
+
+            assert!(e1 < Duration::from_millis(500), "thread 1 demorou {e1:?}");
+            assert!(e2 < Duration::from_millis(500), "thread 2 demorou {e2:?}");
+            assert_ne!(r1, r2);
+            let max_r = r1.max(r2);
+            assert!(max_r > r0);
+            assert!(STATE_REVISION.load(Ordering::SeqCst) >= max_r);
+
+            ext.execute_batch("ROLLBACK;").unwrap();
+            let dl = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < dl {
+                if read_db_state_rev() >= max_r {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(read_db_state_rev() >= max_r);
+            crate::attempts::lock_probe::assert_busy_timeout_restored();
+            let _ = std::fs::remove_file(db_file);
+        }
     }
 }

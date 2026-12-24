@@ -906,7 +906,7 @@
         rule.consumedSeconds !== undefined
           ? Math.max(0, Math.floor(rule.consumedSeconds || 0) + (serverRem - rem))
           : Math.max(0, totalQuota - rem);
-      const isBlocked = !!rule.isBlocked || rem <= 0;
+      const isBlocked = isRuleBlocked(rule);
       const isWarn = !isBlocked && rem <= 300;
       const pct = totalQuota > 0 ? Math.min(100, Math.max(0, (consumed / totalQuota) * 100)) : isBlocked ? 100 : 0;
 
@@ -984,6 +984,12 @@
       return result;
     }
 
+    // Same decision as background.js: the server's isBlocked wins over the time left.
+    function isRuleBlocked(rule) {
+      if (typeof rule.isBlocked === "boolean") return rule.isBlocked;
+      return rule.remainingSeconds !== undefined && rule.remainingSeconds <= 0;
+    }
+
     function renderSitesList(sites) {
       if (!sitesContainerEl) return;
       sitesContainerEl.textContent = "";
@@ -1015,7 +1021,7 @@
         left.appendChild(name);
         left.appendChild(pat);
 
-        const isBlocked = !!s.isBlocked || (s.remainingSeconds !== undefined && s.remainingSeconds <= 0);
+        const isBlocked = isRuleBlocked(s);
         const badge = document.createElement("span");
         badge.className = "c-site-badge " + (isBlocked ? "is-blocked" : "is-ok");
         badge.textContent = isBlocked ? "BLOQUEADO" : formatTime(s.remainingSeconds);

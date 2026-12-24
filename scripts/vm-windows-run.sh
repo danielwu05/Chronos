@@ -23,10 +23,29 @@ send_source_to_vm() {
       -cf - . | ssh "${ssh_opts[@]}" "$user@$host" "tar -xf - -C \"$dest_dir\""
 }
 
+send_dev_extensions_to_vm() {
+  local user="$1"
+  local host="$2"
+  local vm_ext_dir="$3"
+  local ssh_key="$4"
+  local build_mode="$5"
+  local script_dir="$6"
+  local ssh_opts=(-i "$ssh_key" -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=5)
+
+  local tmp_ext
+  tmp_ext="$(mktemp -d)"
+  trap 'rm -rf "$tmp_ext"' RETURN
+
+  "$script_dir/qa/prep-dev-extension.sh" --mode "$build_mode" "$tmp_ext"
+  ssh "${ssh_opts[@]}" "$user@$host" "(if exist \"$vm_ext_dir\" rmdir /s /q \"$vm_ext_dir\") & mkdir \"$vm_ext_dir\""
+  tar -cf - -C "$tmp_ext" . | ssh "${ssh_opts[@]}" "$user@$host" "tar -xf - -C \"$vm_ext_dir\""
+}
+
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 DOMAIN="chronos-win11"
 DRY_RUN=false
 PROFILE=false
+RELEASE=false
 
 for arg in "$@"; do
   case "$arg" in
@@ -36,9 +55,13 @@ for arg in "$@"; do
     --profile)
       PROFILE=true
       ;;
+    --release)
+      RELEASE=true
+      ;;
     -h|--help)
-      echo "Uso: $0 [win10|win11] [--profile] [--dry-run]"
+      echo "Uso: $0 [win10|win11] [--profile|--release] [--dry-run]"
       echo "  --profile  Compila e executa em modo Profile (padrão: Debug)"
+      echo "  --release  Compila e executa em modo Release (sem cópia dev da extensão)"
       echo "Exemplo: $0 win11"
       echo "         $0 win10 --profile"
       echo "         $0 --profile --dry-run"
@@ -69,18 +92,27 @@ fi
 VM_USER="${VM_USER:-User}"
 VM_HOST="${VM_HOST:-}"
 VM_SRC_DIR="${VM_SRC_DIR:-C:\\chronos-src}"
+VM_DEV_EXT_DIR="${VM_DEV_EXT_DIR:-C:\\chronos-dev-ext}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519}"
 
-if [ "$PROFILE" = true ]; then
+if [ "$RELEASE" = true ]; then
+  BUILD_MODE="Release"
+  BUILD_CMD="flutter build windows --release --no-tree-shake-icons"
+  RUNNER_SUBDIR="Release"
+  TASK_NAME="ChronosRelRun"
+  USE_DEV_EXT=false
+elif [ "$PROFILE" = true ]; then
   BUILD_MODE="Profile"
   BUILD_CMD="flutter build windows --profile --no-tree-shake-icons"
   RUNNER_SUBDIR="Profile"
   TASK_NAME="ChronosProfRun"
+  USE_DEV_EXT=true
 else
   BUILD_MODE="Debug"
   BUILD_CMD="flutter build windows --debug"
   RUNNER_SUBDIR="Debug"
   TASK_NAME="ChronosDevRun"
+  USE_DEV_EXT=true
 fi
 
 if [ "$DRY_RUN" = true ]; then
@@ -91,6 +123,9 @@ if [ "$DRY_RUN" = true ]; then
   echo "  VM_USER: $VM_USER"
   echo "  VM_HOST: ${VM_HOST:-[descoberta automática via virsh domifaddr]}"
   echo "  VM_SRC_DIR: $VM_SRC_DIR"
+  if [ "$USE_DEV_EXT" = true ]; then
+    echo "  VM_DEV_EXT_DIR: $VM_DEV_EXT_DIR"
+  fi
   echo "  SSH_KEY: $SSH_KEY"
   echo "[1/6] Verificar estado da VM '$DOMAIN' em qemu:///system. Se 'shut off', executar:"
   echo "      virsh -c qemu:///system start $DOMAIN"
@@ -99,6 +134,12 @@ if [ "$DRY_RUN" = true ]; then
   echo "[3/6] Resolver IP (${VM_HOST:-virsh -c qemu:///system domifaddr $DOMAIN --source arp}) e aguardar porta 22 (SSH) responder (timeout 240s)"
   echo "[4/6] Enviar código-fonte atualizado via tar streaming:"
   echo "      tar --exclude=\"build\" --exclude=\"rust/target\" --exclude=\".dart_tool\" --exclude=\"dist\" --exclude=\".git\" --exclude=\"android/.gradle\" -cf - . | ssh -i $SSH_KEY $VM_USER@<IP> \"tar -xf - -C $VM_SRC_DIR\""
+  if [ "$USE_DEV_EXT" = true ]; then
+    echo "      + Gerar e enviar cópia DEV das extensões (Chrome e Firefox, portas 5545/5546) para:"
+    echo "        Chrome/Edge: $VM_DEV_EXT_DIR\\chrome"
+    echo "        Firefox:     $VM_DEV_EXT_DIR\\firefox"
+    echo "        msedge.exe --load-extension=$VM_DEV_EXT_DIR\\chrome"
+  fi
   echo "[5/6] Compilar Chronos dentro da VM via SSH:"
   echo "      ssh -i $SSH_KEY $VM_USER@<IP> \"cd /d $VM_SRC_DIR && flutter pub get && $BUILD_CMD\""
   echo "      (se falhar, exibe as últimas 40 linhas do log)"
@@ -169,6 +210,11 @@ echo "Conexão SSH estabelecida com sucesso ($VM_USER@$VM_HOST)."
 echo "Enviando código-fonte via tar streaming..."
 send_source_to_vm "$VM_USER" "$VM_HOST" "$VM_SRC_DIR" "$SSH_KEY"
 
+if [ "$USE_DEV_EXT" = true ]; then
+  echo "Enviando cópia DEV das extensões (5545/5546) para $VM_DEV_EXT_DIR..."
+  send_dev_extensions_to_vm "$VM_USER" "$VM_HOST" "$VM_DEV_EXT_DIR" "$SSH_KEY" "$BUILD_MODE" "$SCRIPT_DIR"
+fi
+
 # Encerra o app antes de compilar: com ele aberto, o passo INSTALL não consegue sobrescrever a DLL.
 echo "Encerrando instâncias anteriores do Chronos na VM..."
 ssh "${SSH_OPTS[@]}" "$VM_USER@$VM_HOST" "taskkill /F /IM chronos_app.exe 2>nul || exit /b 0"
@@ -205,6 +251,11 @@ echo "Domínio: $DOMAIN"
 echo "Host: $VM_HOST"
 echo "Usuário: $VM_USER"
 echo "Executável: $EXE_PATH"
+if [ "$USE_DEV_EXT" = true ]; then
+  echo "Extensão DEV (Chrome/Edge): $VM_DEV_EXT_DIR\\chrome"
+  echo "Extensão DEV (Firefox):     $VM_DEV_EXT_DIR\\firefox"
+  echo "Carregar no Edge: msedge.exe --load-extension=$VM_DEV_EXT_DIR\\chrome"
+fi
 echo "Console gráfico ativo no virt-viewer."
 echo "=========================================================="
 fi

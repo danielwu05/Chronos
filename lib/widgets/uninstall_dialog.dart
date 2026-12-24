@@ -32,6 +32,8 @@ Future<void> showUninstallDialog(
   @visibleForTesting Future<ActionFeedback> Function()? verifyAndUninstallOverride,
   @visibleForTesting Future<bool> Function()? launchWindowsUninstallerOverride,
   @visibleForTesting WindowsPlatformServices? windowsServicesOverride,
+  @visibleForTesting String? dataDirOverride,
+  @visibleForTesting String? dbPathOverride,
 }) async {
   final isWindows =
       isWindowsOverride ?? ChronosGuardService.isWindows;
@@ -133,21 +135,42 @@ Future<void> showUninstallDialog(
                       return;
                     }
 
-                    if (deleteData && chronosDbPath.isNotEmpty) {
+                    final effectiveDbPath = dbPathOverride ?? chronosDbPath;
+                    final effectiveDataDir = dataDirOverride ?? ChronosProfile.dataDir;
+                    final markerPath = dataDirOverride != null
+                        ? '${dataDirOverride.replaceAll(RegExp(r'[\\/]+$'), '')}${Platform.pathSeparator}.uninstalling'
+                        : AppLifecycleService.uninstallingMarker;
+                    if (deleteData && effectiveDbPath.isNotEmpty) {
                       for (final suffix in const ['', '-wal', '-shm', '-journal']) {
                         try {
-                          final f = File('$chronosDbPath$suffix');
+                          final f = File('$effectiveDbPath$suffix');
                           if (f.existsSync()) f.deleteSync();
                         } catch (_) {}
                       }
                       try {
-                        final dir = Directory(ChronosProfile.dataDir);
+                        final dir = Directory(effectiveDataDir);
                         if (dir.existsSync()) dir.deleteSync(recursive: true);
                       } catch (_) {}
                     }
 
+                    // Prevent the Windows Guard service from relaunching Chronos while the
+                    // Inno uninstaller runs if user data (and app.json) were kept.
+                    var wroteUninstallingMarker = false;
+                    try {
+                      if (Directory(effectiveDataDir).existsSync()) {
+                        File(markerPath).writeAsStringSync(DateTime.now().toIso8601String());
+                        wroteUninstallingMarker = true;
+                      }
+                    } catch (_) {}
+
                     final launchedUninstaller =
                         await (launchWindowsUninstallerOverride ?? _launchWindowsInnoUninstaller)();
+                    if (!launchedUninstaller && wroteUninstallingMarker) {
+                      try {
+                        final f = File(markerPath);
+                        if (f.existsSync()) f.deleteSync();
+                      } catch (_) {}
+                    }
                     if (!ctx.mounted) return;
                     Navigator.pop(ctx);
                     if (launchedUninstaller) {

@@ -1017,6 +1017,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Filter on, but nothing is blocking: turn on the adult sites list, SafeSearch or DNS.';
 
   @override
+  String get filtroLigadoMasNadaEstaBloqueandoWindows =>
+      'Filtro ligado, mas nada está bloqueando: ligue a lista de sites adultos ou o SafeSearch.';
+
+  @override
   String get listaDeSitesAdultos => 'Adult sites list';
 
   @override
@@ -1048,6 +1052,17 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get usaUmDnsFamiliaEmTodo =>
       'Uses a family DNS across the system: covers every browser and app. Applied by Chronos Guard (turning it off asks for the admin password).';
+
+  @override
+  String get dnsFamiliaIndisponivelWindows =>
+      'Ainda não disponível no Windows: o DNS deste computador não é alterado.';
+
+  @override
+  String get dnsFamiliaSalvaSemEfeitoWindows =>
+      'Esta opção está salva como ligada, mas não protege este computador.';
+
+  @override
+  String get dnsFamiliaDesligarOpcaoSalva => 'Desligar opção salva';
 
   @override
   String get servicoDeDnsFamilia => 'Family DNS service';
@@ -2685,6 +2700,24 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String voceEstaNaVersaoP0BaixeNaPagina(Object p0) {
+    return 'Você está na versão $p0. Para atualizar, baixe o instalador na página da versão nova.';
+  }
+
+  @override
+  String get abrirPaginaDaVersao => 'Abrir página da versão';
+
+  @override
+  String navegadorNaoAbriuUseOEnderecoP0(Object p0) {
+    return 'Não foi possível abrir o navegador. Use este endereço: $p0';
+  }
+
+  @override
+  String naoDeuParaConfirmarVersaoNovaP0(Object p0) {
+    return 'Não foi possível confirmar se há uma versão nova. Você está na versão $p0. Tente de novo mais tarde.';
+  }
+
+  @override
   String falhaNaAtualizacaoP0(Object p0) {
     return 'Update failed: $p0';
   }
@@ -2828,6 +2861,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String contaSemAdministrador(String user) {
     return 'The account \"$user\" is already not an administrator: it can\'t remove Chronos.';
   }
+
+  @override
+  String get contaDaCriancaTitulo => 'Conta da criança';
+
+  @override
+  String get contaDaCriancaNaoVerificadaWindows =>
+      'Não verificado no Windows. O Chronos ainda não confere aqui se esta conta é administradora.';
 
   @override
   String get protegerEstaConta => 'Protect this account';
@@ -4476,6 +4516,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Removes the link on both devices and rotates the group key.';
 
   @override
+  String get desparearFilhoConfirmarDesc =>
+      'Desfaz só o seu vínculo com este aparelho. Se houver outro responsável, ele continua cuidando. Quando o último sair, o aparelho fica livre: o Anti-Burla desliga e as regras ficam, mas podem ser editadas.';
+
+  @override
   String get definidaPeloResponsavel => 'Set by the guardian';
 
   @override
@@ -5565,4 +5609,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get erroNomeRegraDuplicado => 'Já existe outra regra com esse nome.';
+
+  @override
+  String get acessibilidadeDesligadaFaixa =>
+      'O bloqueio de apps não está funcionando: a Acessibilidade do Chronos está desligada.';
+
+  @override
+  String get acessibilidadeLigar => 'Ligar';
 }

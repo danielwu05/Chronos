@@ -594,6 +594,8 @@ void main() {
 
     testWidgets('showUninstallDialog on Windows shows Windows copy and cleans guard via mocked pipe',
         (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('chronos_unins_existing_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
       final pipe = _FakeWindowsGuardPipe()
         ..hostsActive = true
         ..hostsCount = 2
@@ -609,6 +611,8 @@ void main() {
                 context,
                 isWindowsOverride: true,
                 windowsServicesOverride: pipe.services,
+                dataDirOverride: tmp.path,
+                dbPathOverride: '${tmp.path}/chronos.db',
                 getAntiCheatStateOverride: () async => const AntiCheatStateDto(
                   isActive: false,
                   mode: 'OFF',
@@ -641,6 +645,290 @@ void main() {
         pipe.requests.map((r) => r['cmd']).toList(),
         ['apply_hosts', 'apply_firefox_policy', 'apply_store_extensions', 'set_incognito', 'set_guest'],
       );
+    });
+
+    testWidgets('showUninstallDialog Windows mantendo dados grava .uninstalling antes do desinstalador',
+        (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('chronos_unins_keep_');
+      try {
+        final dataDir = Directory('${tmp.path}/data')..createSync(recursive: true);
+        File('${dataDir.path}/app.json').writeAsStringSync('{"pid":1}');
+        final marker = File('${dataDir.path}/.uninstalling');
+        var markerExistedWhenLaunched = false;
+        String? markerContentWhenLaunched;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showUninstallDialog(
+                  context,
+                  isWindowsOverride: true,
+                  dataDirOverride: dataDir.path,
+                  dbPathOverride: '${dataDir.path}/chronos.db',
+                  getAntiCheatStateOverride: () async => const AntiCheatStateDto(
+                    isActive: false,
+                    mode: 'OFF',
+                    nukeRemainingSeconds: 0,
+                    challengeText: '',
+                  ),
+                  verifyAndUninstallOverride: () async =>
+                      const ActionFeedback(success: true, message: 'ok'),
+                  launchWindowsUninstallerOverride: () async {
+                    markerExistedWhenLaunched = marker.existsSync();
+                    if (markerExistedWhenLaunched) {
+                      markerContentWhenLaunched = marker.readAsStringSync();
+                    }
+                    return true;
+                  },
+                ),
+                child: const Text('uninstall_btn'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('uninstall_btn'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(tr.desinstalar));
+        await tester.pumpAndSettle();
+
+        expect(markerExistedWhenLaunched, isTrue);
+        expect(DateTime.tryParse(markerContentWhenLaunched ?? ''), isNotNull);
+        expect(marker.existsSync(), isTrue);
+      } finally {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+
+    testWidgets('showUninstallDialog Windows apagando dados remove pasta e nao recria para .uninstalling',
+        (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('chronos_unins_del_');
+      try {
+        final dataDir = Directory('${tmp.path}/data')..createSync(recursive: true);
+        File('${dataDir.path}/app.json').writeAsStringSync('{"pid":1}');
+        final dbFile = File('${tmp.path}/chronos.db')..writeAsStringSync('db');
+        var dataDirExistedWhenLaunched = true;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showUninstallDialog(
+                  context,
+                  isWindowsOverride: true,
+                  dataDirOverride: dataDir.path,
+                  dbPathOverride: dbFile.path,
+                  getAntiCheatStateOverride: () async => const AntiCheatStateDto(
+                    isActive: false,
+                    mode: 'OFF',
+                    nukeRemainingSeconds: 0,
+                    challengeText: '',
+                  ),
+                  verifyAndUninstallOverride: () async =>
+                      const ActionFeedback(success: true, message: 'ok'),
+                  launchWindowsUninstallerOverride: () async {
+                    dataDirExistedWhenLaunched = dataDir.existsSync();
+                    return true;
+                  },
+                ),
+                child: const Text('uninstall_btn'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('uninstall_btn'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(tr.apagarTambemMeusDados));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(tr.desinstalar));
+        await tester.pumpAndSettle();
+
+        expect(dbFile.existsSync(), isFalse);
+        expect(dataDirExistedWhenLaunched, isFalse);
+        expect(dataDir.existsSync(), isFalse);
+      } finally {
+        if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+      }
+    });
+
+    testWidgets('showUninstallDialog Windows desinstalador falhou apaga .uninstalling',
+        (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('chronos_unins_fail_');
+      try {
+        final dataDir = Directory('${tmp.path}/data')..createSync(recursive: true);
+        File('${dataDir.path}/app.json').writeAsStringSync('{"pid":1}');
+        final marker = File('${dataDir.path}/.uninstalling');
+        var markerExistedWhenLaunched = false;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showUninstallDialog(
+                  context,
+                  isWindowsOverride: true,
+                  dataDirOverride: dataDir.path,
+                  dbPathOverride: '${dataDir.path}/chronos.db',
+                  getAntiCheatStateOverride: () async => const AntiCheatStateDto(
+                    isActive: false,
+                    mode: 'OFF',
+                    nukeRemainingSeconds: 0,
+                    challengeText: '',
+                  ),
+                  verifyAndUninstallOverride: () async =>
+                      const ActionFeedback(success: true, message: 'ok'),
+                  launchWindowsUninstallerOverride: () async {
+                    markerExistedWhenLaunched = marker.existsSync();
+                    return false;
+                  },
+                ),
+                child: const Text('uninstall_btn'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('uninstall_btn'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(tr.desinstalar));
+        await tester.pumpAndSettle();
+
+        expect(markerExistedWhenLaunched, isTrue);
+        expect(marker.existsSync(), isFalse);
+      } finally {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+
+    testWidgets('showUninstallDialog Windows com AB ligado nao grava .uninstalling nem chama desinstalador',
+        (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('chronos_unins_ab_');
+      try {
+        final dataDir = Directory('${tmp.path}/data')..createSync(recursive: true);
+        File('${dataDir.path}/app.json').writeAsStringSync('{"pid":1}');
+        final marker = File('${dataDir.path}/.uninstalling');
+        var launched = false;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showUninstallDialog(
+                  context,
+                  isWindowsOverride: true,
+                  dataDirOverride: dataDir.path,
+                  dbPathOverride: '${dataDir.path}/chronos.db',
+                  getAntiCheatStateOverride: () async => const AntiCheatStateDto(
+                    isActive: false,
+                    mode: 'OFF',
+                    nukeRemainingSeconds: 0,
+                    challengeText: '',
+                  ),
+                  verifyAndUninstallOverride: () async =>
+                      const ActionFeedback(success: false, message: 'AB ativo'),
+                  launchWindowsUninstallerOverride: () async {
+                    launched = true;
+                    return true;
+                  },
+                ),
+                child: const Text('uninstall_btn'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('uninstall_btn'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(tr.desinstalar));
+        await tester.pumpAndSettle();
+
+        expect(launched, isFalse);
+        expect(marker.existsSync(), isFalse);
+        expect(find.text('AB ativo'), findsOneWidget);
+        await tester.tap(find.text(tr.cancelar));
+        await tester.pumpAndSettle();
+
+        // Also cover getAntiCheatState reporting active before confirmation dialog opens.
+        await tester.pumpWidget(
+          _wrapApp(
+            Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showUninstallDialog(
+                  context,
+                  isWindowsOverride: true,
+                  dataDirOverride: dataDir.path,
+                  dbPathOverride: '${dataDir.path}/chronos.db',
+                  getAntiCheatStateOverride: () async => const AntiCheatStateDto(
+                    isActive: true,
+                    mode: 'CHALLENGE',
+                    nukeRemainingSeconds: 0,
+                    challengeText: '',
+                  ),
+                  launchWindowsUninstallerOverride: () async {
+                    launched = true;
+                    return true;
+                  },
+                ),
+                child: const Text('uninstall_btn_active'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('uninstall_btn_active'));
+        await tester.pumpAndSettle();
+
+        expect(find.text(tr.naoEPossivelDesinstalar), findsOneWidget);
+        expect(launched, isFalse);
+        expect(marker.existsSync(), isFalse);
+      } finally {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+
+    testWidgets('showUninstallDialog Windows pasta sem permissao nao impede desinstalacao',
+        (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('chronos_unins_perm_');
+      final dataDir = Directory('${tmp.path}/data')..createSync(recursive: true);
+      try {
+        File('${dataDir.path}/app.json').writeAsStringSync('{"pid":1}');
+        Process.runSync('chmod', ['0555', dataDir.path]);
+        var launched = false;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showUninstallDialog(
+                  context,
+                  isWindowsOverride: true,
+                  dataDirOverride: dataDir.path,
+                  dbPathOverride: '${dataDir.path}/chronos.db',
+                  getAntiCheatStateOverride: () async => const AntiCheatStateDto(
+                    isActive: false,
+                    mode: 'OFF',
+                    nukeRemainingSeconds: 0,
+                    challengeText: '',
+                  ),
+                  verifyAndUninstallOverride: () async =>
+                      const ActionFeedback(success: true, message: 'ok'),
+                  launchWindowsUninstallerOverride: () async {
+                    launched = true;
+                    return true;
+                  },
+                ),
+                child: const Text('uninstall_btn'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('uninstall_btn'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(tr.desinstalar));
+        await tester.pumpAndSettle();
+
+        expect(launched, isTrue);
+      } finally {
+        Process.runSync('chmod', ['0755', dataDir.path]);
+        tmp.deleteSync(recursive: true);
+      }
     });
 
     testWidgets('ManualBrowserFallbackTile & runUnifiedBrowserSetupFlow adapt for Windows without sudo/polkit',

@@ -960,12 +960,12 @@ pub fn protection_state_outside_db() -> String {
     if is_in_guard_process() {
         return protection_state_in_guard_at(
             &windows_program_data_dir(),
-            crate::trusted_time::system_now_secs(),
+            guard_now_secs(&windows_program_data_dir()),
         );
     }
     match guard_pipe_query() {
         Ok(status) => {
-            protection_state_from_guard_status(&status, crate::trusted_time::system_now_secs())
+            protection_state_from_guard_status(&status, guard_now_secs(&windows_program_data_dir()))
         }
         Err(_) => "unknown".to_string(),
     }
@@ -1108,6 +1108,13 @@ pub fn sync_windows_clock() -> Result<crate::trusted_time::ClockState, String> {
     })
 }
 
+/// Trusted "now" for the guard: the Windows clock corrected by `clock_state.json`, so moving the
+/// clock forward does not expire a NUKE early.
+pub fn guard_now_secs(store_dir: &Path) -> i64 {
+    crate::trusted_time::system_now_secs()
+        + crate::trusted_time::read_clock_state_file(&clock_state_path(store_dir)).offset
+}
+
 /// Folga do guarda do banco: o app grava "Anti-Burla OFF" no banco antes de mandar `AbReleased` ao guard.
 pub const DB_GUARD_GRACE_SECS: i64 = 8;
 
@@ -1130,6 +1137,20 @@ pub fn sync_windows_db_guard_at(store_dir: &Path, dbs: &[PathBuf], now_utc: i64,
     for db in dbs.iter().filter(|p| p.is_file()) {
         let snap = db_guard_snapshot_path(store_dir, db);
         match crate::rules_vault::guard_db_cycle(&snap, db, now_utc, enforce, DB_GUARD_GRACE_SECS) {
+            Ok(out) if out.guardian_released => {
+                // PB-5: o último responsável saiu com prova; a foto já aceitou. O Nuke segue até o fim.
+                let _lock = AB_STATE_LOCK.lock();
+                if read_persisted_ab_state(store_dir).is_some_and(|s| s.mode == "CHALLENGE") {
+                    let off = PersistedAbState {
+                        mode: "OFF".to_string(),
+                        nuke_until_utc: None,
+                        updated_at_utc: now_utc,
+                        challenge_text: None,
+                        custom_texts: None,
+                    };
+                    let _ = write_persisted_ab_state(store_dir, &off);
+                }
+            }
             Ok(out) if out.restored => {
                 restored += 1;
                 let tamper_path = super::admin_contract::contract_tamper_log_path(store_dir);
@@ -1147,8 +1168,7 @@ pub fn sync_windows_db_guard_at(store_dir: &Path, dbs: &[PathBuf], now_utc: i64,
 /// Ciclo do serviço (a cada 5 s).
 pub fn sync_windows_db_guard() -> usize {
     let store_dir = windows_program_data_dir();
-    let now_utc = crate::trusted_time::system_now_secs()
-        + crate::trusted_time::read_clock_state_file(&clock_state_path(&store_dir)).offset;
+    let now_utc = guard_now_secs(&store_dir);
     let enforce = read_persisted_ab_state(&store_dir).map(|s| s.is_active_at(now_utc)).unwrap_or(false);
     sync_windows_db_guard_at(&store_dir, &candidate_db_paths_from_store(&store_dir), now_utc, enforce)
 }
@@ -1410,6 +1430,7 @@ pub fn write_persisted_ab_state(
     store_dir: &Path,
     state: &PersistedAbState,
 ) -> Result<PathBuf, String> {
+    let _lock = AB_STATE_LOCK.lock();
     std::fs::create_dir_all(store_dir)
         .map_err(|e| format!("failed creating {}: {e}", store_dir.display()))?;
     let json = serde_json::to_string_pretty(state)
@@ -1434,6 +1455,11 @@ pub fn write_persisted_ab_state(
     }
     Ok(path)
 }
+
+/// Serializes every read-decide-write of `ab_state.json`. The service loop and the pipe threads
+/// run at the same time: they shared one temp file, and the loop could write "active" back from a
+/// database read made just before an authorized release.
+static AB_STATE_LOCK: parking_lot::ReentrantMutex<()> = parking_lot::const_reentrant_mutex(());
 
 fn sync_persisted_ab_state_from_reading(
     store_dir: &Path,
@@ -1555,6 +1581,7 @@ pub fn release_persisted_ab_state_auth_at(
     guardian_ok: Option<bool>,
     now_utc: i64,
 ) -> Result<(), String> {
+    let _lock = AB_STATE_LOCK.lock();
     if let Some(cached) = read_persisted_ab_state(store_dir) {
         let active = if cached.mode == "NUKE" && cached.is_active_at(now_utc) {
             Some("NUKE".to_string())
@@ -1872,6 +1899,7 @@ pub fn evaluate_and_sync_guard_ab_snapshot_at(
     extra_candidate_dbs: &[PathBuf],
     now_utc: i64,
 ) -> GuardAbSnapshot {
+    let _lock = AB_STATE_LOCK.lock();
     let reading = read_store_db_anti_cheat_at(store_dir, extra_candidate_dbs, now_utc);
     sync_persisted_ab_state_from_reading(store_dir, &reading, now_utc);
     let cached = read_persisted_ab_state(store_dir);
@@ -1918,6 +1946,7 @@ pub fn evaluate_and_sync_watchdog_anti_cheat_at(
     extra_candidate_dbs: &[PathBuf],
     now_utc: i64,
 ) -> bool {
+    let _lock = AB_STATE_LOCK.lock();
     let reading = read_store_db_anti_cheat_at(store_dir, extra_candidate_dbs, now_utc);
     sync_persisted_ab_state_from_reading(store_dir, &reading, now_utc);
     let cached = read_persisted_ab_state(store_dir);
@@ -1938,7 +1967,7 @@ pub fn check_uninstall_anti_cheat_from_store_dir_at(
 /// Reads Anti-Burla state directly from the store directory (`%ProgramData%\Chronos`) and
 /// referenced database files without depending on the `chronos-guard` service running.
 pub fn check_uninstall_anti_cheat_from_store_dir(store_dir: &Path) -> AntiCheatUninstallState {
-    let now_utc = crate::trusted_time::system_now_secs();
+    let now_utc = guard_now_secs(store_dir);
     let candidate_dbs = candidate_db_paths_from_store(store_dir);
     check_uninstall_anti_cheat_from_store_dir_at(store_dir, &candidate_dbs, now_utc)
 }
@@ -2079,18 +2108,27 @@ pub fn remove_hosts_block(existing_content: &str) -> String {
     let eol = detect_eol(existing_content);
     let mut kept: Vec<&str> = Vec::new();
     let mut inside_block = false;
-    for raw_line in existing_content.lines() {
+    // Without the end marker (edited by hand, truncated file) only our own kind of line is ours.
+    let mut block_closed = true;
+    let lines: Vec<&str> = existing_content.lines().collect();
+    for (i, raw_line) in lines.iter().enumerate() {
         let line = raw_line.trim_end_matches('\r');
         let trimmed = line.trim();
         if trimmed == HOSTS_BEGIN_MARKER {
             inside_block = true;
+            block_closed = lines[i + 1..]
+                .iter()
+                .map(|l| l.trim())
+                .find(|l| *l == HOSTS_BEGIN_MARKER || *l == HOSTS_END_MARKER)
+                == Some(HOSTS_END_MARKER);
             continue;
         }
         if trimmed == HOSTS_END_MARKER {
             inside_block = false;
             continue;
         }
-        if !inside_block {
+        let ours = block_closed || trimmed.starts_with("0.0.0.0 ") || trimmed.starts_with(":: ");
+        if !inside_block || !ours {
             kept.push(line);
         }
     }
@@ -2181,14 +2219,32 @@ pub fn windows_program_data_dir() -> PathBuf {
     PathBuf::from(base).join("Chronos")
 }
 
+/// Decodes `hosts` without losing bytes: UTF-8, or one char per byte when it was saved in ANSI.
+/// The flag tells [`encode_hosts`] which one to reverse.
+fn decode_hosts(bytes: Vec<u8>) -> (String, bool) {
+    match String::from_utf8(bytes) {
+        Ok(text) => (text, true),
+        Err(e) => (e.into_bytes().into_iter().map(char::from).collect(), false),
+    }
+}
+
+fn encode_hosts(text: &str, utf8: bool) -> Vec<u8> {
+    if utf8 {
+        return text.as_bytes().to_vec();
+    }
+    // Every char came from one byte, and the Chronos block is ASCII.
+    text.chars().map(|c| u8::try_from(c).unwrap_or(b'?')).collect()
+}
+
 /// Applies the Chronos hosts block to `hosts_path` on disk. Returns the number of
 /// expanded hostnames active after the update.
 pub fn write_hosts_file_at(hosts_path: &Path, domains: &[String]) -> Result<usize, String> {
-    let existing = if hosts_path.exists() {
-        std::fs::read_to_string(hosts_path)
+    let (existing, utf8) = if hosts_path.exists() {
+        std::fs::read(hosts_path)
+            .map(decode_hosts)
             .map_err(|e| format!("failed reading {}: {e}", hosts_path.display()))?
     } else {
-        String::new()
+        (String::new(), true)
     };
     let next = apply_hosts_block(&existing, domains);
     if next != existing {
@@ -2196,7 +2252,7 @@ pub fn write_hosts_file_at(hosts_path: &Path, domains: &[String]) -> Result<usiz
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("failed creating {}: {e}", parent.display()))?;
         }
-        std::fs::write(hosts_path, next.as_bytes())
+        std::fs::write(hosts_path, encode_hosts(&next, utf8))
             .map_err(|e| format!("failed writing {}: {e}", hosts_path.display()))?;
     }
     Ok(parse_hosts_block_domains(&next).len())
@@ -2788,7 +2844,7 @@ fn apply_chromium_policy_ops(
 }
 
 fn check_anti_cheat_inactive_for_privacy_unlock(env: &dyn GuardEnv) -> Result<(), String> {
-    let now_utc = crate::trusted_time::system_now_secs();
+    let now_utc = guard_now_secs(&env.store_dir());
     let snap = evaluate_and_sync_guard_ab_snapshot_at(
         &env.store_dir(),
         &env.anti_cheat_candidate_dbs(),
@@ -3087,7 +3143,7 @@ pub fn validate_and_kill_process(pid: u32, env: &dyn GuardEnv) -> Result<(), Str
     env.kill_process(pid)
 }
 
-pub trait GuardEnv {
+pub trait GuardEnv: Sync {
     fn hosts_path(&self) -> PathBuf;
     fn store_dir(&self) -> PathBuf;
     fn default_firefox_dirs(&self) -> Vec<PathBuf>;
@@ -3129,6 +3185,14 @@ pub trait GuardEnv {
     fn log_tamper_event(&self, _now_utc: i64, _kind: &str, _detail: &str) -> bool {
         false
     }
+    fn handle_cloud_ipc(
+        &self,
+        _req: crate::sync::cloud::guard_ipc::CloudIpcRequest,
+    ) -> Option<crate::sync::cloud::guard_ipc::CloudIpcResponse> {
+        None
+    }
+    #[cfg(test)]
+    fn on_state_mutation_for_test(&self) {}
 }
 
 #[cfg(test)]
@@ -3386,7 +3450,7 @@ impl GuardEnv for RealGuardEnv {
     }
 
     fn active_blocked_app_patterns(&self) -> Vec<String> {
-        let now_utc = crate::trusted_time::system_now_secs();
+        let now_utc = guard_now_secs(&self.store_dir());
         // Never initialize or hold open global crate::db in the guard process:
         // keeping a handle on the user's chronos.db blocks backup restoration on Windows (os error 32).
         active_blocked_app_patterns_at(&self.store_dir(), &self.anti_cheat_candidate_dbs(), now_utc)
@@ -3439,7 +3503,7 @@ impl GuardEnv for RealGuardEnv {
     }
 
     fn anti_cheat_status(&self) -> (bool, Option<String>) {
-        let now_utc = crate::trusted_time::system_now_secs();
+        let now_utc = guard_now_secs(&self.store_dir());
         if crate::db::try_get_conn().is_some() {
             let mode = crate::db::get_config("anti_cheat_mode");
             let nuke = crate::db::get_config("anti_cheat_nuke_until_utc")
@@ -3800,7 +3864,54 @@ fn resolve_target_firefox_dirs(env: &dyn GuardEnv, requested: &[String]) -> Vec<
     out
 }
 
+static GUARD_STATE_MUTATION_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+fn is_state_mutating_request(req: &GuardRequest) -> bool {
+    matches!(
+        req,
+        GuardRequest::ApplyHosts { .. }
+            | GuardRequest::ApplyFirefoxPolicy { .. }
+            | GuardRequest::ContractApply { .. }
+            | GuardRequest::ContractRelease { .. }
+            | GuardRequest::ApplyStoreExtensions { .. }
+            | GuardRequest::RunUpdate { .. }
+            | GuardRequest::CloudSetAccount { .. }
+            | GuardRequest::CloudDisconnect { .. }
+            | GuardRequest::AbReleased { .. }
+            | GuardRequest::LogTamper { .. }
+            | GuardRequest::ApplySafeBoot { .. }
+            | GuardRequest::SetIncognito { .. }
+            | GuardRequest::SetGuest { .. }
+    )
+}
+
+fn dispatch_cloud_ipc(
+    env: &dyn GuardEnv,
+    req: crate::sync::cloud::guard_ipc::CloudIpcRequest,
+) -> GuardResponse {
+    if let Some(resp) = env.handle_cloud_ipc(req.clone()) {
+        return GuardResponse::from_cloud_ipc(resp);
+    }
+    GuardResponse::from_cloud_ipc(crate::sync::cloud::guard_ipc::handle_cloud_ipc_with(
+        req,
+        &WinGuardCloudStore::new(env),
+    ))
+}
+
 pub fn handle_guard_request_with(req: GuardRequest, env: &dyn GuardEnv) -> GuardResponse {
+    let _mutation_guard = if is_state_mutating_request(&req) {
+        Some(GUARD_STATE_MUTATION_LOCK.lock())
+    } else {
+        None
+    };
+    #[cfg(test)]
+    if _mutation_guard.is_some() {
+        env.on_state_mutation_for_test();
+    }
+    handle_guard_request_with_inner(req, env)
+}
+
+fn handle_guard_request_with_inner(req: GuardRequest, env: &dyn GuardEnv) -> GuardResponse {
     match req {
         GuardRequest::ApplyHosts { domains } => {
             let path = env.hosts_path();
@@ -3824,7 +3935,8 @@ pub fn handle_guard_request_with(req: GuardRequest, env: &dyn GuardEnv) -> Guard
             }
         }
         GuardRequest::Status => {
-            let hosts_content = std::fs::read_to_string(env.hosts_path()).unwrap_or_default();
+            let hosts_content =
+                std::fs::read(env.hosts_path()).map(|b| decode_hosts(b).0).unwrap_or_default();
             let active_domains = parse_hosts_block_domains(&hosts_content);
             let mut ff_applied = Vec::new();
             for dir in env.default_firefox_dirs() {
@@ -3837,7 +3949,7 @@ pub fn handle_guard_request_with(req: GuardRequest, env: &dyn GuardEnv) -> Guard
                     }
                 }
             }
-            let now_utc = crate::trusted_time::system_now_secs();
+            let now_utc = guard_now_secs(&env.store_dir());
             let snap = evaluate_and_sync_guard_ab_snapshot_at(
                 &env.store_dir(),
                 &env.anti_cheat_candidate_dbs(),
@@ -4130,74 +4242,73 @@ pub fn handle_guard_request_with(req: GuardRequest, env: &dyn GuardEnv) -> Guard
                 Err(e) => GuardResponse::error(e),
             }
         }
-        GuardRequest::CloudSetAccount { account } => GuardResponse::from_cloud_ipc(
-            crate::sync::cloud::guard_ipc::handle_cloud_ipc_with(
-                crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudSetAccount { account },
-                &WinGuardCloudStore(env),
-            ),
+        GuardRequest::CloudSetAccount { account } => dispatch_cloud_ipc(
+            env,
+            crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudSetAccount { account },
         ),
-        GuardRequest::CloudStatus => GuardResponse::from_cloud_ipc(
-            crate::sync::cloud::guard_ipc::handle_cloud_ipc_with(
-                crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudStatus,
-                &WinGuardCloudStore(env),
-            ),
+        GuardRequest::CloudStatus => dispatch_cloud_ipc(
+            env,
+            crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudStatus,
         ),
         GuardRequest::CloudDisconnect {
             guardian_password,
             from_guardian_journal,
-        } => GuardResponse::from_cloud_ipc(
-            crate::sync::cloud::guard_ipc::handle_cloud_ipc_with(
-                crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudDisconnect {
-                    guardian_password,
-                    from_guardian_journal,
-                },
-                &WinGuardCloudStore(env),
-            ),
+        } => dispatch_cloud_ipc(
+            env,
+            crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudDisconnect {
+                guardian_password,
+                from_guardian_journal,
+            },
         ),
-        GuardRequest::CloudProbe => GuardResponse::from_cloud_ipc(
-            crate::sync::cloud::guard_ipc::handle_cloud_ipc_with(
-                crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudProbe,
-                &WinGuardCloudStore(env),
-            ),
+        GuardRequest::CloudProbe => dispatch_cloud_ipc(
+            env,
+            crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudProbe,
         ),
-        GuardRequest::CloudInviteLink { guardian_password, payload_json, code } => GuardResponse::from_cloud_ipc(
-            crate::sync::cloud::guard_ipc::handle_cloud_ipc_with(
-                crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudInviteLink { guardian_password, payload_json, code },
-                &WinGuardCloudStore(env),
-            ),
+        GuardRequest::CloudInviteLink {
+            guardian_password,
+            payload_json,
+            code,
+        } => dispatch_cloud_ipc(
+            env,
+            crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudInviteLink {
+                guardian_password,
+                payload_json,
+                code,
+            },
         ),
-        GuardRequest::CloudList { device_id } => GuardResponse::from_cloud_ipc(
-            crate::sync::cloud::guard_ipc::handle_cloud_ipc_with(
-                crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudList { device_id },
-                &WinGuardCloudStore(env),
-            ),
+        GuardRequest::CloudList { device_id } => dispatch_cloud_ipc(
+            env,
+            crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudList { device_id },
         ),
         GuardRequest::CloudPut {
             device_id,
             name,
             data_b64,
-        } => GuardResponse::from_cloud_ipc(
-            crate::sync::cloud::guard_ipc::handle_cloud_ipc_with(
-                crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudPut {
-                    device_id,
-                    name,
-                    data_b64,
-                },
-                &WinGuardCloudStore(env),
-            ),
+        } => dispatch_cloud_ipc(
+            env,
+            crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudPut {
+                device_id,
+                name,
+                data_b64,
+            },
         ),
-        GuardRequest::CloudGet { device_id, name } => GuardResponse::from_cloud_ipc(
-            crate::sync::cloud::guard_ipc::handle_cloud_ipc_with(
-                crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudGet { device_id, name },
-                &WinGuardCloudStore(env),
-            ),
+        GuardRequest::CloudGet { device_id, name } => dispatch_cloud_ipc(
+            env,
+            crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudGet { device_id, name },
         ),
         GuardRequest::AbReleased { typed, guardian_password } => {
             use crate::sync::cloud::guard_ipc::PrivilegedCloudStore;
-            let now_utc = crate::trusted_time::system_now_secs();
             let store_dir = env.store_dir();
+            let now_utc = guard_now_secs(&store_dir);
             let extra = env.anti_cheat_candidate_dbs();
-            let store = WinGuardCloudStore(env);
+            // PB-5: responsável saiu → confere a prova já, sem esperar o próximo ciclo de 5 s.
+            let enforce = read_persisted_ab_state(&store_dir).is_some_and(|s| s.is_active_at(now_utc));
+            if enforce && typed.is_none() && guardian_password.is_none() {
+                let mut dbs = candidate_db_paths_from_store(&store_dir);
+                dbs.extend(extra.iter().filter(|d| !dbs.contains(d)).cloned().collect::<Vec<_>>());
+                sync_windows_db_guard_at(&store_dir, &dbs, now_utc, enforce);
+            }
+            let store = WinGuardCloudStore::new(env);
             let parental_child = store.is_parental_child();
             let guardian_ok = guardian_password
                 .as_deref()
@@ -4308,9 +4419,18 @@ pub fn handle_guard_request_with(req: GuardRequest, env: &dyn GuardEnv) -> Guard
     }
 }
 
-struct WinGuardCloudStore<'a>(&'a dyn GuardEnv);
+/// Keeps "is it still the same account?" and the write together against a concurrent connect or
+/// disconnect: cloud transfers run outside `GUARD_STATE_MUTATION_LOCK`.
+static CLOUD_ACCOUNT_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-impl WinGuardCloudStore<'_> {
+/// The second field is the `(provider, refresh token)` last loaded, i.e. what a renewal replaces.
+struct WinGuardCloudStore<'a>(&'a dyn GuardEnv, parking_lot::Mutex<Option<(String, String)>>);
+
+impl<'a> WinGuardCloudStore<'a> {
+    fn new(env: &'a dyn GuardEnv) -> Self {
+        Self(env, parking_lot::Mutex::new(None))
+    }
+
     fn account_path(&self) -> PathBuf {
         self.0.store_dir().join("cloud_account.json")
     }
@@ -4318,10 +4438,14 @@ impl WinGuardCloudStore<'_> {
 
 impl crate::sync::cloud::guard_ipc::PrivilegedCloudStore for WinGuardCloudStore<'_> {
     fn load_account(&self) -> Result<Option<crate::sync::cloud::account::CloudAccount>, crate::sync::SyncError> {
-        crate::sync::cloud::account::load_privileged_account(&self.account_path())
+        let account = crate::sync::cloud::account::load_privileged_account(&self.account_path())?;
+        *self.1.lock() =
+            account.as_ref().map(|a| (a.provider.clone(), a.refresh_token.clone()));
+        Ok(account)
     }
 
     fn save_account(&self, account: &crate::sync::cloud::account::CloudAccount) -> Result<(), crate::sync::SyncError> {
+        let _lock = CLOUD_ACCOUNT_LOCK.lock();
         let path = self.account_path();
         crate::sync::cloud::account::save_privileged_account(&path, account)?;
         if let Some(sys) = self.0.admin_system() {
@@ -4332,12 +4456,22 @@ impl crate::sync::cloud::guard_ipc::PrivilegedCloudStore for WinGuardCloudStore<
     }
 
     fn clear_account(&self) -> Result<(), crate::sync::SyncError> {
+        let _lock = CLOUD_ACCOUNT_LOCK.lock();
         crate::sync::cloud::account::clear_account(&self.account_path())
     }
 
     fn save_hook(&self) -> crate::sync::cloud::backend::AccountSaveHook {
         let path = self.account_path();
+        let expected = parking_lot::Mutex::new(self.1.lock().clone());
         std::sync::Arc::new(move |acc| {
+            let _lock = CLOUD_ACCOUNT_LOCK.lock();
+            let mut expected = expected.lock();
+            // Disconnected or replaced while the token was being renewed: keep what is on disk.
+            let on_disk = crate::sync::cloud::account::load_privileged_account(&path)?
+                .map(|a| (a.provider, a.refresh_token));
+            if on_disk.is_none() || on_disk != *expected {
+                return Ok(());
+            }
             crate::sync::cloud::account::save_privileged_account(&path, acc)?;
             #[cfg(target_os = "windows")]
             {
@@ -4346,6 +4480,7 @@ impl crate::sync::cloud::guard_ipc::PrivilegedCloudStore for WinGuardCloudStore<
                     .enforce_system_only_file_acl(&path)
                     .map_err(crate::sync::SyncError::Io)?;
             }
+            *expected = Some((acc.provider.clone(), acc.refresh_token.clone()));
             Ok(())
         })
     }
@@ -4384,32 +4519,7 @@ impl crate::sync::cloud::guard_ipc::PrivilegedCloudStore for WinGuardCloudStore<
             let Ok(conn) = open_guard_sqlite_ro(&db_path) else {
                 continue;
             };
-            let Ok(mut stmt) = conn.prepare(
-                "SELECT r.payload_json FROM sync_journal_remote r
-                 JOIN paired_devices d ON d.device_id = r.device_id
-                 WHERE r.payload_type = ?1 AND r.applied = 1 AND d.revoked = 0
-                   AND UPPER(d.role) = 'PARENT'",
-            ) else {
-                continue;
-            };
-            let Ok(rows) = stmt.query_map([crate::sync::journal::PAYLOAD_CLOUD_ACCOUNT_UPDATE], |r| {
-                r.get::<_, String>(0)
-            }) else {
-                continue;
-            };
-            let mut best: Option<(i64, bool)> = None;
-            for raw in rows.flatten() {
-                if let Ok(crate::sync::journal::JournalPayload::CloudAccountUpdate {
-                    revision_utc,
-                    account,
-                }) = serde_json::from_str::<crate::sync::journal::JournalPayload>(&raw)
-                {
-                    if best.is_none_or(|(r, _)| revision_utc > r) {
-                        best = Some((revision_utc, account.is_none()));
-                    }
-                }
-            }
-            if best.is_some_and(|(_, is_none)| is_none) {
+            if crate::sync::cloud::guardian_ordered_disconnect(&conn) {
                 return true;
             }
         }
@@ -4478,6 +4588,27 @@ pub const PIPE_ERROR_FILE_NOT_FOUND: i32 = 2;
 pub const PIPE_ERROR_ACCESS_DENIED: i32 = 5;
 pub const PIPE_ERROR_PIPE_BUSY: i32 = 231;
 pub const PIPE_RETRY_MAX_ELAPSED_MS: u64 = 3_000;
+pub const PIPE_CLIENT_TIMEOUT_STATUS_MS: u64 = 2_000;
+pub const PIPE_CLIENT_TIMEOUT_CLOUD_MS: u64 = 65_000;
+pub const PIPE_CLIENT_TIMEOUT_DEFAULT_MS: u64 = 10_000;
+pub const PIPE_MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+
+/// Returns the client read/connect deadline in milliseconds for a serialized JSON pipe request:
+/// `Status` = 2 s, `Cloud*` = 65 s, all other commands = 10 s.
+pub fn pipe_request_timeout_ms(request_line: &str) -> u64 {
+    #[derive(Deserialize)]
+    struct CmdHeader {
+        cmd: Option<String>,
+    }
+    let cmd = serde_json::from_str::<CmdHeader>(request_line.trim())
+        .ok()
+        .and_then(|h| h.cmd);
+    match cmd.as_deref() {
+        Some("status") => PIPE_CLIENT_TIMEOUT_STATUS_MS,
+        Some(c) if c.starts_with("cloud_") => PIPE_CLIENT_TIMEOUT_CLOUD_MS,
+        _ => PIPE_CLIENT_TIMEOUT_DEFAULT_MS,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipeRetryDecision {
@@ -4489,11 +4620,19 @@ pub enum PipeRetryDecision {
 /// Retries on `ERROR_PIPE_BUSY` (231) and `ERROR_FILE_NOT_FOUND` (2) with
 /// increasing backoff delays up to `PIPE_RETRY_MAX_ELAPSED_MS` (~3 s total).
 pub fn pipe_retry_decision(os_error: Option<i32>, elapsed_ms: u64) -> PipeRetryDecision {
+    pipe_retry_decision_with_max(os_error, elapsed_ms, PIPE_RETRY_MAX_ELAPSED_MS)
+}
+
+fn pipe_retry_decision_with_max(
+    os_error: Option<i32>,
+    elapsed_ms: u64,
+    max_elapsed_ms: u64,
+) -> PipeRetryDecision {
     let retryable = matches!(
         os_error,
         Some(PIPE_ERROR_FILE_NOT_FOUND) | Some(PIPE_ERROR_PIPE_BUSY)
     );
-    if !retryable || elapsed_ms >= PIPE_RETRY_MAX_ELAPSED_MS {
+    if !retryable || elapsed_ms >= max_elapsed_ms {
         return PipeRetryDecision::Fail;
     }
     let step_delay = if elapsed_ms < 50 {
@@ -4509,14 +4648,29 @@ pub fn pipe_retry_decision(os_error: Option<i32>, elapsed_ms: u64) -> PipeRetryD
     } else {
         1_450
     };
-    let remaining = PIPE_RETRY_MAX_ELAPSED_MS - elapsed_ms;
+    let remaining = max_elapsed_ms - elapsed_ms;
     PipeRetryDecision::Retry(step_delay.min(remaining))
 }
 
+#[cfg(test)]
 fn open_pipe_with_retry<T, O, E, S>(
+    open_fn: O,
+    elapsed_ms_fn: E,
+    sleep_fn: S,
+) -> Result<T, std::io::Error>
+where
+    O: FnMut() -> std::io::Result<T>,
+    E: FnMut() -> u64,
+    S: FnMut(u64),
+{
+    open_pipe_with_retry_budget(open_fn, elapsed_ms_fn, sleep_fn, PIPE_RETRY_MAX_ELAPSED_MS)
+}
+
+fn open_pipe_with_retry_budget<T, O, E, S>(
     mut open_fn: O,
     mut elapsed_ms_fn: E,
     mut sleep_fn: S,
+    max_elapsed_ms: u64,
 ) -> Result<T, std::io::Error>
 where
     O: FnMut() -> std::io::Result<T>,
@@ -4528,7 +4682,7 @@ where
             Ok(val) => return Ok(val),
             Err(err) => {
                 let elapsed_ms = elapsed_ms_fn();
-                match pipe_retry_decision(err.raw_os_error(), elapsed_ms) {
+                match pipe_retry_decision_with_max(err.raw_os_error(), elapsed_ms, max_elapsed_ms) {
                     PipeRetryDecision::Retry(delay_ms) => sleep_fn(delay_ms),
                     PipeRetryDecision::Fail => return Err(err),
                 }
@@ -4537,10 +4691,85 @@ where
     }
 }
 
-/// Sends a raw JSON line to a named pipe (or file path in tests) and returns the raw
-/// single-line JSON response without spawning PowerShell.
+fn read_stream_line_with_timeout<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+    max_bytes: usize,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    if timeout_ms == 0 {
+        return Err("timed out waiting for guard pipe response".to_string());
+    }
+    run_with_timeout(timeout_ms, "guard pipe read", move || {
+        let mut buf = Vec::with_capacity(512);
+        let mut byte = [0u8; 1];
+        loop {
+            match reader.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if buf.len() + 1 > max_bytes {
+                        return Err("pipe response exceeds max size".to_string());
+                    }
+                    buf.push(byte[0]);
+                    if byte[0] == b'\n' {
+                        return String::from_utf8(buf)
+                            .map_err(|e| format!("invalid UTF-8 on guard pipe: {e}"));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("failed reading from guard pipe: {e}")),
+            }
+        }
+        if buf.is_empty() {
+            Err("empty response from chronos-guard pipe".to_string())
+        } else {
+            Err("incomplete response from chronos-guard pipe (missing newline)".to_string())
+        }
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn send_raw_pipe_request_over_stream<S>(
+    mut stream: S,
+    request_line: &str,
+    timeout_ms: u64,
+) -> Result<String, String>
+where
+    S: std::io::Read + std::io::Write + Send + 'static,
+{
+    let line = if request_line.ends_with('\n') {
+        request_line.to_string()
+    } else {
+        format!("{request_line}\n")
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|e| format!("failed writing to guard pipe: {e}"))?;
+    let _ = stream.flush();
+    let remaining_ms = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .as_millis() as u64;
+    let resp_line = read_stream_line_with_timeout(stream, PIPE_MAX_REQUEST_BYTES, remaining_ms)?;
+    let trimmed = resp_line.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("empty response from chronos-guard pipe".to_string());
+    }
+    Ok(trimmed)
+}
+
+/// Sends a raw JSON line to a named pipe (or file path in tests) with a bounded deadline
+/// and returns the raw single-line JSON response without spawning PowerShell.
 pub fn send_raw_pipe_request(pipe_path: &str, request_line: &str) -> Result<String, String> {
-    use std::io::{BufRead, BufReader, Write};
+    let timeout_ms = pipe_request_timeout_ms(request_line);
+    send_raw_pipe_request_with_timeout(pipe_path, request_line, timeout_ms)
+}
+
+pub(crate) fn send_raw_pipe_request_with_timeout(
+    pipe_path: &str,
+    request_line: &str,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    use std::io::Write;
     #[cfg(test)]
     if pipe_path == GUARD_PIPE_NAME {
         return Err("unit tests do not talk to the machine's Guard".to_string());
@@ -4551,20 +4780,40 @@ pub fn send_raw_pipe_request(pipe_path: &str, request_line: &str) -> Result<Stri
         format!("{request_line}\n")
     };
     let start = std::time::Instant::now();
-    let mut file = open_pipe_with_retry(
+    let deadline = start + std::time::Duration::from_millis(timeout_ms);
+    let connect_budget_ms = PIPE_RETRY_MAX_ELAPSED_MS.min(timeout_ms);
+    let mut file = open_pipe_with_retry_budget(
         || std::fs::OpenOptions::new().read(true).write(true).open(pipe_path),
         || start.elapsed().as_millis() as u64,
         |delay_ms| std::thread::sleep(std::time::Duration::from_millis(delay_ms)),
+        connect_budget_ms,
     )
     .map_err(|e| format!("failed connecting to guard pipe {pipe_path}: {e}"))?;
     file.write_all(line.as_bytes())
         .map_err(|e| format!("failed writing to guard pipe: {e}"))?;
     let _ = file.flush();
-    let mut reader = BufReader::new(file);
-    let mut resp_line = String::new();
-    reader
-        .read_line(&mut resp_line)
-        .map_err(|e| format!("failed reading from guard pipe: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    if pipe_path.starts_with(r"\\") {
+        use std::os::windows::io::AsRawHandle;
+        let handle = windows::Win32::Foundation::HANDLE(file.as_raw_handle() as isize);
+        let resp_line = win_pipe_server::read_pipe_line_with_deadline(
+            handle,
+            PIPE_MAX_REQUEST_BYTES,
+            deadline,
+            None,
+        )?;
+        let trimmed = resp_line.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("empty response from chronos-guard pipe".to_string());
+        }
+        return Ok(trimmed);
+    }
+
+    let remaining_ms = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .as_millis() as u64;
+    let resp_line = read_stream_line_with_timeout(file, PIPE_MAX_REQUEST_BYTES, remaining_ms)?;
     let trimmed = resp_line.trim().to_string();
     if trimmed.is_empty() {
         return Err("empty response from chronos-guard pipe".to_string());
@@ -4575,7 +4824,21 @@ pub fn send_raw_pipe_request(pipe_path: &str, request_line: &str) -> Result<Stri
 pub fn send_guard_request_to_pipe(pipe_path: &str, req: &GuardRequest) -> Result<GuardResponse, String> {
     let line = encode_guard_request_line(req)?;
     let resp_line = send_raw_pipe_request(pipe_path, &line)?;
-    let resp: GuardResponse = serde_json::from_str(&resp_line)
+    decode_guard_response_checked(&resp_line)
+}
+
+pub(crate) fn send_guard_request_to_pipe_with_timeout(
+    pipe_path: &str,
+    req: &GuardRequest,
+    timeout_ms: u64,
+) -> Result<GuardResponse, String> {
+    let line = encode_guard_request_line(req)?;
+    let resp_line = send_raw_pipe_request_with_timeout(pipe_path, &line, timeout_ms)?;
+    decode_guard_response_checked(&resp_line)
+}
+
+fn decode_guard_response_checked(resp_line: &str) -> Result<GuardResponse, String> {
+    let resp: GuardResponse = serde_json::from_str(resp_line)
         .map_err(|e| format!("invalid response JSON from chronos-guard: {e}"))?;
     if !resp.ok {
         return Err(resp
@@ -4606,9 +4869,12 @@ pub fn run_with_timeout<T: Send + 'static>(
 }
 
 pub fn guard_kill_process(pid: u32) -> Result<(), String> {
-    run_with_timeout(GUARD_KILL_TIMEOUT_MS, "guard kill_process", move || {
-        send_guard_request(&GuardRequest::KillProcess { pid }).map(|_| ())
-    })
+    send_guard_request_to_pipe_with_timeout(
+        GUARD_PIPE_NAME,
+        &GuardRequest::KillProcess { pid },
+        GUARD_KILL_TIMEOUT_MS,
+    )
+    .map(|_| ())
 }
 
 pub fn guard_apply_hosts(domains: Vec<String>) -> Result<GuardResponse, String> {
@@ -4763,16 +5029,201 @@ pub fn guard_log_tamper(kind: &str, detail: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Win32 Named Pipe Server with SDDL ACL (compiled on Windows)
 
+pub const PIPE_SERVER_MAX_CONNECTIONS: usize = 16;
+pub const PIPE_SERVER_READ_TIMEOUT_MS: u64 = 5_000;
+pub const PIPE_SERVER_WRITE_TIMEOUT_MS: u64 = 5_000;
+pub const PIPE_CREATE_RETRY_DELAYS_MS: &[u64] = &[50, 100, 250, 500, 1_000, 2_000];
+
+struct PipeWriteWatchdogGuard {
+    state: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for PipeWriteWatchdogGuard {
+    fn drop(&mut self) {
+        {
+            let (lock, cv) = &*self.state;
+            let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *finished = true;
+            cv.notify_all();
+        }
+        if let Some(jh) = self.handle.take() {
+            let _ = jh.join();
+        }
+    }
+}
+
+pub(crate) fn write_response_with_deadline<W, F, C>(
+    data: &[u8],
+    chunk_size: usize,
+    deadline: std::time::Instant,
+    stop_flag: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mut write_chunk: W,
+    mut flush: F,
+    cancel_io: C,
+) -> Result<(), String>
+where
+    W: FnMut(&[u8]) -> Result<usize, String>,
+    F: FnMut() -> Result<(), String>,
+    C: Fn() + Send + 'static,
+{
+    use std::sync::atomic::Ordering;
+    if stop_flag.load(Ordering::SeqCst) {
+        return Err("pipe server stopping".to_string());
+    }
+    if std::time::Instant::now() >= deadline {
+        return Err("timed out writing guard pipe response".to_string());
+    }
+
+    let state = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let wd_state = std::sync::Arc::clone(&state);
+    let wd_stop = std::sync::Arc::clone(stop_flag);
+    let watchdog = std::thread::spawn(move || {
+        let (lock, cv) = &*wd_state;
+        let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !*finished {
+            let now = std::time::Instant::now();
+            if wd_stop.load(Ordering::SeqCst) || now >= deadline {
+                cancel_io();
+                let (guard, _) = cv
+                    .wait_timeout(finished, std::time::Duration::from_millis(20))
+                    .unwrap_or_else(|e| e.into_inner());
+                finished = guard;
+                continue;
+            }
+            let wait = (deadline - now).min(std::time::Duration::from_millis(25));
+            let (guard, _) = cv
+                .wait_timeout(finished, wait)
+                .unwrap_or_else(|e| e.into_inner());
+            finished = guard;
+        }
+    });
+    let _watchdog_guard = PipeWriteWatchdogGuard {
+        state,
+        handle: Some(watchdog),
+    };
+
+    let chunk_len = chunk_size.max(1);
+    let mut remaining = data;
+    while !remaining.is_empty() {
+        if stop_flag.load(Ordering::SeqCst) {
+            return Err("pipe server stopping during write".to_string());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("timed out writing guard pipe response".to_string());
+        }
+        let end = remaining.len().min(chunk_len);
+        let written = write_chunk(&remaining[..end])?;
+        if written == 0 {
+            return Err("pipe write returned 0 bytes before end of response".to_string());
+        }
+        if written > end {
+            return Err("pipe write returned more bytes than requested".to_string());
+        }
+        remaining = &remaining[written..];
+    }
+
+    if stop_flag.load(Ordering::SeqCst) {
+        return Err("pipe server stopping before flush".to_string());
+    }
+    if std::time::Instant::now() >= deadline {
+        return Err("timed out before flushing guard pipe response".to_string());
+    }
+    flush()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CreatePipeError {
+    Stopped,
+    Exhausted(String),
+}
+
+pub(crate) fn create_pipe_with_retry<P, F>(
+    pipe_name: &str,
+    owner_sid: Option<&str>,
+    stop_flag: &std::sync::atomic::AtomicBool,
+    retry_delays_ms: &[u64],
+    mut create_pipe: F,
+) -> Result<P, CreatePipeError>
+where
+    F: FnMut(&str, Option<&str>) -> Result<P, String>,
+{
+    use std::sync::atomic::Ordering;
+    let mut attempt = 0usize;
+    loop {
+        if stop_flag.load(Ordering::SeqCst) {
+            return Err(CreatePipeError::Stopped);
+        }
+        match create_pipe(pipe_name, owner_sid) {
+            Ok(p) => return Ok(p),
+            Err(err) => {
+                let Some(&delay_ms) = retry_delays_ms.get(attempt) else {
+                    stop_flag.store(true, Ordering::SeqCst);
+                    return Err(CreatePipeError::Exhausted(format!(
+                        "failed creating pipe {pipe_name} after {} attempts: {err}",
+                        attempt + 1
+                    )));
+                };
+                attempt += 1;
+                let mut slept = 0u64;
+                while slept < delay_ms {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        return Err(CreatePipeError::Stopped);
+                    }
+                    let step = (delay_ms - slept).min(25);
+                    std::thread::sleep(std::time::Duration::from_millis(step));
+                    slept += step;
+                }
+            }
+        }
+    }
+}
+
+pub(crate) struct ConnectionSlotGuard {
+    counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ConnectionSlotGuard {
+    pub(crate) fn try_acquire(
+        counter: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        max: usize,
+    ) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        let mut cur = counter.load(Ordering::SeqCst);
+        loop {
+            if cur >= max {
+                return None;
+            }
+            match counter.compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => {
+                    return Some(Self {
+                        counter: std::sync::Arc::clone(counter),
+                    })
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+impl Drop for ConnectionSlotGuard {
+    fn drop(&mut self) {
+        self.counter
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub mod win_pipe_server {
     use std::mem::size_of;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_NO_DATA,
-        ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+        CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS,
+        ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
+        INVALID_HANDLE_VALUE,
     };
     use windows::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -4781,13 +5232,19 @@ pub mod win_pipe_server {
     use windows::Win32::Storage::FileSystem::{
         FlushFileBuffers, ReadFile, WriteFile, PIPE_ACCESS_DUPLEX,
     };
+    use windows::Win32::System::IO::{CancelIoEx, CancelSynchronousIo};
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe, PIPE_READMODE_BYTE,
         PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
 
     use super::{
-        build_pipe_sddl, handle_guard_request_json_line, GuardEnv, RealGuardEnv, GUARD_PIPE_NAME,
+        build_pipe_sddl, create_pipe_with_retry, handle_guard_request_json_line,
+        write_response_with_deadline, ConnectionSlotGuard, CreatePipeError, GuardEnv, RealGuardEnv,
+        GUARD_PIPE_NAME, PIPE_CREATE_RETRY_DELAYS_MS, PIPE_ERROR_PIPE_BUSY,
+        PIPE_MAX_REQUEST_BYTES, PIPE_SERVER_MAX_CONNECTIONS, PIPE_SERVER_READ_TIMEOUT_MS,
+        PIPE_SERVER_WRITE_TIMEOUT_MS,
     };
 
     fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -4846,15 +5303,44 @@ pub mod win_pipe_server {
         Ok(handle)
     }
 
-    fn read_line_from_pipe(pipe: HANDLE, max_bytes: usize) -> Result<String, String> {
+    pub(crate) fn read_pipe_line_with_deadline(
+        pipe: HANDLE,
+        max_bytes: usize,
+        deadline: std::time::Instant,
+        stop_flag: Option<&AtomicBool>,
+    ) -> Result<String, String> {
         let mut buf = Vec::with_capacity(512);
-        let mut byte = [0u8; 1];
+        let mut chunk = [0u8; 4096];
         loop {
+            if stop_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+                return Err("pipe server stopping".to_string());
+            }
+            let mut avail = 0u32;
+            let peek_res = unsafe {
+                PeekNamedPipe(pipe, None, 0, None, Some(&mut avail), None)
+            };
+            if peek_res.is_err() {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA || err.0 == 233 {
+                    break;
+                }
+                return Err(format!("PeekNamedPipe failed: {err:?}"));
+            }
+            if avail == 0 {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Err("timed out waiting for guard pipe data".to_string());
+                }
+                let wait = (deadline - now).min(std::time::Duration::from_millis(20));
+                std::thread::sleep(wait);
+                continue;
+            }
+            let to_read = (avail as usize).min(chunk.len());
             let mut read = 0u32;
-            let res = unsafe { ReadFile(pipe, Some(&mut byte), Some(&mut read), None) };
+            let res = unsafe { ReadFile(pipe, Some(&mut chunk[..to_read]), Some(&mut read), None) };
             if res.is_err() {
                 let err = unsafe { GetLastError() };
-                if err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA {
+                if err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA || err.0 == 233 {
                     break;
                 }
                 return Err(format!("ReadFile on pipe failed: {err:?}"));
@@ -4862,28 +5348,88 @@ pub mod win_pipe_server {
             if read == 0 {
                 break;
             }
-            buf.push(byte[0]);
-            if byte[0] == b'\n' || buf.len() >= max_bytes {
-                break;
+            let slice = &chunk[..read as usize];
+            if let Some(nl_pos) = slice.iter().position(|&b| b == b'\n') {
+                let upto = nl_pos + 1;
+                if buf.len() + upto > max_bytes {
+                    return Err("pipe message exceeds max size".to_string());
+                }
+                buf.extend_from_slice(&slice[..upto]);
+                return String::from_utf8(buf)
+                    .map_err(|e| format!("invalid UTF-8 on guard pipe: {e}"));
             }
+            if buf.len() + slice.len() > max_bytes {
+                return Err("pipe message exceeds max size".to_string());
+            }
+            buf.extend_from_slice(slice);
         }
-        String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 on guard pipe: {e}"))
+        if buf.is_empty() {
+            Err("empty message from guard pipe".to_string())
+        } else {
+            Err("incomplete message from guard pipe (missing newline)".to_string())
+        }
     }
 
-    fn write_all_to_pipe(pipe: HANDLE, mut data: &[u8]) -> Result<(), String> {
-        while !data.is_empty() {
-            let mut written = 0u32;
-            unsafe { WriteFile(pipe, Some(data), Some(&mut written), None) }
-                .map_err(|e| format!("WriteFile on pipe failed: {e}"))?;
-            if written == 0 {
-                break;
+    struct ThreadHandleGuard(HANDLE);
+    impl Drop for ThreadHandleGuard {
+        fn drop(&mut self) {
+            if self.0 .0 != 0 && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
             }
-            data = &data[written as usize..];
         }
-        unsafe {
-            let _ = FlushFileBuffers(pipe);
-        }
-        Ok(())
+    }
+
+    fn write_all_to_pipe(
+        pipe: HANDLE,
+        data: &[u8],
+        deadline: std::time::Instant,
+        stop_flag: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        let mut dup_thread = HANDLE::default();
+        let raw_thread = unsafe {
+            let proc_h = GetCurrentProcess();
+            if DuplicateHandle(
+                proc_h,
+                GetCurrentThread(),
+                proc_h,
+                &mut dup_thread,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+            .is_ok()
+            {
+                dup_thread.0
+            } else {
+                0
+            }
+        };
+        let _thread_guard = ThreadHandleGuard(HANDLE(raw_thread));
+        let raw_pipe = pipe.0;
+        write_response_with_deadline(
+            data,
+            64 * 1024,
+            deadline,
+            stop_flag,
+            |chunk| {
+                let mut written = 0u32;
+                unsafe { WriteFile(pipe, Some(chunk), Some(&mut written), None) }
+                    .map_err(|e| format!("WriteFile on pipe failed: {e}"))?;
+                Ok(written as usize)
+            },
+            || {
+                unsafe { FlushFileBuffers(pipe) }
+                    .map_err(|e| format!("FlushFileBuffers on pipe failed: {e}"))
+            },
+            move || unsafe {
+                if raw_thread != 0 {
+                    let _ = CancelSynchronousIo(HANDLE(raw_thread));
+                }
+                let _ = CancelIoEx(HANDLE(raw_pipe), None);
+            },
+        )
     }
 
     fn close_pipe_handle(pipe: HANDLE) {
@@ -4893,53 +5439,141 @@ pub mod win_pipe_server {
         }
     }
 
-    fn run_pipe_server_loop_with<C>(
+    struct PipeHandleGuard(HANDLE);
+    impl Drop for PipeHandleGuard {
+        fn drop(&mut self) {
+            close_pipe_handle(self.0);
+        }
+    }
+
+    pub(crate) fn run_pipe_server_loop_with<C>(
         pipe_name: &str,
         stop_flag: Arc<AtomicBool>,
         env: &dyn GuardEnv,
+        create_pipe: C,
+    ) -> Result<(), String>
+    where
+        C: FnMut(&str, Option<&str>) -> Result<HANDLE, String>,
+    {
+        let active_connections = Arc::new(AtomicUsize::new(0));
+        run_pipe_server_loop_with_counter(
+            pipe_name,
+            stop_flag,
+            env,
+            active_connections,
+            create_pipe,
+        )
+    }
+
+    pub(crate) fn run_pipe_server_loop_with_counter<C>(
+        pipe_name: &str,
+        stop_flag: Arc<AtomicBool>,
+        env: &dyn GuardEnv,
+        active_connections: Arc<AtomicUsize>,
         mut create_pipe: C,
     ) -> Result<(), String>
     where
         C: FnMut(&str, Option<&str>) -> Result<HANDLE, String>,
     {
         let mut pending_pipe: Option<HANDLE> = None;
-        while !stop_flag.load(Ordering::SeqCst) {
-            let pipe = match pending_pipe.take() {
-                Some(p) => p,
-                None => {
-                    let owner_sid = env.owner_sid();
-                    create_pipe(pipe_name, owner_sid.as_deref())?
-                }
-            };
-            let connected = match unsafe { ConnectNamedPipe(pipe, None) } {
-                Ok(()) => true,
-                Err(_) => unsafe { GetLastError() == ERROR_PIPE_CONNECTED },
-            };
+        let mut accept_err: Option<String> = None;
 
-            if connected && !stop_flag.load(Ordering::SeqCst) {
+        std::thread::scope(|scope| {
+            while !stop_flag.load(Ordering::SeqCst) {
+                let pipe = match pending_pipe.take() {
+                    Some(p) => p,
+                    None => {
+                        let owner_sid = env.owner_sid();
+                        match create_pipe_with_retry(
+                            pipe_name,
+                            owner_sid.as_deref(),
+                            &stop_flag,
+                            PIPE_CREATE_RETRY_DELAYS_MS,
+                            &mut create_pipe,
+                        ) {
+                            Ok(p) => p,
+                            Err(CreatePipeError::Stopped) => break,
+                            Err(CreatePipeError::Exhausted(e)) => {
+                                accept_err = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                };
+
+                if stop_flag.load(Ordering::SeqCst) {
+                    close_pipe_handle(pipe);
+                    break;
+                }
+
+                let connected = match unsafe { ConnectNamedPipe(pipe, None) } {
+                    Ok(()) => true,
+                    Err(_) => unsafe { GetLastError() == ERROR_PIPE_CONNECTED },
+                };
+
+                if !connected || stop_flag.load(Ordering::SeqCst) {
+                    close_pipe_handle(pipe);
+                    continue;
+                }
+
                 // Pre-create the next pipe instance before servicing the current
                 // request so there is no gap without a listening pipe instance.
                 let next_owner_sid = env.owner_sid();
                 pending_pipe = create_pipe(pipe_name, next_owner_sid.as_deref()).ok();
 
-                if let Ok(line) = read_line_from_pipe(pipe, 16 * 1024 * 1024) {
-                    if !line.trim().is_empty() {
-                        let response = handle_guard_request_json_line(&line, env);
-                        let _ = write_all_to_pipe(pipe, response.as_bytes());
-                    }
+                if let Some(slot) = ConnectionSlotGuard::try_acquire(
+                    &active_connections,
+                    PIPE_SERVER_MAX_CONNECTIONS,
+                ) {
+                    let worker_stop = Arc::clone(&stop_flag);
+                    let raw_pipe = pipe.0;
+                    scope.spawn(move || {
+                        let _slot = slot;
+                        let _pipe_guard = PipeHandleGuard(HANDLE(raw_pipe));
+                        let pipe = HANDLE(raw_pipe);
+                        let deadline = std::time::Instant::now()
+                            + std::time::Duration::from_millis(PIPE_SERVER_READ_TIMEOUT_MS);
+                        if let Ok(line) = read_pipe_line_with_deadline(
+                            pipe,
+                            PIPE_MAX_REQUEST_BYTES,
+                            deadline,
+                            Some(&worker_stop),
+                        ) {
+                            if !line.trim().is_empty() && !worker_stop.load(Ordering::SeqCst) {
+                                let response = handle_guard_request_json_line(&line, env);
+                                if !worker_stop.load(Ordering::SeqCst) {
+                                    let write_deadline = std::time::Instant::now()
+                                        + std::time::Duration::from_millis(
+                                            PIPE_SERVER_WRITE_TIMEOUT_MS,
+                                        );
+                                    let _ = write_all_to_pipe(
+                                        pipe,
+                                        response.as_bytes(),
+                                        write_deadline,
+                                        &worker_stop,
+                                    );
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    // Over connection cap: refuse excess client without affecting active ones.
+                    close_pipe_handle(pipe);
                 }
             }
 
-            close_pipe_handle(pipe);
-        }
+            if let Some(p) = pending_pipe.take() {
+                close_pipe_handle(p);
+            }
+        });
 
-        if let Some(p) = pending_pipe.take() {
-            close_pipe_handle(p);
+        match accept_err {
+            Some(e) => Err(e),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    /// Runs the synchronous named-pipe server loop until `stop_flag` becomes `true`.
+    /// Runs the multi-threaded named-pipe server loop until `stop_flag` becomes `true`.
     pub fn run_pipe_server_loop(stop_flag: Arc<AtomicBool>) -> Result<(), String> {
         let env = RealGuardEnv;
         run_pipe_server_loop_with(GUARD_PIPE_NAME, stop_flag, &env, create_acl_named_pipe)
@@ -4952,10 +5586,19 @@ pub mod win_pipe_server {
     }
 
     fn unblock_pipe_server_on(pipe_name: &str) {
-        let _ = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(pipe_name);
+        for _ in 0..10 {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(pipe_name)
+            {
+                Ok(_) => return,
+                Err(e) if e.raw_os_error() == Some(PIPE_ERROR_PIPE_BUSY) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => return,
+            }
+        }
     }
 
     #[cfg(test)]
@@ -4994,6 +5637,22 @@ pub mod win_pipe_server {
     }
 
     #[cfg(test)]
+    pub(crate) fn run_test_pipe_server_loop_with_counter(
+        pipe_name: &str,
+        stop_flag: Arc<AtomicBool>,
+        env: &dyn GuardEnv,
+        active_connections: Arc<AtomicUsize>,
+    ) -> Result<(), String> {
+        run_pipe_server_loop_with_counter(
+            pipe_name,
+            stop_flag,
+            env,
+            active_connections,
+            create_test_named_pipe,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn unblock_test_pipe_server(pipe_name: &str) {
         unblock_pipe_server_on(pipe_name);
     }
@@ -5005,6 +5664,7 @@ pub mod win_pipe_server {
 pub const WIN_WATCHDOG_RESPAWN_MIN_INTERVAL_SECS: u64 = 20;
 pub const WIN_WATCHDOG_RESPAWN_MAX_INTERVAL_SECS: u64 = 300;
 pub const WIN_WATCHDOG_HEALTHY_UPTIME_SECS: u64 = 300;
+pub const WIN_WATCHDOG_UNINSTALLING_MAX_AGE_SECS: u64 = 30 * 60;
 
 /// Returns the respawn cooldown (in monotonic seconds) for `consecutive_spawns`:
 /// 20 s, 40 s, 80 s, 160 s, capped at 300 s (5 min), never giving up while AB is active.
@@ -5017,12 +5677,57 @@ pub fn win_watchdog_cooldown_secs(consecutive_spawns: u32) -> u64 {
     secs.min(WIN_WATCHDOG_RESPAWN_MAX_INTERVAL_SECS)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WinWatchdogMarkers {
+    pub uninstalling: bool,
+    pub app_json_exists: bool,
+}
+
+pub fn windows_user_data_dir_from_profile(profile_dir: &Path) -> PathBuf {
+    profile_dir.join("AppData").join("Local").join("chronos")
+}
+
+pub fn build_win_watchdog_launch_command(exe: &Path) -> String {
+    format!("\"{}\" --background", exe.display())
+}
+
+pub fn is_recent_uninstalling_marker(marker: &Path, now: std::time::SystemTime) -> bool {
+    let Ok(meta) = std::fs::metadata(marker) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    let Ok(age) = now.duration_since(modified) else {
+        // Modified timestamp in the future is invalid and must not disable the watchdog.
+        return false;
+    };
+    age.as_secs() <= WIN_WATCHDOG_UNINSTALLING_MAX_AGE_SECS
+}
+
+pub fn read_win_watchdog_markers(
+    store_dir: &Path,
+    user_data_dir: Option<&Path>,
+    now: std::time::SystemTime,
+) -> WinWatchdogMarkers {
+    let uninstalling = is_recent_uninstalling_marker(&store_dir.join(".uninstalling"), now)
+        || user_data_dir.is_some_and(|dir| {
+            is_recent_uninstalling_marker(&dir.join(".uninstalling"), now)
+        });
+    let app_json_exists = user_data_dir.is_some_and(|dir| dir.join("app.json").is_file());
+    WinWatchdogMarkers {
+        uninstalling,
+        app_json_exists,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WinWatchdogInput {
     pub is_dev: bool,
     pub is_dev_exe: bool,
     pub anti_cheat_active: bool,
     pub uninstalling: bool,
+    pub app_json_exists: bool,
     pub exe_exists: bool,
     pub active_session_id: Option<u32>,
     pub app_running_in_session: bool,
@@ -5035,6 +5740,8 @@ pub struct WinWatchdogInput {
 pub struct WinWatchdogState {
     pub last_spawn_monotonic_secs: Option<u64>,
     pub consecutive_spawns: u32,
+    /// The running app stopped answering (G2b): its uptime does not count as healthy.
+    pub app_mute: bool,
 }
 
 impl WinWatchdogState {
@@ -5050,6 +5757,7 @@ pub struct WinWatchdogTickInput {
     pub is_dev_exe: bool,
     pub anti_cheat_active: bool,
     pub uninstalling: bool,
+    pub app_json_exists: bool,
     pub exe_exists: bool,
     pub active_session_id: Option<u32>,
     pub app_running_in_session: bool,
@@ -5080,18 +5788,21 @@ pub fn is_dev_chronos_exe_path(exe: &Path) -> bool {
 }
 
 /// Pure decision function for the Windows guard watchdog:
-/// relaunches `chronos_app.exe --background` only in release mode with Anti-Burla active,
-/// not uninstalling, an active user session present, the app not running in that session,
-/// and outside the monotonic respawn cooldown.
+/// relaunches `chronos_app.exe --background` in release mode when an active user session is present,
+/// the app is not running in that session, and outside the monotonic respawn cooldown.
+/// When Anti-Burla is active, `uninstalling` and missing `app.json` are ignored.
+/// When Anti-Burla is inactive, it skips if `uninstalling` (recent) or `!app_json_exists`.
 pub fn decide_win_watchdog(input: WinWatchdogInput) -> WinWatchdogDecision {
     if input.is_dev || input.is_dev_exe {
         return WinWatchdogDecision::Skip("dev_profile");
     }
     if !input.anti_cheat_active {
-        return WinWatchdogDecision::Skip("anti_cheat_inactive");
-    }
-    if input.uninstalling {
-        return WinWatchdogDecision::Skip("uninstalling");
+        if input.uninstalling {
+            return WinWatchdogDecision::Skip("uninstalling");
+        }
+        if !input.app_json_exists {
+            return WinWatchdogDecision::Skip("app_never_opened");
+        }
     }
     if !input.exe_exists {
         return WinWatchdogDecision::Skip("exe_missing");
@@ -5122,9 +5833,12 @@ pub fn step_win_watchdog<F>(
 where
     F: FnOnce(u32) -> Result<(), String>,
 {
-    if !tick.anti_cheat_active || tick.uninstalling {
+    let suppressed_when_ab_off = !tick.anti_cheat_active
+        && (tick.uninstalling || !tick.app_json_exists);
+    if suppressed_when_ab_off {
         state.reset();
     } else if tick.app_running_in_session
+        && !state.app_mute
         && state.last_spawn_monotonic_secs.is_some_and(|last| {
             tick.monotonic_now_secs.saturating_sub(last) >= WIN_WATCHDOG_HEALTHY_UPTIME_SECS
         })
@@ -5137,6 +5851,7 @@ where
         is_dev_exe: tick.is_dev_exe,
         anti_cheat_active: tick.anti_cheat_active,
         uninstalling: tick.uninstalling,
+        app_json_exists: tick.app_json_exists,
         exe_exists: tick.exe_exists,
         active_session_id: tick.active_session_id,
         app_running_in_session: tick.app_running_in_session,
@@ -5156,6 +5871,467 @@ where
     }
 }
 
+// ---------------------------------------------------------------------------
+// Windows app health (G2b): app process alive but its local API is mute (hung UI isolate)
+
+pub const WIN_HEALTH_PING_INTERVAL_SECS: u64 = 20;
+pub const WIN_HEALTH_PING_TIMEOUT_MS: u64 = 2_000;
+pub const WIN_HEALTH_MAX_RESPONSE_BYTES: usize = 4 * 1024;
+pub const WIN_HEALTH_HANG_FAILURES: u32 = 3;
+pub const WIN_HEALTH_HANG_MIN_SECS: u64 = 60;
+/// Grace after the service starts, the app opens, or the machine resumes from sleep.
+pub const WIN_HEALTH_GRACE_SECS: u64 = 120;
+/// The service checks every ~2 s: a larger gap means sleep, hibernation or a stalled machine.
+pub const WIN_HEALTH_MAX_TICK_GAP_SECS: u64 = 30;
+const WIN_WATCHDOG_LOG_MAX_BYTES: u64 = 64 * 1024;
+
+/// Identity of a running `chronos_app.exe`; `created_at` (process creation FILETIME) tells a
+/// reused PID apart from the original process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WinAppProcess {
+    pub pid: u32,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinPortOwner {
+    /// One of the installed app processes listens on the API port.
+    App(u32),
+    /// Another program holds the port: restarting the app cannot help.
+    Other(u32),
+    /// Nobody listens, but the port cannot be bound either (reserved by Windows).
+    Reserved,
+    Nobody,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WinHangInput {
+    pub failures: u32,
+    pub failing_secs: u64,
+    pub monotonic_now_secs: u64,
+    pub last_spawn_monotonic_secs: Option<u64>,
+    pub consecutive_spawns: u32,
+    pub last_kill_monotonic_secs: Option<u64>,
+    pub tracked_pid: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinHangDecision {
+    Wait(&'static str),
+    PortTaken(WinPortOwner),
+    Kill { pid: u32 },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WinHealthTick<'a> {
+    pub is_dev: bool,
+    pub anti_cheat_active: bool,
+    pub uninstalling: bool,
+    /// Verified installed app processes in the active session, oldest first.
+    pub apps: &'a [WinAppProcess],
+    pub monotonic_now_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinHealthOutcome {
+    Skipped(&'static str),
+    Waiting,
+    Healthy,
+    Failing(u32),
+    Deferred(&'static str),
+    PortTaken(WinPortOwner),
+    Killed { pid: u32 },
+    KillFailed { pid: u32 },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WinHealthState {
+    service_since: Option<u64>,
+    last_tick: Option<u64>,
+    resumed_at: Option<u64>,
+    app: Option<WinAppProcess>,
+    app_since: u64,
+    /// Bumped whenever earlier evidence stops counting, so late ping results are discarded.
+    epoch: u64,
+    failures: u32,
+    first_failure: Option<u64>,
+    last_ping: Option<u64>,
+    last_kill: Option<u64>,
+    last_logged: Option<WinHealthOutcome>,
+}
+
+impl WinHealthState {
+    pub const fn new() -> Self {
+        Self {
+            service_since: None,
+            last_tick: None,
+            resumed_at: None,
+            app: None,
+            app_since: 0,
+            epoch: 0,
+            failures: 0,
+            first_failure: None,
+            last_ping: None,
+            last_kill: None,
+            last_logged: None,
+        }
+    }
+
+    fn forget_evidence(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.failures = 0;
+        self.first_failure = None;
+        self.last_ping = None;
+    }
+
+    /// Returns the log line for `outcome` only when it is worth recording and differs from the
+    /// last one recorded, so a condition that persists is written once.
+    pub fn log_line(&mut self, outcome: WinHealthOutcome) -> Option<String> {
+        let line = match outcome {
+            WinHealthOutcome::Healthy => {
+                // Only the end of a logged problem matters; routine pings stay silent.
+                self.last_logged.take()?;
+                return Some("app voltou a responder".to_string());
+            }
+            WinHealthOutcome::Failing(1) => "app não respondeu à API local".to_string(),
+            WinHealthOutcome::Deferred(why) => format!("app travado; encerramento adiado ({why})"),
+            WinHealthOutcome::PortTaken(owner) => format!(
+                "app sem API: porta indisponível ({owner:?}); reiniciar não resolve, app mantido"
+            ),
+            WinHealthOutcome::Killed { pid } => format!("app travado: PID {pid} encerrado"),
+            WinHealthOutcome::KillFailed { pid } => {
+                format!("app travado: não foi possível encerrar o PID {pid}")
+            }
+            _ => return None,
+        };
+        if self.last_logged == Some(outcome) {
+            return None;
+        }
+        self.last_logged = Some(outcome);
+        Some(line)
+    }
+}
+
+/// Side effects of the health check (network, TCP table, process termination).
+pub trait WinHealthEnv {
+    /// Starts a ping without blocking; ignored while a previous one is still in flight.
+    fn start_ping(&mut self, epoch: u64);
+    /// Takes the finished ping, if any: `(epoch it was started with, valid answer)`.
+    fn take_ping(&mut self) -> Option<(u64, bool)>;
+    fn port_owner(&mut self, app_pids: &[u32]) -> WinPortOwner;
+    /// Must re-validate identity, session and path right before terminating.
+    fn terminate(&mut self, app: WinAppProcess) -> Result<(), String>;
+}
+
+/// Pure decision for an app whose API stopped answering. The kill obeys the same growing wait as
+/// the relaunch, so a killed app can be reopened at once and never in a tight loop.
+pub fn decide_win_app_hang<O>(input: WinHangInput, port_owner: O) -> WinHangDecision
+where
+    O: FnOnce() -> WinPortOwner,
+{
+    if input.failures < WIN_HEALTH_HANG_FAILURES || input.failing_secs < WIN_HEALTH_HANG_MIN_SECS {
+        return WinHangDecision::Wait("not_enough_failures");
+    }
+    let elapsed = |since: u64| input.monotonic_now_secs.saturating_sub(since);
+    let cooldown = win_watchdog_cooldown_secs(input.consecutive_spawns.max(1));
+    if input.last_spawn_monotonic_secs.is_some_and(|t| elapsed(t) < cooldown) {
+        return WinHangDecision::Wait("cooldown");
+    }
+    match port_owner() {
+        WinPortOwner::App(pid) => WinHangDecision::Kill { pid },
+        owner @ (WinPortOwner::Other(_) | WinPortOwner::Reserved) => {
+            WinHangDecision::PortTaken(owner)
+        }
+        WinPortOwner::Nobody => WinHangDecision::Kill { pid: input.tracked_pid },
+        // The cause may be another program: at most one attempt per maximum wait.
+        WinPortOwner::Unknown
+            if input
+                .last_kill_monotonic_secs
+                .is_some_and(|t| elapsed(t) < WIN_WATCHDOG_RESPAWN_MAX_INTERVAL_SECS) =>
+        {
+            WinHangDecision::Wait("port_owner_unknown")
+        }
+        WinPortOwner::Unknown => WinHangDecision::Kill { pid: input.tracked_pid },
+    }
+}
+
+/// Runs one health check. Terminates a hung app at most once per relaunch wait; reopening is left
+/// to [`step_win_watchdog`].
+pub fn step_win_app_health(
+    health: &mut WinHealthState,
+    watchdog: &mut WinWatchdogState,
+    tick: WinHealthTick<'_>,
+    env: &mut dyn WinHealthEnv,
+) -> WinHealthOutcome {
+    let now = tick.monotonic_now_secs;
+    let service_since = *health.service_since.get_or_insert(now);
+    let gap = health
+        .last_tick
+        .is_some_and(|last| now < last || now - last > WIN_HEALTH_MAX_TICK_GAP_SECS);
+    health.last_tick = Some(now);
+    if gap {
+        health.forget_evidence();
+        health.resumed_at = Some(now);
+    }
+
+    let skip = if tick.is_dev {
+        Some("dev_profile")
+    } else if tick.uninstalling && !tick.anti_cheat_active {
+        Some("uninstalling")
+    } else {
+        None
+    };
+    let app = match (skip, tick.apps.first()) {
+        (None, Some(app)) => *app,
+        (reason, _) => {
+            health.forget_evidence();
+            health.app = None;
+            return WinHealthOutcome::Skipped(reason.unwrap_or("app_absent"));
+        }
+    };
+    if health.app != Some(app) {
+        health.forget_evidence();
+        health.app = Some(app);
+        health.app_since = now;
+    }
+
+    let grace_from = service_since
+        .max(health.app_since)
+        .max(health.resumed_at.unwrap_or(0));
+    if now.saturating_sub(grace_from) < WIN_HEALTH_GRACE_SECS {
+        return WinHealthOutcome::Skipped("grace");
+    }
+
+    let result = env
+        .take_ping()
+        .filter(|(epoch, _)| *epoch == health.epoch)
+        .map(|(_, ok)| ok);
+    if health
+        .last_ping
+        .is_none_or(|t| now.saturating_sub(t) >= WIN_HEALTH_PING_INTERVAL_SECS)
+    {
+        health.last_ping = Some(now);
+        env.start_ping(health.epoch);
+    }
+    match result {
+        None => return WinHealthOutcome::Waiting,
+        Some(true) => {
+            health.failures = 0;
+            health.first_failure = None;
+            watchdog.app_mute = false;
+            return WinHealthOutcome::Healthy;
+        }
+        Some(false) => {}
+    }
+
+    health.failures = health.failures.saturating_add(1);
+    let first_failure = *health.first_failure.get_or_insert(now);
+    watchdog.app_mute = true;
+    let app_pids: Vec<u32> = tick.apps.iter().map(|a| a.pid).collect();
+    let decision = decide_win_app_hang(
+        WinHangInput {
+            failures: health.failures,
+            failing_secs: now.saturating_sub(first_failure),
+            monotonic_now_secs: now,
+            last_spawn_monotonic_secs: watchdog.last_spawn_monotonic_secs,
+            consecutive_spawns: watchdog.consecutive_spawns,
+            last_kill_monotonic_secs: health.last_kill,
+            tracked_pid: app.pid,
+        },
+        || env.port_owner(&app_pids),
+    );
+    match decision {
+        WinHangDecision::Wait("not_enough_failures") => WinHealthOutcome::Failing(health.failures),
+        WinHangDecision::Wait(why) => WinHealthOutcome::Deferred(why),
+        WinHangDecision::PortTaken(owner) => WinHealthOutcome::PortTaken(owner),
+        WinHangDecision::Kill { pid } => {
+            let Some(target) = tick.apps.iter().copied().find(|a| a.pid == pid) else {
+                return WinHealthOutcome::KillFailed { pid };
+            };
+            match env.terminate(target) {
+                Ok(()) => {
+                    health.last_kill = Some(now);
+                    health.forget_evidence();
+                    WinHealthOutcome::Killed { pid }
+                }
+                Err(_) => WinHealthOutcome::KillFailed { pid },
+            }
+        }
+    }
+}
+
+/// `true` when `raw` is a complete `200` answer of Chronos' `/api/ping` (`{"pong": true, …}`).
+fn is_valid_ping_response(raw: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(raw);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let mut status_line = head.lines().next().unwrap_or("").split_whitespace();
+    if !status_line.next().is_some_and(|v| v.starts_with("HTTP/1."))
+        || status_line.next() != Some("200")
+    {
+        return false;
+    }
+    // The Dart server answers chunked: look only at the JSON object between the chunk markers.
+    let (Some(start), Some(end)) = (body.find('{'), body.rfind('}')) else {
+        return false;
+    };
+    start < end
+        && serde_json::from_str::<serde_json::Value>(&body[start..=end])
+            .is_ok_and(|v| v.get("pong").and_then(|p| p.as_bool()) == Some(true))
+}
+
+/// Asks `GET /api/ping` with a deadline for the whole exchange and a bounded answer size.
+pub fn ping_chronos_api(addr: std::net::SocketAddr, timeout: std::time::Duration) -> bool {
+    use std::io::{Read, Write};
+    let deadline = std::time::Instant::now() + timeout;
+    let remaining = || {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        (!left.is_zero()).then_some(left)
+    };
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, timeout) else {
+        return false;
+    };
+    let Some(left) = remaining() else {
+        return false;
+    };
+    let request = format!("GET /api/ping HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    if stream.set_write_timeout(Some(left)).is_err() || stream.write_all(request.as_bytes()).is_err()
+    {
+        return false;
+    }
+    let mut raw = Vec::with_capacity(512);
+    let mut chunk = [0u8; 1024];
+    while raw.len() < WIN_HEALTH_MAX_RESPONSE_BYTES {
+        let Some(left) = remaining() else {
+            return false;
+        };
+        if stream.set_read_timeout(Some(left)).is_err() {
+            return false;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&chunk[..n]);
+                if is_valid_ping_response(&raw) {
+                    return true;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Parses a `MIB_TCPTABLE_OWNER_PID` buffer into `(local address, local port, PID)`.
+pub fn parse_tcp_listener_table(buf: &[u8]) -> Vec<([u8; 4], u16, u32)> {
+    const ROW: usize = 24; // state, local addr, local port, remote addr, remote port, PID
+    let Some(count) = buf.first_chunk::<4>().map(|b| u32::from_ne_bytes(*b) as usize) else {
+        return Vec::new();
+    };
+    buf[4..]
+        .chunks_exact(ROW)
+        .take(count)
+        .map(|r| {
+            (
+                [r[4], r[5], r[6], r[7]],
+                u16::from_be_bytes([r[8], r[9]]),
+                u32::from_ne_bytes([r[20], r[21], r[22], r[23]]),
+            )
+        })
+        .collect()
+}
+
+/// Decides who owns `127.0.0.1:port` among the listening sockets.
+pub fn resolve_port_owner(
+    listeners: &[([u8; 4], u16, u32)],
+    port: u16,
+    app_pids: &[u32],
+) -> WinPortOwner {
+    let mut other = None;
+    for (addr, p, pid) in listeners {
+        if *p != port || !matches!(addr, [127, 0, 0, 1] | [0, 0, 0, 0]) {
+            continue;
+        }
+        if app_pids.contains(pid) {
+            return WinPortOwner::App(*pid);
+        }
+        other = Some(*pid);
+    }
+    other.map_or(WinPortOwner::Nobody, WinPortOwner::Other)
+}
+
+fn same_windows_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
+        s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+    };
+    norm(a) == norm(b)
+        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Checks that an inspected process really is the installed Chronos app of this session and user.
+pub fn is_installed_app_process(
+    info: &GuardProcessInfo,
+    installed_exe: &Path,
+    session_id: u32,
+    owner_sid: Option<&str>,
+) -> bool {
+    let exe = info.exe_path.to_string_lossy();
+    super::basename_from_windows_path(&exe).eq_ignore_ascii_case("chronos_app.exe")
+        && same_windows_path(&info.exe_path, installed_exe)
+        && session_id > 0
+        && info.session_id == session_id
+        && owner_sid.is_none_or(|owner| {
+            info.user_sid
+                .as_deref()
+                .is_some_and(|sid| sid.trim().eq_ignore_ascii_case(owner.trim()))
+        })
+}
+
+/// Last check before terminating: the PID must still be the same process and still qualify.
+pub fn validate_hung_app_target(
+    expected: WinAppProcess,
+    created_at: u64,
+    info: &GuardProcessInfo,
+    installed_exe: &Path,
+    session_id: u32,
+    owner_sid: Option<&str>,
+) -> Result<(), String> {
+    if info.pid != expected.pid || created_at != expected.created_at {
+        return Err(format!("PID {} agora é outro processo", expected.pid));
+    }
+    if !is_installed_app_process(info, installed_exe, session_id, owner_sid) {
+        return Err(format!("PID {} não é o Chronos instalado desta sessão", expected.pid));
+    }
+    Ok(())
+}
+
+/// Appends one line to `guard_watchdog.log` (rotated once at 64 KiB). A service has no console,
+/// so this file is where its watchdog decisions can be read.
+pub fn append_watchdog_log(store_dir: &Path, now_utc: i64, line: &str) {
+    use std::io::Write;
+    let path = store_dir.join("guard_watchdog.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > WIN_WATCHDOG_LOG_MAX_BYTES) {
+        let _ = std::fs::rename(&path, store_dir.join("guard_watchdog.log.1"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{now_utc} {line}");
+    }
+}
+
+/// Whether a process seen in the session counts as the running app. A copy of any program renamed
+/// to `chronos_app.exe` must not stop the watchdog; missing information counts as running.
+fn counts_as_running_app(exe_name: &str, exe_path: Option<&Path>, installed: Option<&Path>) -> bool {
+    exe_name.eq_ignore_ascii_case("chronos_app.exe")
+        && match (exe_path, installed) {
+            (Some(path), Some(installed)) => same_windows_path(path, installed),
+            _ => true,
+        }
+}
+
 #[cfg(target_os = "windows")]
 mod win_watchdog {
     use super::*;
@@ -5163,7 +6339,7 @@ mod win_watchdog {
     use std::mem::size_of;
 
     use windows::core::{PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, FILETIME, HANDLE, HLOCAL};
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows::Win32::Security::{
         DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TokenPrimary, TokenUser,
@@ -5181,8 +6357,9 @@ mod win_watchdog {
     };
     use windows::Win32::System::SystemInformation::GetTickCount64;
     use windows::Win32::System::Threading::{
-        CreateProcessAsUserW, CREATE_UNICODE_ENVIRONMENT, NORMAL_PRIORITY_CLASS,
-        PROCESS_INFORMATION, STARTUPINFOW,
+        CreateProcessAsUserW, GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject,
+        CREATE_UNICODE_ENVIRONMENT, NORMAL_PRIORITY_CLASS, PROCESS_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
     };
     use windows::Win32::UI::Shell::GetUserProfileDirectoryW;
 
@@ -5190,7 +6367,11 @@ mod win_watchdog {
         parking_lot::Mutex::new(WinWatchdogState {
             last_spawn_monotonic_secs: None,
             consecutive_spawns: 0,
+            app_mute: false,
         });
+
+    static WIN_HEALTH_STATE: parking_lot::Mutex<WinHealthState> =
+        parking_lot::Mutex::new(WinHealthState::new());
 
     fn monotonic_now_secs() -> u64 {
         // GetTickCount64 counts elapsed ms since boot (including suspend/hibernation)
@@ -5320,9 +6501,17 @@ mod win_watchdog {
         None
     }
 
-    fn is_app_running_in_session(session_id: u32) -> bool {
+    /// Returns whether the app runs in the session and, oldest first, the processes verified as
+    /// the installed app of `owner_sid` (the only ones the health check may terminate).
+    fn app_processes_in_session(
+        session_id: u32,
+        installed: Option<&Path>,
+        owner_sid: Option<&str>,
+    ) -> (bool, Vec<WinAppProcess>) {
+        let mut running = false;
+        let mut verified = Vec::new();
         let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
-            return false;
+            return (false, verified);
         };
         let _guard = HandleGuard(snapshot);
         let mut entry = PROCESSENTRY32W {
@@ -5330,7 +6519,7 @@ mod win_watchdog {
             ..Default::default()
         };
         if unsafe { Process32FirstW(snapshot, &mut entry) }.is_err() {
-            return false;
+            return (false, verified);
         }
         loop {
             let pid = entry.th32ProcessID;
@@ -5341,7 +6530,16 @@ mod win_watchdog {
                     if unsafe { ProcessIdToSessionId(pid, &mut proc_sess) }.is_ok()
                         && proc_sess == session_id
                     {
-                        return true;
+                        let info = RealGuardEnv.inspect_process(pid).ok();
+                        let path = info.as_ref().map(|i| i.exe_path.as_path());
+                        running |= counts_as_running_app(&exe_name, path, installed);
+                        if let (Some(info), Some(exe)) = (&info, installed) {
+                            if is_installed_app_process(info, exe, session_id, owner_sid) {
+                                if let Some(created_at) = process_created_at(pid) {
+                                    verified.push(WinAppProcess { pid, created_at });
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -5349,7 +6547,168 @@ mod win_watchdog {
                 break;
             }
         }
-        false
+        verified.sort_by_key(|p| p.created_at);
+        (running, verified)
+    }
+
+    fn handle_created_at(process: HANDLE) -> Option<u64> {
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) }
+            .ok()?;
+        let FILETIME { dwLowDateTime, dwHighDateTime } = created;
+        Some((u64::from(dwHighDateTime) << 32) | u64::from(dwLowDateTime))
+    }
+
+    fn process_created_at(pid: u32) -> Option<u64> {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        let _guard = HandleGuard(handle);
+        handle_created_at(handle)
+    }
+
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetExtendedTcpTable(
+            table: *mut c_void,
+            size: *mut u32,
+            order: i32,
+            address_family: u32,
+            table_class: u32,
+            reserved: u32,
+        ) -> u32;
+    }
+
+    /// Raw `MIB_TCPTABLE_OWNER_PID` with the IPv4 listening sockets.
+    fn tcp_listener_table() -> Option<Vec<u8>> {
+        const AF_INET: u32 = 2;
+        const TCP_TABLE_OWNER_PID_LISTENER: u32 = 3;
+        const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+        let mut size = 16 * 1024u32;
+        // The table may grow between calls: a few retries with the size Windows asks for.
+        for _ in 0..4 {
+            // u32 storage keeps the alignment the API expects.
+            let mut buf = vec![0u32; (size as usize).div_ceil(4) + 64];
+            size = (buf.len() * 4) as u32;
+            let rc = unsafe {
+                GetExtendedTcpTable(
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut size,
+                    0,
+                    AF_INET,
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                )
+            };
+            match rc {
+                0 => return Some(buf.iter().flat_map(|w| w.to_ne_bytes()).collect()),
+                ERROR_INSUFFICIENT_BUFFER => continue,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    #[derive(Default)]
+    struct PingSlot {
+        in_flight: bool,
+        finished: Option<(u64, bool)>,
+    }
+
+    static PING_SLOT: parking_lot::Mutex<PingSlot> = parking_lot::Mutex::new(PingSlot {
+        in_flight: false,
+        finished: None,
+    });
+
+    struct RealHealthEnv<'a> {
+        session_id: u32,
+        installed: Option<&'a Path>,
+        owner_sid: Option<&'a str>,
+    }
+
+    impl RealHealthEnv<'_> {
+        fn api_addr() -> std::net::SocketAddr {
+            // Release port only: the dev profile never reaches this code.
+            std::net::SocketAddr::from(([127, 0, 0, 1], crate::profile::api_port_for(false)))
+        }
+    }
+
+    impl WinHealthEnv for RealHealthEnv<'_> {
+        fn start_ping(&mut self, epoch: u64) {
+            {
+                let mut slot = PING_SLOT.lock();
+                if slot.in_flight {
+                    return;
+                }
+                *slot = PingSlot { in_flight: true, finished: None };
+            }
+            // Own thread: a mute API must not hold the service loop (contract, clock, logoffs).
+            let spawned = std::thread::Builder::new()
+                .name("chronos-app-ping".into())
+                .spawn(move || {
+                    let ok = ping_chronos_api(
+                        Self::api_addr(),
+                        std::time::Duration::from_millis(WIN_HEALTH_PING_TIMEOUT_MS),
+                    );
+                    *PING_SLOT.lock() = PingSlot { in_flight: false, finished: Some((epoch, ok)) };
+                });
+            if spawned.is_err() {
+                PING_SLOT.lock().in_flight = false;
+            }
+        }
+
+        fn take_ping(&mut self) -> Option<(u64, bool)> {
+            PING_SLOT.lock().finished.take()
+        }
+
+        fn port_owner(&mut self, app_pids: &[u32]) -> WinPortOwner {
+            let Some(table) = tcp_listener_table() else {
+                return WinPortOwner::Unknown;
+            };
+            let addr = Self::api_addr();
+            match resolve_port_owner(&parse_tcp_listener_table(&table), addr.port(), app_pids) {
+                // Windows can reserve port ranges (Hyper-V/WSL): nobody listens, yet nobody can.
+                WinPortOwner::Nobody if std::net::TcpListener::bind(addr).is_err() => {
+                    WinPortOwner::Reserved
+                }
+                owner => owner,
+            }
+        }
+
+        fn terminate(&mut self, app: WinAppProcess) -> Result<(), String> {
+            let result = (|| {
+                let exe = self.installed.ok_or("missing release exe")?;
+                // While this handle is open the PID cannot be reused, so what is checked below is
+                // exactly what gets terminated.
+                let process = unsafe {
+                    OpenProcess(
+                        PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                        false,
+                        app.pid,
+                    )
+                }
+                .map_err(|e| format!("OpenProcess({}) failed: {e}", app.pid))?;
+                let _guard = HandleGuard(process);
+                let created_at =
+                    handle_created_at(process).ok_or("GetProcessTimes failed".to_string())?;
+                let info = RealGuardEnv.inspect_process(app.pid)?;
+                validate_hung_app_target(
+                    app,
+                    created_at,
+                    &info,
+                    exe,
+                    self.session_id,
+                    self.owner_sid,
+                )?;
+                unsafe { TerminateProcess(process, 1) }
+                    .map_err(|e| format!("TerminateProcess({}) failed: {e}", app.pid))?;
+                // Termination is asynchronous; wait briefly so the relaunch sees the app gone.
+                unsafe { WaitForSingleObject(process, 1_000) };
+                Ok(())
+            })();
+            if let Err(e) = &result {
+                eprintln!("chronos-guard app health: {e}");
+            }
+            result
+        }
     }
 
     fn resolve_release_app_exe(profile_dir: Option<&Path>) -> Option<PathBuf> {
@@ -5407,7 +6766,7 @@ mod win_watchdog {
         let _env_guard = EnvBlockGuard(env_block);
 
         let exe_w = to_wide_nul(&exe.to_string_lossy());
-        let mut cmd_w = to_wide_nul(&format!("\"{}\" --background", exe.display()));
+        let mut cmd_w = to_wide_nul(&build_win_watchdog_launch_command(exe));
         let dir_w = exe
             .parent()
             .map(|p| to_wide_nul(&p.to_string_lossy()));
@@ -5500,7 +6859,7 @@ mod win_watchdog {
             return false;
         }
         let store_dir = windows_program_data_dir();
-        let now_secs = crate::trusted_time::system_now_secs();
+        let now_secs = guard_now_secs(&store_dir);
         let candidate_dbs = candidate_db_paths_from_store(&store_dir);
         let anti_cheat_active =
             evaluate_and_sync_watchdog_anti_cheat_at(&store_dir, &candidate_dbs, now_secs);
@@ -5508,10 +6867,6 @@ mod win_watchdog {
         let _ = reconcile_safeboot_keys_with(anti_cheat_active, &RealGuardEnv);
         let _ = reconcile_browser_privacy_policies_with(anti_cheat_active, &RealGuardEnv);
         let _ = check_and_log_safe_mode_with(&RealGuardEnv, anti_cheat_active, now_secs);
-        if !anti_cheat_active {
-            WIN_WATCHDOG_STATE.lock().reset();
-            return false;
-        }
 
         let owner_sid = RealGuardEnv.owner_sid();
         let Some((session_id, profile_dir)) = find_active_user_session(owner_sid.as_deref())
@@ -5519,31 +6874,56 @@ mod win_watchdog {
             return false;
         };
 
-        let uninstalling = store_dir.join(".uninstalling").exists()
-            || profile_dir.as_ref().is_some_and(|p| {
-                p.join("AppData")
-                    .join("Local")
-                    .join("chronos")
-                    .join(".uninstalling")
-                    .exists()
-            });
+        let user_data_dir = profile_dir
+            .as_deref()
+            .map(windows_user_data_dir_from_profile);
+        let markers = read_win_watchdog_markers(
+            &store_dir,
+            user_data_dir.as_deref(),
+            std::time::SystemTime::now(),
+        );
 
         let exe_opt = resolve_release_app_exe(profile_dir.as_deref());
         let is_dev_exe = exe_opt.as_ref().is_some_and(|p| is_dev_chronos_exe_path(p));
         let exe_exists = exe_opt.as_ref().is_some_and(|p| p.is_file());
-        let app_running_in_session = is_app_running_in_session(session_id);
-        if !uninstalling && !app_running_in_session {
-            let _ = enforce_blocked_apps_in_session(session_id, owner_sid.as_deref());
-        }
+        let installed = exe_opt.as_deref();
+        let (mut app_running_in_session, apps) =
+            app_processes_in_session(session_id, installed, owner_sid.as_deref());
         let mono_now = monotonic_now_secs();
         let mut state = WIN_WATCHDOG_STATE.lock();
+        {
+            let mut health = WIN_HEALTH_STATE.lock();
+            let outcome = step_win_app_health(
+                &mut health,
+                &mut state,
+                WinHealthTick {
+                    is_dev: is_dev_exe,
+                    anti_cheat_active,
+                    uninstalling: markers.uninstalling,
+                    apps: &apps,
+                    monotonic_now_secs: mono_now,
+                },
+                &mut RealHealthEnv { session_id, installed, owner_sid: owner_sid.as_deref() },
+            );
+            if let Some(line) = health.log_line(outcome) {
+                append_watchdog_log(&store_dir, now_secs, &line);
+            }
+            if matches!(outcome, WinHealthOutcome::Killed { .. }) {
+                app_running_in_session =
+                    app_processes_in_session(session_id, installed, owner_sid.as_deref()).0;
+            }
+        }
+        if anti_cheat_active && !app_running_in_session {
+            let _ = enforce_blocked_apps_in_session(session_id, owner_sid.as_deref());
+        }
         match step_win_watchdog(
             &mut state,
             WinWatchdogTickInput {
                 is_dev: false,
                 is_dev_exe,
                 anti_cheat_active,
-                uninstalling,
+                uninstalling: markers.uninstalling,
+                app_json_exists: markers.app_json_exists,
                 exe_exists,
                 active_session_id: Some(session_id),
                 app_running_in_session,
@@ -5555,6 +6935,7 @@ mod win_watchdog {
                     .ok_or_else(|| "missing release exe".to_string())?;
                 match launch_app_in_session(sid, exe) {
                     Ok(()) => {
+                        append_watchdog_log(&store_dir, now_secs, "app reaberto em segundo plano");
                         eprintln!(
                             "chronos-guard watchdog: relaunched {} in session {}",
                             exe.display(),
@@ -5589,7 +6970,23 @@ pub fn ensure_windows_app_running() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct SyncRefCell<T>(parking_lot::Mutex<T>);
+
+    impl<T> SyncRefCell<T> {
+        fn new(val: T) -> Self {
+            Self(parking_lot::Mutex::new(val))
+        }
+        fn borrow(&self) -> parking_lot::MutexGuard<'_, T> {
+            self.0.lock()
+        }
+        fn borrow_mut(&self) -> parking_lot::MutexGuard<'_, T> {
+            self.0.lock()
+        }
+    }
+
+    use SyncRefCell as RefCell;
 
     fn build_fake_xpi_bytes(signed: bool) -> Vec<u8> {
         let mut bytes = b"PK\x03\x04manifest.json{\"version\":\"1.1.0\"}".to_vec();
@@ -5600,6 +6997,7 @@ mod tests {
     }
 
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     #[derive(Default)]
     struct FakeGuardEnv {
@@ -5619,6 +7017,11 @@ mod tests {
         cleanboot: i32,
         boot_id: String,
         tamper_events: RefCell<Vec<(i64, String, String)>>,
+        cloud_delay_ms: u64,
+        cloud_get_data_b64: Option<String>,
+        mutation_delay_ms: u64,
+        in_flight_mutations: AtomicUsize,
+        max_concurrent_mutations: AtomicUsize,
     }
 
     impl GuardEnv for FakeGuardEnv {
@@ -5693,6 +7096,36 @@ mod tests {
                 .borrow_mut()
                 .push((now_utc, kind.to_string(), detail.to_string()));
             true
+        }
+        fn handle_cloud_ipc(
+            &self,
+            req: crate::sync::cloud::guard_ipc::CloudIpcRequest,
+        ) -> Option<crate::sync::cloud::guard_ipc::CloudIpcResponse> {
+            if let crate::sync::cloud::guard_ipc::CloudIpcRequest::CloudGet { .. } = req {
+                if let Some(ref data_b64) = self.cloud_get_data_b64 {
+                    return Some(crate::sync::cloud::guard_ipc::CloudIpcResponse {
+                        ok: true,
+                        message: None,
+                        cloud_status: None,
+                        cloud_list: None,
+                        cloud_data_b64: Some(data_b64.clone()),
+                        cloud_error_kind: None,
+                    });
+                }
+            }
+            if self.cloud_delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(self.cloud_delay_ms));
+                return Some(crate::sync::cloud::guard_ipc::CloudIpcResponse::ok_msg("ok"));
+            }
+            None
+        }
+        fn on_state_mutation_for_test(&self) {
+            let cur = self.in_flight_mutations.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+            self.max_concurrent_mutations.fetch_max(cur, AtomicOrdering::SeqCst);
+            if self.mutation_delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(self.mutation_delay_ms));
+            }
+            self.in_flight_mutations.fetch_sub(1, AtomicOrdering::SeqCst);
         }
     }
 
@@ -6811,6 +8244,7 @@ mod tests {
             is_dev_exe: false,
             anti_cheat_active: true,
             uninstalling: false,
+            app_json_exists: true,
             exe_exists: true,
             active_session_id: Some(1),
             app_running_in_session: false,
@@ -6844,22 +8278,31 @@ mod tests {
             r"C:\Program Files\Chronos\chronos_app.exe"
         )));
 
-        // Anti-Burla off -> never relaunch.
+        // Anti-Burla off with app.json and not uninstalling -> relaunch.
         assert_eq!(
             decide_win_watchdog(WinWatchdogInput {
                 anti_cheat_active: false,
                 ..base
             }),
-            WinWatchdogDecision::Skip("anti_cheat_inactive")
+            WinWatchdogDecision::Relaunch { session_id: 1 }
         );
 
-        // Uninstalling or missing exe -> never relaunch.
+        // Uninstalling skips only when Anti-Burla is off; with Anti-Burla on it is ignored.
         assert_eq!(
             decide_win_watchdog(WinWatchdogInput {
+                anti_cheat_active: false,
                 uninstalling: true,
                 ..base
             }),
             WinWatchdogDecision::Skip("uninstalling")
+        );
+        assert_eq!(
+            decide_win_watchdog(WinWatchdogInput {
+                anti_cheat_active: true,
+                uninstalling: true,
+                ..base
+            }),
+            WinWatchdogDecision::Relaunch { session_id: 1 }
         );
         assert_eq!(
             decide_win_watchdog(WinWatchdogInput {
@@ -6934,6 +8377,7 @@ mod tests {
             is_dev_exe: false,
             anti_cheat_active,
             uninstalling: false,
+            app_json_exists: true,
             exe_exists: true,
             active_session_id: Some(1),
             app_running_in_session: false,
@@ -7014,7 +8458,8 @@ mod tests {
         assert!(matches!(st3, AntiCheatUninstallState::Unreadable { .. }));
         assert!(decide_uninstall_allowed(&st3).is_err());
 
-        // 4. Estado conhecido Inactive + nenhum banco (AB nunca ligado / desligado) -> NÃO relançar + desinstalação liberada.
+        // 4. Estado conhecido Inactive + nenhum banco (AB nunca ligado / desligado) -> AB inativo;
+        // com app já aberto antes relança e desinstalação é liberada.
         let _ = std::fs::remove_file(&db_path);
         write_db_ab(&db_path, "OFF", None);
         assert!(!evaluate_and_sync_watchdog_anti_cheat_at(&tmp, &candidates, 1_030));
@@ -7022,29 +8467,31 @@ mod tests {
         assert_eq!(cached_off.mode, "OFF");
         std::fs::remove_file(&db_path).unwrap();
         let active4 = evaluate_and_sync_watchdog_anti_cheat_at(&tmp, &candidates, 1_035);
+        assert!(!active4);
         assert_eq!(
             decide_win_watchdog(base_wd(active4, 1_035)),
-            WinWatchdogDecision::Skip("anti_cheat_inactive"),
-            "caso 4: estado conhecido Inactive + nenhum banco não deve relançar"
+            WinWatchdogDecision::Relaunch { session_id: 1 },
+            "caso 4: estado conhecido Inactive + app já aberto deve relançar"
         );
         let st4 = check_uninstall_anti_cheat_from_store_dir_at(&tmp, &candidates, 1_035);
         assert_eq!(st4, AntiCheatUninstallState::Inactive);
         assert!(decide_uninstall_allowed(&st4).is_ok());
 
-        // 5. Nuke expirado no estado conhecido + banco sumido -> NÃO relançar + desinstalação liberada.
+        // 5. Nuke expirado no estado conhecido + banco sumido -> AB inativo (app já aberto relança) + desinstalação liberada.
         write_db_ab(&db_path, "NUKE", Some(2_000));
         assert!(evaluate_and_sync_watchdog_anti_cheat_at(&tmp, &candidates, 1_500));
         let cached_nuke = read_persisted_ab_state(&tmp).unwrap();
         assert_eq!(cached_nuke.mode, "NUKE");
         assert_eq!(cached_nuke.nuke_until_utc, Some(2_000));
         std::fs::remove_file(&db_path).unwrap();
-        // Antes de expirar (1999) ainda relança e recusa desinstalar; após expirar (2000) não relança e libera.
+        // Antes de expirar (1999) ainda relança e recusa desinstalar; após expirar (2000) app já aberto relança e libera desinstalação.
         assert!(evaluate_and_sync_watchdog_anti_cheat_at(&tmp, &candidates, 1_999));
         let active5 = evaluate_and_sync_watchdog_anti_cheat_at(&tmp, &candidates, 2_000);
+        assert!(!active5);
         assert_eq!(
             decide_win_watchdog(base_wd(active5, 2_000)),
-            WinWatchdogDecision::Skip("anti_cheat_inactive"),
-            "caso 5: Nuke expirado + banco sumido não deve relançar"
+            WinWatchdogDecision::Relaunch { session_id: 1 },
+            "caso 5: Nuke expirado + app já aberto deve relançar"
         );
         let st5 = check_uninstall_anti_cheat_from_store_dir_at(&tmp, &candidates, 2_000);
         assert_eq!(st5, AntiCheatUninstallState::Inactive);
@@ -7355,6 +8802,49 @@ mod tests {
         let corrupt_resp = handle_guard_request_with(GuardRequest::CloudStatus, &env);
         assert!(!corrupt_resp.ok);
         assert_eq!(corrupt_resp.cloud_error_kind.as_deref(), Some("corrupt"));
+    }
+
+    #[test]
+    fn cloud_cred_renewed_token_never_revives_a_disconnected_or_replaced_account() {
+        use crate::platform::windows::admin_contract::tests::TempDirGuard;
+        use crate::sync::cloud::account::CloudAccount;
+        use crate::sync::cloud::guard_ipc::PrivilegedCloudStore;
+
+        let dir = TempDirGuard::new("win_cloud_renew");
+        let env = FakeGuardEnv { store: dir.path().to_path_buf(), ..Default::default() };
+        let acc = |provider: &str, access: &str, refresh: &str| CloudAccount {
+            provider: provider.into(),
+            access_token: access.into(),
+            refresh_token: refresh.into(),
+            ..Default::default()
+        };
+        let store = WinGuardCloudStore::new(&env);
+        let begin = |a: &CloudAccount| {
+            store.save_account(a).unwrap();
+            assert_eq!(store.load_account().unwrap().as_ref(), Some(a));
+            store.save_hook()
+        };
+
+        // Same account: renewals are saved, including a rotated refresh token twice in a row.
+        let hook = begin(&acc("gdrive", "a1", "r1"));
+        for renewed in [acc("gdrive", "a2", "r2"), acc("gdrive", "a3", "r3")] {
+            hook(&renewed).unwrap();
+            assert_eq!(store.load_account().unwrap(), Some(renewed));
+        }
+
+        // Disconnected while the renewal was in flight.
+        let hook = begin(&acc("gdrive", "a1", "r1"));
+        store.clear_account().unwrap();
+        hook(&acc("gdrive", "a2", "r2")).unwrap();
+        assert_eq!(store.load_account().unwrap(), None, "conta desconectada voltou");
+
+        // Replaced (other provider, or same provider signed in again).
+        for other in [acc("onedrive", "x", "r1"), acc("gdrive", "x", "r9")] {
+            let hook = begin(&acc("gdrive", "a1", "r1"));
+            WinGuardCloudStore::new(&env).save_account(&other).unwrap();
+            hook(&acc("gdrive", "a2", "r2")).unwrap();
+            assert_eq!(store.load_account().unwrap(), Some(other), "conta trocada foi sobrescrita");
+        }
     }
 
     #[test]
@@ -9526,6 +11016,7 @@ mod tests {
             is_dev_exe: false,
             anti_cheat_active: ab,
             uninstalling: false,
+            app_json_exists: true,
             exe_exists: true,
             active_session_id: Some(1),
             app_running_in_session: false,
@@ -9586,6 +11077,7 @@ mod tests {
                     is_dev_exe: false,
                     anti_cheat_active: ab_forward,
                     uninstalling: false,
+                    app_json_exists: true,
                     exe_exists: true,
                     active_session_id: Some(1),
                     app_running_in_session: false,
@@ -9606,6 +11098,7 @@ mod tests {
             is_dev_exe: false,
             anti_cheat_active: true,
             uninstalling: false,
+            app_json_exists: true,
             exe_exists: true,
             active_session_id: Some(1),
             app_running_in_session: false,
@@ -9636,6 +11129,7 @@ mod tests {
             is_dev_exe: false,
             anti_cheat_active: true,
             uninstalling: false,
+            app_json_exists: true,
             exe_exists: true,
             active_session_id: Some(1),
             app_running_in_session: running,
@@ -9697,12 +11191,13 @@ mod tests {
     }
 
     #[test]
-    fn win_watchdog_e_ab_active_relaunches_ab_inactive_skips() {
+    fn win_watchdog_e_ab_active_and_inactive_both_relaunch_when_app_opened() {
         let base = WinWatchdogInput {
             is_dev: false,
             is_dev_exe: false,
             anti_cheat_active: true,
             uninstalling: false,
+            app_json_exists: true,
             exe_exists: true,
             active_session_id: Some(1),
             app_running_in_session: false,
@@ -9719,7 +11214,7 @@ mod tests {
                 anti_cheat_active: false,
                 ..base
             }),
-            WinWatchdogDecision::Skip("anti_cheat_inactive")
+            WinWatchdogDecision::Relaunch { session_id: 1 }
         );
     }
 
@@ -9730,6 +11225,7 @@ mod tests {
             is_dev_exe: false,
             anti_cheat_active: true,
             uninstalling: false,
+            app_json_exists: true,
             exe_exists: true,
             active_session_id: Some(1),
             app_running_in_session: false,
@@ -9760,6 +11256,7 @@ mod tests {
             is_dev_exe: false,
             anti_cheat_active: true,
             uninstalling: false,
+            app_json_exists: true,
             exe_exists: true,
             active_session_id: Some(1),
             app_running_in_session: false,
@@ -9775,6 +11272,464 @@ mod tests {
             }),
             WinWatchdogDecision::Relaunch { session_id: 1 }
         );
+    }
+
+    #[test]
+    fn g2a_1_ab_off_absent_no_marker_relaunches_in_background() {
+        let dir = std::env::temp_dir().join(format!("chronos_g2a_1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("ProgramData");
+        let user_data = windows_user_data_dir_from_profile(&dir.join("Users").join("daniel"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::write(user_data.join("app.json"), br#"{"pid":123,"exe":"C:\\Program Files\\Chronos\\chronos_app.exe"}"#).unwrap();
+
+        let markers = read_win_watchdog_markers(&store, Some(&user_data), std::time::SystemTime::now());
+        assert!(!markers.uninstalling);
+        assert!(markers.app_json_exists);
+
+        let dec = decide_win_watchdog(WinWatchdogInput {
+            is_dev: false,
+            is_dev_exe: false,
+            anti_cheat_active: false,
+            uninstalling: markers.uninstalling,
+            app_json_exists: markers.app_json_exists,
+            exe_exists: true,
+            active_session_id: Some(1),
+            app_running_in_session: false,
+            monotonic_now_secs: 1_000,
+            last_spawn_monotonic_secs: None,
+            consecutive_spawns: 0,
+        });
+        assert_eq!(dec, WinWatchdogDecision::Relaunch { session_id: 1 });
+        let cmd = build_win_watchdog_launch_command(Path::new(r"C:\Program Files\Chronos\chronos_app.exe"));
+        assert!(cmd.ends_with("--background"), "cmd={cmd}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g2a_2_ab_off_with_closed_by_user_file_still_relaunches() {
+        let dir = std::env::temp_dir().join(format!("chronos_g2a_2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("ProgramData");
+        let user_data = windows_user_data_dir_from_profile(&dir.join("Users").join("daniel"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::write(user_data.join("app.json"), b"{}").unwrap();
+        std::fs::write(user_data.join("closed_by_user"), b"2026-12-22T00:00:00Z").unwrap();
+
+        let markers = read_win_watchdog_markers(&store, Some(&user_data), std::time::SystemTime::now());
+        assert!(markers.app_json_exists);
+
+        let dec = decide_win_watchdog(WinWatchdogInput {
+            is_dev: false,
+            is_dev_exe: false,
+            anti_cheat_active: false,
+            uninstalling: markers.uninstalling,
+            app_json_exists: markers.app_json_exists,
+            exe_exists: true,
+            active_session_id: Some(1),
+            app_running_in_session: false,
+            monotonic_now_secs: 1_000,
+            last_spawn_monotonic_secs: None,
+            consecutive_spawns: 0,
+        });
+        assert_eq!(dec, WinWatchdogDecision::Relaunch { session_id: 1 });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g2a_3_ab_on_with_closed_by_user_file_still_relaunches() {
+        let dir = std::env::temp_dir().join(format!("chronos_g2a_3_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("ProgramData");
+        let user_data = windows_user_data_dir_from_profile(&dir.join("Users").join("daniel"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::write(user_data.join("app.json"), b"{}").unwrap();
+        std::fs::write(user_data.join("closed_by_user"), b"2026-12-22T00:00:00Z").unwrap();
+
+        let markers = read_win_watchdog_markers(&store, Some(&user_data), std::time::SystemTime::now());
+        let dec = decide_win_watchdog(WinWatchdogInput {
+            is_dev: false,
+            is_dev_exe: false,
+            anti_cheat_active: true,
+            uninstalling: markers.uninstalling,
+            app_json_exists: markers.app_json_exists,
+            exe_exists: true,
+            active_session_id: Some(1),
+            app_running_in_session: false,
+            monotonic_now_secs: 1_000,
+            last_spawn_monotonic_secs: None,
+            consecutive_spawns: 0,
+        });
+        assert_eq!(dec, WinWatchdogDecision::Relaunch { session_id: 1 });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g2a_4_ab_on_ignores_uninstalling_in_both_dirs() {
+        let dir = std::env::temp_dir().join(format!("chronos_g2a_4_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("ProgramData");
+        let user_data = windows_user_data_dir_from_profile(&dir.join("Users").join("daniel"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::write(user_data.join("app.json"), b"{}").unwrap();
+
+        for marker_dir in [&store, &user_data] {
+            let marker = marker_dir.join(".uninstalling");
+            std::fs::write(&marker, b"1").unwrap();
+            let markers = read_win_watchdog_markers(&store, Some(&user_data), std::time::SystemTime::now());
+            assert!(markers.uninstalling);
+            let mut state = WinWatchdogState {
+                last_spawn_monotonic_secs: Some(900),
+                consecutive_spawns: 2,
+                app_mute: false,
+            };
+            let out = step_win_watchdog(
+                &mut state,
+                WinWatchdogTickInput {
+                    is_dev: false,
+                    is_dev_exe: false,
+                    anti_cheat_active: true,
+                    uninstalling: markers.uninstalling,
+                    app_json_exists: true,
+                    exe_exists: true,
+                    active_session_id: Some(1),
+                    app_running_in_session: false,
+                    monotonic_now_secs: 1_000,
+                },
+                |_| Ok(()),
+            );
+            assert_eq!(out, WinWatchdogStepOutcome::Relaunched { session_id: 1 });
+            assert_eq!(state.consecutive_spawns, 3);
+            std::fs::remove_file(&marker).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g2a_5_ab_off_uninstalling_recent_skips_31min_or_future_relaunches() {
+        let dir = std::env::temp_dir().join(format!("chronos_g2a_5_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("ProgramData");
+        let user_data = windows_user_data_dir_from_profile(&dir.join("Users").join("daniel"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::write(user_data.join("app.json"), b"{}").unwrap();
+
+        let now = std::time::SystemTime::now();
+        for marker_dir in [&store, &user_data] {
+            let marker = marker_dir.join(".uninstalling");
+            {
+                let f = std::fs::File::create(&marker).unwrap();
+                f.set_modified(now).unwrap();
+            }
+            let m_new = read_win_watchdog_markers(&store, Some(&user_data), now);
+            assert!(m_new.uninstalling);
+            assert_eq!(
+                decide_win_watchdog(WinWatchdogInput {
+                    is_dev: false,
+                    is_dev_exe: false,
+                    anti_cheat_active: false,
+                    uninstalling: m_new.uninstalling,
+                    app_json_exists: true,
+                    exe_exists: true,
+                    active_session_id: Some(1),
+                    app_running_in_session: false,
+                    monotonic_now_secs: 1_000,
+                    last_spawn_monotonic_secs: None,
+                    consecutive_spawns: 0,
+                }),
+                WinWatchdogDecision::Skip("uninstalling")
+            );
+
+            // Exactly 30 min old -> still recent -> skips
+            {
+                let f = std::fs::OpenOptions::new().write(true).open(&marker).unwrap();
+                f.set_modified(now - std::time::Duration::from_secs(30 * 60)).unwrap();
+            }
+            let m_30m = read_win_watchdog_markers(&store, Some(&user_data), now);
+            assert!(m_30m.uninstalling, "30 min old .uninstalling must still be recent");
+            assert_eq!(
+                decide_win_watchdog(WinWatchdogInput {
+                    is_dev: false,
+                    is_dev_exe: false,
+                    anti_cheat_active: false,
+                    uninstalling: m_30m.uninstalling,
+                    app_json_exists: true,
+                    exe_exists: true,
+                    active_session_id: Some(1),
+                    app_running_in_session: false,
+                    monotonic_now_secs: 1_000,
+                    last_spawn_monotonic_secs: None,
+                    consecutive_spawns: 0,
+                }),
+                WinWatchdogDecision::Skip("uninstalling")
+            );
+
+            // 31 min old -> expired -> relaunches
+            {
+                let f = std::fs::OpenOptions::new().write(true).open(&marker).unwrap();
+                f.set_modified(now - std::time::Duration::from_secs(31 * 60)).unwrap();
+            }
+            let m_old = read_win_watchdog_markers(&store, Some(&user_data), now);
+            assert!(!m_old.uninstalling, "31 min old .uninstalling must expire");
+            assert_eq!(
+                decide_win_watchdog(WinWatchdogInput {
+                    is_dev: false,
+                    is_dev_exe: false,
+                    anti_cheat_active: false,
+                    uninstalling: m_old.uninstalling,
+                    app_json_exists: true,
+                    exe_exists: true,
+                    active_session_id: Some(1),
+                    app_running_in_session: false,
+                    monotonic_now_secs: 1_000,
+                    last_spawn_monotonic_secs: None,
+                    consecutive_spawns: 0,
+                }),
+                WinWatchdogDecision::Relaunch { session_id: 1 }
+            );
+
+            // Timestamp in the future -> invalid -> relaunches
+            {
+                let f = std::fs::OpenOptions::new().write(true).open(&marker).unwrap();
+                f.set_modified(now + std::time::Duration::from_secs(60)).unwrap();
+            }
+            let m_future = read_win_watchdog_markers(&store, Some(&user_data), now);
+            assert!(!m_future.uninstalling, "future .uninstalling must be ignored");
+            assert_eq!(
+                decide_win_watchdog(WinWatchdogInput {
+                    is_dev: false,
+                    is_dev_exe: false,
+                    anti_cheat_active: false,
+                    uninstalling: m_future.uninstalling,
+                    app_json_exists: true,
+                    exe_exists: true,
+                    active_session_id: Some(1),
+                    app_running_in_session: false,
+                    monotonic_now_secs: 1_000,
+                    last_spawn_monotonic_secs: None,
+                    consecutive_spawns: 0,
+                }),
+                WinWatchdogDecision::Relaunch { session_id: 1 }
+            );
+
+            std::fs::remove_file(&marker).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g2a_6_ab_off_crash_loop_exponential_backoff_up_to_5min() {
+        let mut state = WinWatchdogState::default();
+        let tick = |mono: u64, running: bool| WinWatchdogTickInput {
+            is_dev: false,
+            is_dev_exe: false,
+            anti_cheat_active: false,
+            uninstalling: false,
+            app_json_exists: true,
+            exe_exists: true,
+            active_session_id: Some(1),
+            app_running_in_session: running,
+            monotonic_now_secs: mono,
+        };
+        let mut now = 100u64;
+        assert_eq!(
+            step_win_watchdog(&mut state, tick(now, false), |_| Ok(())),
+            WinWatchdogStepOutcome::Relaunched { session_id: 1 }
+        );
+        for wait in [20u64, 40, 80, 160, 300] {
+            assert_eq!(
+                step_win_watchdog(&mut state, tick(now + wait - 1, false), |_| Ok(())),
+                WinWatchdogStepOutcome::Skipped("cooldown")
+            );
+            now += wait;
+            assert_eq!(
+                step_win_watchdog(&mut state, tick(now, false), |_| Ok(())),
+                WinWatchdogStepOutcome::Relaunched { session_id: 1 }
+            );
+        }
+        assert_eq!(
+            step_win_watchdog(&mut state, tick(now + 299, false), |_| Ok(())),
+            WinWatchdogStepOutcome::Skipped("cooldown")
+        );
+        assert_eq!(
+            step_win_watchdog(&mut state, tick(now + 300, false), |_| Ok(())),
+            WinWatchdogStepOutcome::Relaunched { session_id: 1 }
+        );
+    }
+
+    #[test]
+    fn g2a_7_missing_app_json_skips_with_ab_off_but_ab_on_still_protects() {
+        let dir = std::env::temp_dir().join(format!("chronos_g2a_7_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("ProgramData");
+        let user_data = windows_user_data_dir_from_profile(&dir.join("Users").join("daniel"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&user_data).unwrap();
+
+        let markers = read_win_watchdog_markers(&store, Some(&user_data), std::time::SystemTime::now());
+        assert!(!markers.app_json_exists);
+        assert_eq!(
+            decide_win_watchdog(WinWatchdogInput {
+                is_dev: false,
+                is_dev_exe: false,
+                anti_cheat_active: false,
+                uninstalling: false,
+                app_json_exists: markers.app_json_exists,
+                exe_exists: true,
+                active_session_id: Some(1),
+                app_running_in_session: false,
+                monotonic_now_secs: 1_000,
+                last_spawn_monotonic_secs: None,
+                consecutive_spawns: 0,
+            }),
+            WinWatchdogDecision::Skip("app_never_opened")
+        );
+        assert_eq!(
+            decide_win_watchdog(WinWatchdogInput {
+                is_dev: false,
+                is_dev_exe: false,
+                anti_cheat_active: true,
+                uninstalling: false,
+                app_json_exists: markers.app_json_exists,
+                exe_exists: true,
+                active_session_id: Some(1),
+                app_running_in_session: false,
+                monotonic_now_secs: 1_000,
+                last_spawn_monotonic_secs: None,
+                consecutive_spawns: 0,
+            }),
+            WinWatchdogDecision::Relaunch { session_id: 1 }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g2a_8_dev_profile_or_dev_exe_never_relaunches_even_with_ab_off() {
+        let base = WinWatchdogInput {
+            is_dev: false,
+            is_dev_exe: false,
+            anti_cheat_active: false,
+            uninstalling: false,
+            app_json_exists: true,
+            exe_exists: true,
+            active_session_id: Some(1),
+            app_running_in_session: false,
+            monotonic_now_secs: 1_000,
+            last_spawn_monotonic_secs: None,
+            consecutive_spawns: 0,
+        };
+        assert_eq!(
+            decide_win_watchdog(WinWatchdogInput { is_dev: true, ..base }),
+            WinWatchdogDecision::Skip("dev_profile")
+        );
+        assert_eq!(
+            decide_win_watchdog(WinWatchdogInput { is_dev_exe: true, ..base }),
+            WinWatchdogDecision::Skip("dev_profile")
+        );
+    }
+
+    #[test]
+    fn g2a_9_no_active_session_never_relaunches() {
+        let base = WinWatchdogInput {
+            is_dev: false,
+            is_dev_exe: false,
+            anti_cheat_active: false,
+            uninstalling: false,
+            app_json_exists: true,
+            exe_exists: true,
+            active_session_id: None,
+            app_running_in_session: false,
+            monotonic_now_secs: 1_000,
+            last_spawn_monotonic_secs: None,
+            consecutive_spawns: 0,
+        };
+        assert_eq!(decide_win_watchdog(base), WinWatchdogDecision::Skip("no_active_session"));
+        assert_eq!(
+            decide_win_watchdog(WinWatchdogInput { active_session_id: Some(0), ..base }),
+            WinWatchdogDecision::Skip("no_active_session")
+        );
+    }
+
+    #[test]
+    fn g2a_10_ab_off_and_on_with_closed_by_user_file_both_relaunch() {
+        let dir = std::env::temp_dir().join(format!("chronos_g2a_10_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("ProgramData");
+        let user_data = windows_user_data_dir_from_profile(&dir.join("Users").join("daniel"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::write(user_data.join("app.json"), b"{}").unwrap();
+        std::fs::write(user_data.join("closed_by_user"), b"2026-12-22T00:00:00Z").unwrap();
+
+        let markers = read_win_watchdog_markers(&store, Some(&user_data), std::time::SystemTime::now());
+        let mut state = WinWatchdogState::default();
+        let off_out = step_win_watchdog(
+            &mut state,
+            WinWatchdogTickInput {
+                is_dev: false,
+                is_dev_exe: false,
+                anti_cheat_active: false,
+                uninstalling: markers.uninstalling,
+                app_json_exists: markers.app_json_exists,
+                exe_exists: true,
+                active_session_id: Some(1),
+                app_running_in_session: false,
+                monotonic_now_secs: 1_000,
+            },
+            |_| Ok(()),
+        );
+        assert_eq!(off_out, WinWatchdogStepOutcome::Relaunched { session_id: 1 });
+
+        let on_out = step_win_watchdog(
+            &mut state,
+            WinWatchdogTickInput {
+                is_dev: false,
+                is_dev_exe: false,
+                anti_cheat_active: true,
+                uninstalling: markers.uninstalling,
+                app_json_exists: markers.app_json_exists,
+                exe_exists: true,
+                active_session_id: Some(1),
+                app_running_in_session: false,
+                monotonic_now_secs: 1_020,
+            },
+            |_| Ok(()),
+        );
+        assert_eq!(on_out, WinWatchdogStepOutcome::Relaunched { session_id: 1 });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g2a_11_unreadable_ab_treats_as_active_and_ignores_markers() {
+        let tmp = std::env::temp_dir().join(format!("chronos_g2a_11_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("chronos.db");
+        std::fs::write(&db_path, b"corrupt-db-bytes").unwrap();
+        let ab_active = evaluate_and_sync_watchdog_anti_cheat_at(&tmp, &[db_path], 1_000);
+        assert!(ab_active);
+        assert_eq!(
+            decide_win_watchdog(WinWatchdogInput {
+                is_dev: false,
+                is_dev_exe: false,
+                anti_cheat_active: ab_active,
+                uninstalling: true,
+                app_json_exists: false,
+                exe_exists: true,
+                active_session_id: Some(1),
+                app_running_in_session: false,
+                monotonic_now_secs: 1_000,
+                last_spawn_monotonic_secs: None,
+                consecutive_spawns: 0,
+            }),
+            WinWatchdogDecision::Relaunch { session_id: 1 }
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     fn setup_optout_env(
@@ -9839,6 +11794,36 @@ mod tests {
         let ok = handle_guard_request_with(req(None, Some("senha-do-pai")), &env);
         assert!(ok.ok, "{ok:?}");
         assert_eq!(read_persisted_ab_state(&env.store).unwrap().mode, "OFF");
+    }
+
+    /// PB-5: só a prova assinada pelo último responsável desliga o Anti-Burla guardado no serviço, sem senha nem desafio.
+    #[test]
+    fn pb5_guard_turns_ab_off_only_with_the_guardian_signed_proof() {
+        use crate::guardian_release::{tests::Env, ReleaseProof};
+        for (valid, expected) in [(false, "CHALLENGE"), (true, "OFF")] {
+            let (_dir, env) = setup_optout_env(&format!("pb5_guard_{valid}"), true);
+            let family = Env::new(&format!("win_{valid}"), "CHALLENGE");
+            std::fs::write(env.store.join("guard.conf"), format!("DB_PATH={}\n", family.db().display())).unwrap();
+            let on = PersistedAbState {
+                mode: "CHALLENGE".to_string(),
+                nuke_until_utc: None,
+                updated_at_utc: 1_000,
+                challenge_text: Some("texto".to_string()),
+                custom_texts: None,
+            };
+            write_persisted_ab_state(&env.store, &on).unwrap();
+            sync_windows_db_guard_at(&env.store, &[family.db()], 1_797_000_001, true);
+            if valid {
+                assert!(family.leave(Some(&family.proof())));
+            } else {
+                let me = crate::sync::keys::DeviceKeys::generate().unwrap();
+                family.forge(&ReleaseProof::sign(&me, "DEV-PAI", "DEV-FILHO", 1_797_000_005));
+            }
+            let req = GuardRequest::AbReleased { typed: None, guardian_password: None };
+            let resp = handle_guard_request_with(req, &env);
+            assert_eq!(resp.ok, valid, "{resp:?}");
+            assert_eq!(read_persisted_ab_state(&env.store).unwrap().mode, expected);
+        }
     }
 
     #[test]
@@ -10114,6 +12099,1296 @@ mod tests {
         assert!(crate::platform::windows::admin_contract::cleanup_store_forcelist(&sys).is_ok());
     }
 
+    mod g1_pipe_tests {
+        use super::*;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc, Barrier};
+        use std::time::{Duration, Instant};
+
+        fn setup_ab_fake_env(tag: &str, mutation_delay_ms: u64) -> (
+            crate::platform::windows::admin_contract::tests::TempDirGuard,
+            FakeGuardEnv,
+        ) {
+            let (_dir, mut env) = setup_optout_env(tag, true);
+            env.mutation_delay_ms = mutation_delay_ms;
+            let challenge = crate::engine::STAYFOCUSD_CHALLENGE_TEXT;
+            write_persisted_ab_state(
+                &env.store,
+                &PersistedAbState {
+                    mode: "CHALLENGE".to_string(),
+                    nuke_until_utc: None,
+                    updated_at_utc: 1_000,
+                    challenge_text: Some(challenge.to_string()),
+                    custom_texts: None,
+                },
+            )
+            .unwrap();
+            (_dir, env)
+        }
+
+        #[test]
+        fn g1_client_timeout_classification_status_cloud_and_rest() {
+            assert_eq!(
+                pipe_request_timeout_ms(r#"{"cmd":"status"}"#),
+                PIPE_CLIENT_TIMEOUT_STATUS_MS
+            );
+            assert_eq!(PIPE_CLIENT_TIMEOUT_STATUS_MS, 2_000);
+            for cloud_cmd in [
+                r#"{"cmd":"cloud_probe"}"#,
+                r#"{"cmd":"cloud_status"}"#,
+                r#"{"cmd":"cloud_get","device_id":"d","name":"n"}"#,
+                r#"{"cmd":"cloud_put","device_id":"d","name":"n","data_b64":"YQ=="}"#,
+            ] {
+                assert_eq!(pipe_request_timeout_ms(cloud_cmd), PIPE_CLIENT_TIMEOUT_CLOUD_MS);
+            }
+            assert_eq!(PIPE_CLIENT_TIMEOUT_CLOUD_MS, 65_000);
+            for other_cmd in [
+                r#"{"cmd":"apply_hosts","domains":[]}"#,
+                r#"{"cmd":"ab_released"}"#,
+                r#"{"cmd":"contract_apply","mode":"SELF_CONTROL"}"#,
+                r#"{"cmd":"kill_process","pid":123}"#,
+                "invalid",
+            ] {
+                assert_eq!(pipe_request_timeout_ms(other_cmd), PIPE_CLIENT_TIMEOUT_DEFAULT_MS);
+            }
+            assert_eq!(PIPE_CLIENT_TIMEOUT_DEFAULT_MS, 10_000);
+        }
+
+        #[test]
+        fn g1_create_pipe_retry_recovers_after_one_failure_and_stops_when_exhausted() {
+            let stop_ok = AtomicBool::new(false);
+            let mut attempts = 0usize;
+            let res = create_pipe_with_retry(
+                "fake-pipe",
+                None,
+                &stop_ok,
+                &[10, 20, 40],
+                |_, _| {
+                    attempts += 1;
+                    if attempts == 1 {
+                        Err("transient error".to_string())
+                    } else {
+                        Ok(42u32)
+                    }
+                },
+            );
+            assert_eq!(res, Ok(42u32));
+            assert_eq!(attempts, 2);
+            assert!(!stop_ok.load(Ordering::SeqCst));
+
+            let stop_fail = AtomicBool::new(false);
+            let mut fail_attempts = 0usize;
+            let err = create_pipe_with_retry::<u32, _>(
+                "fake-pipe",
+                None,
+                &stop_fail,
+                &[10, 20, 40],
+                |_, _| {
+                    fail_attempts += 1;
+                    Err("always fails".to_string())
+                },
+            );
+            assert!(matches!(err, Err(CreatePipeError::Exhausted(_))), "{err:?}");
+            assert_eq!(fail_attempts, 4);
+            assert!(stop_fail.load(Ordering::SeqCst), "must mark stop on fatal pipe error");
+        }
+
+        #[test]
+        fn g1_connection_slot_guard_caps_at_max_and_releases_on_drop() {
+            let counter = Arc::new(AtomicUsize::new(0));
+            let mut slots = Vec::new();
+            for _ in 0..PIPE_SERVER_MAX_CONNECTIONS {
+                slots.push(
+                    ConnectionSlotGuard::try_acquire(&counter, PIPE_SERVER_MAX_CONNECTIONS)
+                        .expect("slot under cap must succeed"),
+                );
+            }
+            assert!(
+                ConnectionSlotGuard::try_acquire(&counter, PIPE_SERVER_MAX_CONNECTIONS).is_none(),
+                "17th connection must be refused"
+            );
+            slots.pop();
+            assert!(
+                ConnectionSlotGuard::try_acquire(&counter, PIPE_SERVER_MAX_CONNECTIONS).is_some(),
+                "slot must become available after drop"
+            );
+        }
+
+        #[test]
+        fn g1_slow_cloud_request_does_not_block_status() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_slow_cloud");
+            let env = Arc::new(FakeGuardEnv {
+                hosts_file: dir.path().join("hosts"),
+                store: dir.path().to_path_buf(),
+                cloud_delay_ms: 5_000,
+                ..Default::default()
+            });
+            let env_cloud = Arc::clone(&env);
+            let (tx, rx) = mpsc::channel();
+            let cloud_thread = std::thread::spawn(move || {
+                let _ = tx.send(());
+                handle_guard_request_with(GuardRequest::CloudProbe, env_cloud.as_ref())
+            });
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+
+            let start = Instant::now();
+            let status_resp = handle_guard_request_with(GuardRequest::Status, env.as_ref());
+            assert!(status_resp.ok, "{status_resp:?}");
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "Status took {:?} while cloud was running",
+                start.elapsed()
+            );
+            let cloud_resp = cloud_thread.join().unwrap();
+            assert!(cloud_resp.ok);
+        }
+
+        #[test]
+        fn g1_concurrent_ab_mutations_are_serialized_and_coherent() {
+            let (_dir, env) = setup_ab_fake_env("g1_ab_serial", 120);
+            let env = Arc::new(env);
+            let barrier = Arc::new(Barrier::new(2));
+            let challenge = crate::engine::STAYFOCUSD_CHALLENGE_TEXT.to_string();
+
+            let e1 = Arc::clone(&env);
+            let b1 = Arc::clone(&barrier);
+            let c1 = challenge.clone();
+            let t1 = std::thread::spawn(move || {
+                b1.wait();
+                handle_guard_request_with(
+                    GuardRequest::AbReleased {
+                        typed: Some(c1),
+                        guardian_password: None,
+                    },
+                    e1.as_ref(),
+                )
+            });
+
+            let e2 = Arc::clone(&env);
+            let b2 = Arc::clone(&barrier);
+            let t2 = std::thread::spawn(move || {
+                b2.wait();
+                handle_guard_request_with(
+                    GuardRequest::AbReleased {
+                        typed: Some("texto errado".to_string()),
+                        guardian_password: None,
+                    },
+                    e2.as_ref(),
+                )
+            });
+
+            let start = Instant::now();
+            let r1 = t1.join().unwrap();
+            let r2 = t2.join().unwrap();
+            assert!(r1.ok, "valid AbReleased must succeed regardless of order: {r1:?}");
+            let _ = r2;
+            assert_eq!(
+                env.max_concurrent_mutations.load(AtomicOrdering::SeqCst),
+                1,
+                "AB state mutations must run one at a time"
+            );
+            assert!(
+                start.elapsed() >= Duration::from_millis(200),
+                "expected serialized delay >= 200ms, got {:?}",
+                start.elapsed()
+            );
+            assert_eq!(read_persisted_ab_state(&env.store).unwrap().mode, "OFF");
+        }
+
+        #[test]
+        fn g1_client_timeout_with_ab_on_keeps_ab_protected_and_returns_error() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let _srv = std::thread::spawn(move || {
+                if let Ok((_sock, _)) = listener.accept() {
+                    std::thread::sleep(Duration::from_millis(800));
+                }
+            });
+            let stream = std::net::TcpStream::connect(addr).unwrap();
+            let start = Instant::now();
+            let res = send_raw_pipe_request_over_stream(stream, r#"{"cmd":"status"}"#, 200);
+            assert!(res.is_err(), "silent server must time out: {res:?}");
+            assert!(start.elapsed() < Duration::from_secs(1));
+
+            let _pipe = GuardPipeQueryGuard::set(Err("timed out waiting for guard pipe data".to_string()));
+            let state = protection_state_outside_db();
+            assert_ne!(state, "none", "timeout must NEVER look like AB off");
+            assert_eq!(state, "unknown");
+        }
+
+        #[test]
+        fn g1_client_partial_or_invalid_json_response_errors() {
+            for payload in [&b"{\"ok\":true"[..], &b"not-json\n"[..], &b""[..]] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                let bytes = payload.to_vec();
+                let srv = std::thread::spawn(move || {
+                    if let Ok((mut sock, _)) = listener.accept() {
+                        let mut buf = [0u8; 256];
+                        let _ = sock.read(&mut buf);
+                        if !bytes.is_empty() {
+                            let _ = sock.write_all(&bytes);
+                            let _ = sock.flush();
+                        }
+                    }
+                });
+                let stream = std::net::TcpStream::connect(addr).unwrap();
+                let raw = send_raw_pipe_request_over_stream(stream, r#"{"cmd":"status"}"#, 1_000);
+                let parsed = raw.and_then(|line| decode_guard_response_checked(&line));
+                assert!(parsed.is_err(), "payload {payload:?} must error: {parsed:?}");
+                srv.join().unwrap();
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        fn unique_test_pipe(tag: &str) -> String {
+            static SEQ: AtomicUsize = AtomicUsize::new(1);
+            let n = SEQ.fetch_add(1, Ordering::SeqCst);
+            format!(r"\\.\pipe\chronos-guard-g1-{tag}-{}-{n}", std::process::id())
+        }
+
+        #[cfg(target_os = "windows")]
+        fn stop_test_server(pipe_name: &str, stop: &Arc<AtomicBool>, handle: std::thread::JoinHandle<Result<(), String>>) -> Result<(), String> {
+            stop.store(true, Ordering::SeqCst);
+            super::win_pipe_server::unblock_test_pipe_server(pipe_name);
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(handle.join());
+            });
+            let join_res = rx
+                .recv_timeout(Duration::from_secs(6))
+                .expect("server did not stop within 6 s");
+            join_res.expect("server thread panicked")
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_1_silent_client_does_not_block_status() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_1");
+            let pipe_name = unique_test_pipe("t1");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop(&s_pipe, s_stop, &env)
+            });
+
+            // Wait until server is listening by opening silent client A.
+            let _silent_a = open_pipe_with_retry(
+                || std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name),
+                || 0,
+                |ms| std::thread::sleep(Duration::from_millis(ms)),
+            )
+            .expect("client A connect");
+
+            let start = Instant::now();
+            let resp = send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status);
+            assert!(resp.is_ok(), "client B Status failed: {resp:?}");
+            assert!(start.elapsed() < Duration::from_secs(1), "Status took {:?}", start.elapsed());
+
+            drop(_silent_a);
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_2_slow_cloud_does_not_block_status() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_2");
+            let pipe_name = unique_test_pipe("t2");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    cloud_delay_ms: 5_000,
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop(&s_pipe, s_stop, &env)
+            });
+
+            let c_pipe = pipe_name.clone();
+            let (tx, rx) = mpsc::channel();
+            let cloud_client = std::thread::spawn(move || {
+                let _ = tx.send(());
+                send_guard_request_to_pipe(&c_pipe, &GuardRequest::CloudProbe)
+            });
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+
+            let start = Instant::now();
+            let status = send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status);
+            assert!(status.is_ok(), "Status failed while cloud running: {status:?}");
+            assert!(start.elapsed() < Duration::from_secs(1));
+
+            let cloud_res = cloud_client.join().unwrap();
+            assert!(cloud_res.is_ok(), "{cloud_res:?}");
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_3_max_silent_clients_refuses_17th_then_recovers() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_3");
+            let pipe_name = unique_test_pipe("t3");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop(&s_pipe, s_stop, &env)
+            });
+
+            let mut silent_clients = Vec::with_capacity(PIPE_SERVER_MAX_CONNECTIONS);
+            for i in 0..PIPE_SERVER_MAX_CONNECTIONS {
+                let start = Instant::now();
+                let f = loop {
+                    match std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name) {
+                        Ok(f) => break f,
+                        Err(_) if start.elapsed() < Duration::from_secs(3) => {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(e) => panic!("silent client {i} open failed: {e}"),
+                    }
+                };
+                silent_clients.push(f);
+            }
+
+            // 17th client must be refused without hanging.
+            let refused = send_guard_request_to_pipe_with_timeout(&pipe_name, &GuardRequest::Status, 1_500);
+            assert!(refused.is_err(), "17th client should be refused: {refused:?}");
+
+            // Wait past the 5 s server read deadline so silent slots expire and free up.
+            std::thread::sleep(Duration::from_millis(PIPE_SERVER_READ_TIMEOUT_MS + 400));
+            drop(silent_clients);
+
+            let recovered = send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status);
+            assert!(recovered.is_ok(), "server must recover after deadline: {recovered:?}");
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_4_create_pipe_fails_once_keeps_serving() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_4");
+            let pipe_name = unique_test_pipe("t4");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    ..Default::default()
+                };
+                let mut calls = 0usize;
+                super::win_pipe_server::run_pipe_server_loop_with(
+                    &s_pipe,
+                    s_stop,
+                    &env,
+                    |name, sid| {
+                        calls += 1;
+                        if calls == 1 {
+                            Err("injected first create_pipe failure".to_string())
+                        } else {
+                            super::win_pipe_server::create_test_named_pipe(name, sid)
+                        }
+                    },
+                )
+            });
+
+            let resp = send_guard_request_to_pipe_with_timeout(&pipe_name, &GuardRequest::Status, 3_000);
+            assert!(resp.is_ok(), "server must recover after 1 create_pipe failure: {resp:?}");
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_5_create_pipe_always_fails_marks_stop_and_returns_err() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_5");
+            let pipe_name = unique_test_pipe("t5");
+            let stop = Arc::new(AtomicBool::new(false));
+            let env = FakeGuardEnv {
+                hosts_file: dir.path().join("hosts"),
+                store: dir.path().to_path_buf(),
+                ..Default::default()
+            };
+            let (tx, rx) = mpsc::channel();
+            let s_stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let res = super::win_pipe_server::run_pipe_server_loop_with(
+                    &pipe_name,
+                    s_stop,
+                    &env,
+                    |_, _| Err("permanent create_pipe failure".to_string()),
+                );
+                let _ = tx.send(res);
+            });
+            let res = rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("create_pipe always-fail test timed out");
+            assert!(res.is_err(), "must return Err: {res:?}");
+            assert!(stop.load(Ordering::SeqCst), "must mark stop_flag on permanent failure");
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_6_concurrent_ab_mutations_serialized_coherent() {
+            let (_dir, env) = setup_ab_fake_env("g1_win_6", 120);
+            let max_conc = Arc::new(AtomicUsize::new(0));
+            let pipe_name = unique_test_pipe("t6");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let max_c_ref = Arc::clone(&max_conc);
+            let srv = std::thread::spawn(move || {
+                let res = super::win_pipe_server::run_test_pipe_server_loop(&s_pipe, s_stop, &env);
+                max_c_ref.store(
+                    env.max_concurrent_mutations.load(AtomicOrdering::SeqCst),
+                    Ordering::SeqCst,
+                );
+                (res, env.store.clone())
+            });
+
+            let barrier = Arc::new(Barrier::new(2));
+            let p1 = pipe_name.clone();
+            let b1 = Arc::clone(&barrier);
+            let c1 = std::thread::spawn(move || {
+                b1.wait();
+                send_guard_request_to_pipe(
+                    &p1,
+                    &GuardRequest::AbReleased {
+                        typed: Some(crate::engine::STAYFOCUSD_CHALLENGE_TEXT.to_string()),
+                        guardian_password: None,
+                    },
+                )
+            });
+            let p2 = pipe_name.clone();
+            let b2 = Arc::clone(&barrier);
+            let c2 = std::thread::spawn(move || {
+                b2.wait();
+                send_guard_request_to_pipe(
+                    &p2,
+                    &GuardRequest::AbReleased {
+                        typed: Some("errado".to_string()),
+                        guardian_password: None,
+                    },
+                )
+            });
+
+            assert!(c1.join().unwrap().is_ok());
+            let _ = c2.join().unwrap();
+
+            stop.store(true, Ordering::SeqCst);
+            super::win_pipe_server::unblock_test_pipe_server(&pipe_name);
+            let (res, store) = srv.join().unwrap();
+            assert!(res.is_ok(), "{res:?}");
+            assert_eq!(max_conc.load(Ordering::SeqCst), 1);
+            assert_eq!(read_persisted_ab_state(&store).unwrap().mode, "OFF");
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_7_client_timeout_with_ab_on_keeps_ab_active() {
+            let (_dir, env) = setup_ab_fake_env("g1_win_7", 0);
+            let pipe_name = unique_test_pipe("t7");
+            let server_pipe = pipe_name.clone();
+            let srv = std::thread::spawn(move || {
+                let handle = super::win_pipe_server::create_test_named_pipe(&server_pipe, None).unwrap();
+                let _ = unsafe {
+                    windows::Win32::System::Pipes::ConnectNamedPipe(handle, None)
+                };
+                std::thread::sleep(Duration::from_millis(800));
+                unsafe {
+                    let _ = windows::Win32::System::Pipes::DisconnectNamedPipe(handle);
+                    let _ = windows::Win32::Foundation::CloseHandle(handle);
+                }
+            });
+
+            let start = Instant::now();
+            let res = send_guard_request_to_pipe_with_timeout(&pipe_name, &GuardRequest::Status, 250);
+            assert!(res.is_err(), "timed-out client must fail: {res:?}");
+            assert!(start.elapsed() < Duration::from_secs(1));
+
+            let _pipe = GuardPipeQueryGuard::set(Err(res.unwrap_err()));
+            assert_eq!(protection_state_outside_db(), "unknown");
+            assert_eq!(read_persisted_ab_state(&env.store).unwrap().mode, "CHALLENGE");
+            srv.join().unwrap();
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_8_oversized_invalid_utf8_empty_drop_only_drops_that_client() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_8");
+            let pipe_name = unique_test_pipe("t8");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop(&s_pipe, s_stop, &env)
+            });
+
+            // Wait for server startup.
+            assert!(send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status).is_ok());
+
+            // 1) > 16 MB request
+            {
+                let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name).unwrap();
+                let mut huge = vec![b'a'; PIPE_MAX_REQUEST_BYTES + 64];
+                huge.push(b'\n');
+                let _ = f.write_all(&huge);
+            }
+            // 2) Invalid UTF-8
+            {
+                let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name).unwrap();
+                let _ = f.write_all(&[0xFF, 0xFE, b'\n']);
+            }
+            // 3) Empty line
+            {
+                let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name).unwrap();
+                let _ = f.write_all(b"\n");
+            }
+            // 4) Client drops mid-request without '\n'
+            {
+                let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name).unwrap();
+                let _ = f.write_all(b"{\"cmd\":\"sta");
+            }
+
+            // Server must still respond normally to healthy clients.
+            assert!(send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status).is_ok());
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_9_stop_with_silent_client_terminates_under_6s() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_9");
+            let pipe_name = unique_test_pipe("t9");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop(&s_pipe, s_stop, &env)
+            });
+
+            let _silent = open_pipe_with_retry(
+                || std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name),
+                || 0,
+                |ms| std::thread::sleep(Duration::from_millis(ms)),
+            )
+            .unwrap();
+
+            let start = Instant::now();
+            let res = stop_test_server(&pipe_name, &stop, srv);
+            assert!(res.is_ok(), "{res:?}");
+            assert!(
+                start.elapsed() < Duration::from_secs(6),
+                "stop with silent client took {:?}",
+                start.elapsed()
+            );
+        }
+
+        #[test]
+        fn g1_write_response_timeout_triggers_cancel_and_joins_watchdog() {
+            use std::sync::{Condvar, Mutex};
+            let stop = Arc::new(AtomicBool::new(false));
+            let state = Arc::new((Mutex::new(false), Condvar::new()));
+            let state_flush = Arc::clone(&state);
+            let state_cancel = Arc::clone(&state);
+            let cancel_count = Arc::new(AtomicUsize::new(0));
+            let cancel_count_cb = Arc::clone(&cancel_count);
+
+            let start = Instant::now();
+            let deadline = start + Duration::from_millis(120);
+            let mut wrote = Vec::new();
+            let res = write_response_with_deadline(
+                b"{\"ok\":true}\n",
+                64 * 1024,
+                deadline,
+                &stop,
+                |chunk| {
+                    wrote.extend_from_slice(chunk);
+                    Ok(chunk.len())
+                },
+                || {
+                    let (lock, cv) = &*state_flush;
+                    let mut cancelled = lock.lock().unwrap();
+                    let safety_deadline = Instant::now() + Duration::from_millis(900);
+                    while !*cancelled {
+                        let now = Instant::now();
+                        if now >= safety_deadline {
+                            return Ok(());
+                        }
+                        let (g, _) = cv.wait_timeout(cancelled, safety_deadline - now).unwrap();
+                        cancelled = g;
+                    }
+                    Err("FlushFileBuffers cancelled".to_string())
+                },
+                move || {
+                    cancel_count_cb.fetch_add(1, Ordering::SeqCst);
+                    let (lock, cv) = &*state_cancel;
+                    let mut cancelled = lock.lock().unwrap();
+                    *cancelled = true;
+                    cv.notify_all();
+                },
+            );
+            let elapsed = start.elapsed();
+            assert!(res.is_err(), "blocked flush must time out: {res:?}");
+            assert!(
+                cancel_count.load(Ordering::SeqCst) >= 1,
+                "watchdog must invoke cancel_io on timeout"
+            );
+            assert!(
+                elapsed >= Duration::from_millis(90) && elapsed < Duration::from_millis(700),
+                "unexpected timeout elapsed: {elapsed:?}"
+            );
+            assert_eq!(wrote, b"{\"ok\":true}\n");
+        }
+
+        #[test]
+        fn g1_write_response_stop_flag_cancels_blocked_write_quickly() {
+            use std::sync::{Condvar, Mutex};
+            let stop = Arc::new(AtomicBool::new(false));
+            let state = Arc::new((Mutex::new(false), Condvar::new()));
+            let state_write = Arc::clone(&state);
+            let state_cancel = Arc::clone(&state);
+            let cancel_count = Arc::new(AtomicUsize::new(0));
+            let cancel_count_cb = Arc::clone(&cancel_count);
+
+            let stop_setter = Arc::clone(&stop);
+            let trigger = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(80));
+                stop_setter.store(true, Ordering::SeqCst);
+            });
+
+            let payload = vec![b'x'; 128 * 1024];
+            let start = Instant::now();
+            let mut chunk_idx = 0usize;
+            let res = write_response_with_deadline(
+                &payload,
+                64 * 1024,
+                start + Duration::from_secs(5),
+                &stop,
+                |chunk| {
+                    chunk_idx += 1;
+                    if chunk_idx == 1 {
+                        return Ok(chunk.len());
+                    }
+                    let (lock, cv) = &*state_write;
+                    let mut cancelled = lock.lock().unwrap();
+                    let safety_deadline = Instant::now() + Duration::from_millis(900);
+                    while !*cancelled {
+                        let now = Instant::now();
+                        if now >= safety_deadline {
+                            return Ok(chunk.len());
+                        }
+                        let (g, _) = cv.wait_timeout(cancelled, safety_deadline - now).unwrap();
+                        cancelled = g;
+                    }
+                    Err("WriteFile cancelled".to_string())
+                },
+                || Ok(()),
+                move || {
+                    cancel_count_cb.fetch_add(1, Ordering::SeqCst);
+                    let (lock, cv) = &*state_cancel;
+                    let mut cancelled = lock.lock().unwrap();
+                    *cancelled = true;
+                    cv.notify_all();
+                },
+            );
+            trigger.join().unwrap();
+            let elapsed = start.elapsed();
+            assert!(res.is_err(), "stop_flag must abort blocked write: {res:?}");
+            assert!(cancel_count.load(Ordering::SeqCst) >= 1);
+            assert!(elapsed < Duration::from_millis(600), "stop took {elapsed:?}");
+        }
+
+        #[test]
+        fn g1_write_response_slow_1mb_within_deadline_receives_intact() {
+            let stop = Arc::new(AtomicBool::new(false));
+            let cancel_count = Arc::new(AtomicUsize::new(0));
+            let cancel_count_cb = Arc::clone(&cancel_count);
+            let payload: Vec<u8> = (0..(1024 * 1024)).map(|i| b'A' + (i % 26) as u8).collect();
+            let mut received = Vec::with_capacity(payload.len());
+            let mut flushed = false;
+            let res = write_response_with_deadline(
+                &payload,
+                64 * 1024,
+                Instant::now() + Duration::from_secs(5),
+                &stop,
+                |chunk| {
+                    std::thread::sleep(Duration::from_millis(5));
+                    let take = chunk.len().min(32 * 1024);
+                    received.extend_from_slice(&chunk[..take]);
+                    Ok(take)
+                },
+                || {
+                    flushed = true;
+                    Ok(())
+                },
+                move || {
+                    cancel_count_cb.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+            assert!(res.is_ok(), "{res:?}");
+            assert!(flushed);
+            assert_eq!(received.len(), payload.len());
+            assert_eq!(received, payload);
+            assert_eq!(cancel_count.load(Ordering::SeqCst), 0);
+        }
+
+        #[test]
+        fn g1_write_response_zero_written_errors_instead_of_truncating() {
+            let stop = Arc::new(AtomicBool::new(false));
+            let res = write_response_with_deadline(
+                b"hello\n",
+                64 * 1024,
+                Instant::now() + Duration::from_secs(5),
+                &stop,
+                |_| Ok(0),
+                || Ok(()),
+                || {},
+            );
+            assert!(res.is_err(), "zero-byte write must error, not truncate");
+        }
+
+        #[test]
+        fn g1_write_response_broken_pipe_errors_immediately() {
+            let stop = Arc::new(AtomicBool::new(false));
+            let cancel_count = Arc::new(AtomicUsize::new(0));
+            let cancel_count_cb = Arc::clone(&cancel_count);
+            let start = Instant::now();
+            let res = write_response_with_deadline(
+                b"hello\n",
+                64 * 1024,
+                Instant::now() + Duration::from_secs(5),
+                &stop,
+                |chunk| Ok(chunk.len()),
+                || Err("ERROR_BROKEN_PIPE".to_string()),
+                move || {
+                    cancel_count_cb.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+            assert!(res.is_err(), "{res:?}");
+            assert!(start.elapsed() < Duration::from_millis(500));
+            assert_eq!(cancel_count.load(Ordering::SeqCst), 0);
+        }
+
+        #[cfg(target_os = "windows")]
+        fn g1_test_payload_1mb() -> String {
+            const PATTERN: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef";
+            let mut out = Vec::with_capacity(1024 * 1024);
+            while out.len() < 1024 * 1024 {
+                let take = (1024 * 1024 - out.len()).min(PATTERN.len());
+                out.extend_from_slice(&PATTERN[..take]);
+            }
+            String::from_utf8(out).unwrap()
+        }
+
+        #[cfg(target_os = "windows")]
+        fn g1_wait_for_active_connections(
+            counter: &AtomicUsize,
+            expected: usize,
+            timeout: Duration,
+        ) {
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                if counter.load(Ordering::SeqCst) == expected {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!(
+                "timed out waiting for active_connections == {expected}, got {}",
+                counter.load(Ordering::SeqCst)
+            );
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_10_partial_or_invalid_json_response_errors_on_client() {
+            for resp_bytes in [&b"{\"ok\":true"[..], &b"not-valid-json\n"[..]] {
+                let pipe_name = unique_test_pipe("t10");
+                let s_pipe = pipe_name.clone();
+                let bytes = resp_bytes.to_vec();
+                let srv = std::thread::spawn(move || {
+                    let handle = super::win_pipe_server::create_test_named_pipe(&s_pipe, None).unwrap();
+                    let _ = unsafe { windows::Win32::System::Pipes::ConnectNamedPipe(handle, None) };
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    let _ = super::win_pipe_server::read_pipe_line_with_deadline(handle, 4096, deadline, None);
+                    let mut written = 0u32;
+                    let _ = unsafe {
+                        windows::Win32::Storage::FileSystem::WriteFile(handle, Some(&bytes), Some(&mut written), None)
+                    };
+                    unsafe {
+                        let _ = windows::Win32::Storage::FileSystem::FlushFileBuffers(handle);
+                        let _ = windows::Win32::System::Pipes::DisconnectNamedPipe(handle);
+                        let _ = windows::Win32::Foundation::CloseHandle(handle);
+                    }
+                });
+                let res = send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status);
+                assert!(res.is_err(), "response {resp_bytes:?} must error on client: {res:?}");
+                srv.join().unwrap();
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_11_unread_status_releases_slot_under_7s() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_11");
+            let pipe_name = unique_test_pipe("t11");
+            let stop = Arc::new(AtomicBool::new(false));
+            let active = Arc::new(AtomicUsize::new(0));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let s_active = Arc::clone(&active);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop_with_counter(
+                    &s_pipe, s_stop, &env, s_active,
+                )
+            });
+
+            let mut client = open_pipe_with_retry(
+                || std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name),
+                || 0,
+                |ms| std::thread::sleep(Duration::from_millis(ms)),
+            )
+            .expect("client connect");
+            client.write_all(b"{\"cmd\":\"status\"}\n").unwrap();
+            let _ = client.flush();
+
+            g1_wait_for_active_connections(&active, 1, Duration::from_secs(2));
+            let start = Instant::now();
+            g1_wait_for_active_connections(&active, 0, Duration::from_secs(7));
+            assert!(start.elapsed() < Duration::from_secs(7));
+
+            // Keep `client` open while verifying a new request works.
+            let resp = send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status);
+            assert!(resp.is_ok(), "Status after slot release failed: {resp:?}");
+            drop(client);
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_12_sixteen_unread_status_then_17th_served_under_7s() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_12");
+            let pipe_name = unique_test_pipe("t12");
+            let stop = Arc::new(AtomicBool::new(false));
+            let active = Arc::new(AtomicUsize::new(0));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let s_active = Arc::clone(&active);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop_with_counter(
+                    &s_pipe, s_stop, &env, s_active,
+                )
+            });
+
+            let mut clients = Vec::with_capacity(PIPE_SERVER_MAX_CONNECTIONS);
+            for i in 0..PIPE_SERVER_MAX_CONNECTIONS {
+                let start = Instant::now();
+                let mut f = loop {
+                    match std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name) {
+                        Ok(f) => break f,
+                        Err(_) if start.elapsed() < Duration::from_secs(3) => {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(e) => panic!("client {i} open failed: {e}"),
+                    }
+                };
+                f.write_all(b"{\"cmd\":\"status\"}\n").unwrap();
+                let _ = f.flush();
+                clients.push(f);
+            }
+            let stuck_since = Instant::now();
+            g1_wait_for_active_connections(&active, PIPE_SERVER_MAX_CONNECTIONS, Duration::from_secs(2));
+
+            let refused = send_guard_request_to_pipe_with_timeout(&pipe_name, &GuardRequest::Status, 1_000);
+            assert!(refused.is_err(), "17th client must be refused while 16 stuck: {refused:?}");
+
+            let mut served = None;
+            while stuck_since.elapsed() < Duration::from_secs(7) {
+                if let Ok(r) = send_guard_request_to_pipe_with_timeout(&pipe_name, &GuardRequest::Status, 1_000) {
+                    served = Some(r);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(
+                served.is_some(),
+                "17th normal Status was not served within 7 s (elapsed {:?})",
+                stuck_since.elapsed()
+            );
+            drop(clients);
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_13_stop_flag_with_unread_status_and_1mb_stops_under_6s() {
+            // Case A: small Status unread in FlushFileBuffers
+            {
+                let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_13a");
+                let pipe_name = unique_test_pipe("t13a");
+                let stop = Arc::new(AtomicBool::new(false));
+                let active = Arc::new(AtomicUsize::new(0));
+                let s_pipe = pipe_name.clone();
+                let s_stop = Arc::clone(&stop);
+                let s_active = Arc::clone(&active);
+                let store = dir.path().to_path_buf();
+                let srv = std::thread::spawn(move || {
+                    let env = FakeGuardEnv {
+                        hosts_file: store.join("hosts"),
+                        store,
+                        ..Default::default()
+                    };
+                    super::win_pipe_server::run_test_pipe_server_loop_with_counter(
+                        &s_pipe, s_stop, &env, s_active,
+                    )
+                });
+
+                let mut client = open_pipe_with_retry(
+                    || std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name),
+                    || 0,
+                    |ms| std::thread::sleep(Duration::from_millis(ms)),
+                )
+                .unwrap();
+                client.write_all(b"{\"cmd\":\"status\"}\n").unwrap();
+                let _ = client.flush();
+                g1_wait_for_active_connections(&active, 1, Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(100));
+
+                let start = Instant::now();
+                let res = stop_test_server(&pipe_name, &stop, srv);
+                assert!(res.is_ok(), "{res:?}");
+                assert!(start.elapsed() < Duration::from_secs(6), "stop took {:?}", start.elapsed());
+                drop(client);
+            }
+            // Case B: 1 MB CloudGet unread in WriteFile
+            {
+                let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_13b");
+                let pipe_name = unique_test_pipe("t13b");
+                let stop = Arc::new(AtomicBool::new(false));
+                let active = Arc::new(AtomicUsize::new(0));
+                let s_pipe = pipe_name.clone();
+                let s_stop = Arc::clone(&stop);
+                let s_active = Arc::clone(&active);
+                let store = dir.path().to_path_buf();
+                let payload = g1_test_payload_1mb();
+                let srv = std::thread::spawn(move || {
+                    let env = FakeGuardEnv {
+                        hosts_file: store.join("hosts"),
+                        store,
+                        cloud_get_data_b64: Some(payload),
+                        ..Default::default()
+                    };
+                    super::win_pipe_server::run_test_pipe_server_loop_with_counter(
+                        &s_pipe, s_stop, &env, s_active,
+                    )
+                });
+
+                let mut client = open_pipe_with_retry(
+                    || std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name),
+                    || 0,
+                    |ms| std::thread::sleep(Duration::from_millis(ms)),
+                )
+                .unwrap();
+                let req_line = encode_guard_request_line(&GuardRequest::CloudGet {
+                    device_id: "d1".to_string(),
+                    name: "big".to_string(),
+                })
+                .unwrap();
+                client.write_all(req_line.as_bytes()).unwrap();
+                let _ = client.flush();
+                g1_wait_for_active_connections(&active, 1, Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(100));
+
+                let start = Instant::now();
+                let res = stop_test_server(&pipe_name, &stop, srv);
+                assert!(res.is_ok(), "{res:?}");
+                assert!(start.elapsed() < Duration::from_secs(6), "stop took {:?}", start.elapsed());
+                drop(client);
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_14_one_mb_response_received_byte_for_byte() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_14");
+            let pipe_name = unique_test_pipe("t14");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let store = dir.path().to_path_buf();
+            let expected = g1_test_payload_1mb();
+            let srv_payload = expected.clone();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    cloud_get_data_b64: Some(srv_payload),
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop(&s_pipe, s_stop, &env)
+            });
+
+            let resp = send_guard_request_to_pipe(
+                &pipe_name,
+                &GuardRequest::CloudGet {
+                    device_id: "d1".to_string(),
+                    name: "big".to_string(),
+                },
+            )
+            .expect("1 MB CloudGet must succeed");
+            assert_eq!(resp.cloud_data_b64.as_deref(), Some(expected.as_str()));
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_15_one_mb_response_slow_reader_2s_received_intact() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_15");
+            let pipe_name = unique_test_pipe("t15");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let store = dir.path().to_path_buf();
+            let expected = g1_test_payload_1mb();
+            let srv_payload = expected.clone();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    cloud_get_data_b64: Some(srv_payload),
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop(&s_pipe, s_stop, &env)
+            });
+
+            let mut client = open_pipe_with_retry(
+                || std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name),
+                || 0,
+                |ms| std::thread::sleep(Duration::from_millis(ms)),
+            )
+            .expect("client connect");
+            let req_line = encode_guard_request_line(&GuardRequest::CloudGet {
+                device_id: "d1".to_string(),
+                name: "big".to_string(),
+            })
+            .unwrap();
+            client.write_all(req_line.as_bytes()).unwrap();
+            let _ = client.flush();
+
+            let mut buf = Vec::with_capacity(1024 * 1024 + 256);
+            let mut tmp = [0u8; 32 * 1024];
+            let mut bytes_since_sleep = 0usize;
+            loop {
+                let n = client.read(&mut tmp).expect("slow read");
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.ends_with(b"\n") {
+                    break;
+                }
+                bytes_since_sleep += n;
+                if bytes_since_sleep >= 32 * 1024 {
+                    bytes_since_sleep = 0;
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            }
+            let raw = String::from_utf8(buf).expect("valid utf8");
+            let resp = decode_guard_response_checked(raw.trim()).expect("valid GuardResponse");
+            assert_eq!(resp.cloud_data_b64.as_deref(), Some(expected.as_str()));
+            drop(client);
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_16_client_reads_half_and_closes_only_it_drops() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_16");
+            let pipe_name = unique_test_pipe("t16");
+            let stop = Arc::new(AtomicBool::new(false));
+            let active = Arc::new(AtomicUsize::new(0));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let s_active = Arc::clone(&active);
+            let store = dir.path().to_path_buf();
+            let payload = g1_test_payload_1mb();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    cloud_get_data_b64: Some(payload),
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop_with_counter(
+                    &s_pipe, s_stop, &env, s_active,
+                )
+            });
+
+            let mut client = open_pipe_with_retry(
+                || std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name),
+                || 0,
+                |ms| std::thread::sleep(Duration::from_millis(ms)),
+            )
+            .expect("client connect");
+            let req_line = encode_guard_request_line(&GuardRequest::CloudGet {
+                device_id: "d1".to_string(),
+                name: "big".to_string(),
+            })
+            .unwrap();
+            client.write_all(req_line.as_bytes()).unwrap();
+            let _ = client.flush();
+
+            let mut total_read = 0usize;
+            let mut tmp = [0u8; 32 * 1024];
+            while total_read < 512 * 1024 {
+                let n = client.read(&mut tmp).expect("partial read");
+                if n == 0 {
+                    break;
+                }
+                total_read += n;
+            }
+            assert!(total_read >= 512 * 1024);
+            drop(client);
+
+            g1_wait_for_active_connections(&active, 0, Duration::from_secs(2));
+            let healthy = send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status);
+            assert!(healthy.is_ok(), "healthy client failed after half-read drop: {healthy:?}");
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_17_client_delays_1s_before_reading_small_status_receives_it() {
+            use std::os::windows::io::AsRawHandle;
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_17");
+            let pipe_name = unique_test_pipe("t17");
+            let stop = Arc::new(AtomicBool::new(false));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop(&s_pipe, s_stop, &env)
+            });
+
+            let mut client = open_pipe_with_retry(
+                || std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name),
+                || 0,
+                |ms| std::thread::sleep(Duration::from_millis(ms)),
+            )
+            .expect("client connect");
+            client.write_all(b"{\"cmd\":\"status\"}\n").unwrap();
+            let _ = client.flush();
+
+            std::thread::sleep(Duration::from_secs(1));
+
+            let handle = windows::Win32::Foundation::HANDLE(client.as_raw_handle() as isize);
+            let line = super::win_pipe_server::read_pipe_line_with_deadline(
+                handle,
+                PIPE_MAX_REQUEST_BYTES,
+                Instant::now() + Duration::from_secs(2),
+                None,
+            )
+            .expect("delayed read of small Status must succeed");
+            let resp = decode_guard_response_checked(line.trim()).expect("valid Status response");
+            assert!(resp.status.is_some());
+            drop(client);
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn g1_win_18_concurrent_status_responds_under_500ms_during_unread_status() {
+            let dir = crate::platform::windows::admin_contract::tests::TempDirGuard::new("g1_win_18");
+            let pipe_name = unique_test_pipe("t18");
+            let stop = Arc::new(AtomicBool::new(false));
+            let active = Arc::new(AtomicUsize::new(0));
+            let s_pipe = pipe_name.clone();
+            let s_stop = Arc::clone(&stop);
+            let s_active = Arc::clone(&active);
+            let store = dir.path().to_path_buf();
+            let srv = std::thread::spawn(move || {
+                let env = FakeGuardEnv {
+                    hosts_file: store.join("hosts"),
+                    store,
+                    ..Default::default()
+                };
+                super::win_pipe_server::run_test_pipe_server_loop_with_counter(
+                    &s_pipe, s_stop, &env, s_active,
+                )
+            });
+
+            let mut stuck = open_pipe_with_retry(
+                || std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name),
+                || 0,
+                |ms| std::thread::sleep(Duration::from_millis(ms)),
+            )
+            .expect("stuck client connect");
+            stuck.write_all(b"{\"cmd\":\"status\"}\n").unwrap();
+            let _ = stuck.flush();
+            g1_wait_for_active_connections(&active, 1, Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(100));
+
+            let start = Instant::now();
+            let resp = send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status);
+            let elapsed = start.elapsed();
+            assert!(resp.is_ok(), "concurrent Status failed: {resp:?}");
+            assert!(elapsed < Duration::from_millis(500), "Status took {elapsed:?}");
+
+            drop(stuck);
+            assert!(stop_test_server(&pipe_name, &stop, srv).is_ok());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -10197,4 +13472,597 @@ mod ca12_w_db_guard_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+}
+
+#[cfg(test)]
+mod g2b_app_health_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener};
+    use std::time::{Duration, Instant};
+
+    const APP: WinAppProcess = WinAppProcess { pid: 700, created_at: 11 };
+
+    struct FakeHealthEnv {
+        answer: Option<bool>,
+        owner: WinPortOwner,
+        finished: Option<(u64, bool)>,
+        pings: usize,
+        owner_queries: usize,
+        killed: Vec<WinAppProcess>,
+        terminate_result: Result<(), String>,
+    }
+
+    impl Default for FakeHealthEnv {
+        fn default() -> Self {
+            Self {
+                answer: Some(false),
+                owner: WinPortOwner::App(APP.pid),
+                finished: None,
+                pings: 0,
+                owner_queries: 0,
+                killed: Vec::new(),
+                terminate_result: Ok(()),
+            }
+        }
+    }
+
+    impl WinHealthEnv for FakeHealthEnv {
+        fn start_ping(&mut self, epoch: u64) {
+            self.pings += 1;
+            self.finished = self.answer.map(|ok| (epoch, ok));
+        }
+        fn take_ping(&mut self) -> Option<(u64, bool)> {
+            self.finished.take()
+        }
+        fn port_owner(&mut self, _app_pids: &[u32]) -> WinPortOwner {
+            self.owner_queries += 1;
+            self.owner
+        }
+        fn terminate(&mut self, app: WinAppProcess) -> Result<(), String> {
+            self.killed.push(app);
+            self.terminate_result.clone()
+        }
+    }
+
+    struct Sim {
+        now: u64,
+        ab: bool,
+        dev: bool,
+        uninstalling: bool,
+        apps: Vec<WinAppProcess>,
+        health: WinHealthState,
+        wd: WinWatchdogState,
+        env: FakeHealthEnv,
+    }
+
+    impl Sim {
+        fn new() -> Self {
+            Self {
+                now: 10_000,
+                ab: false,
+                dev: false,
+                uninstalling: false,
+                apps: vec![APP],
+                health: WinHealthState::new(),
+                wd: WinWatchdogState::default(),
+                env: FakeHealthEnv::default(),
+            }
+        }
+        /// Already past the service/app grace, with the app healthy.
+        fn healthy() -> Self {
+            let mut s = Self::new();
+            s.env.answer = Some(true);
+            s.run(150);
+            assert!(s.env.killed.is_empty());
+            s
+        }
+        fn tick(&mut self) -> WinHealthOutcome {
+            step_win_app_health(
+                &mut self.health,
+                &mut self.wd,
+                WinHealthTick {
+                    is_dev: self.dev,
+                    anti_cheat_active: self.ab,
+                    uninstalling: self.uninstalling,
+                    apps: &self.apps,
+                    monotonic_now_secs: self.now,
+                },
+                &mut self.env,
+            )
+        }
+        /// Runs the 2 s service loop for `secs`, returning the outcomes.
+        fn run(&mut self, secs: u64) -> Vec<WinHealthOutcome> {
+            (0..secs / 2)
+                .map(|_| {
+                    self.now += 2;
+                    self.tick()
+                })
+                .collect()
+        }
+        fn kills(&self) -> usize {
+            self.env.killed.len()
+        }
+    }
+
+    fn hang(failures: u32, failing_secs: u64) -> WinHangInput {
+        WinHangInput {
+            failures,
+            failing_secs,
+            monotonic_now_secs: 10_000,
+            last_spawn_monotonic_secs: None,
+            consecutive_spawns: 0,
+            last_kill_monotonic_secs: None,
+            tracked_pid: APP.pid,
+        }
+    }
+
+    #[test]
+    fn g2b_01_thresholds_need_three_failures_and_sixty_seconds() {
+        let app = || WinPortOwner::App(APP.pid);
+        assert!(matches!(decide_win_app_hang(hang(2, 500), app), WinHangDecision::Wait(_)));
+        assert!(matches!(decide_win_app_hang(hang(3, 59), app), WinHangDecision::Wait(_)));
+        assert_eq!(decide_win_app_hang(hang(3, 60), app), WinHangDecision::Kill { pid: APP.pid });
+    }
+
+    #[test]
+    fn g2b_02_hung_app_is_killed_once_and_only_after_sixty_seconds() {
+        for ab in [false, true] {
+            let mut s = Sim::healthy();
+            s.ab = ab;
+            s.env.answer = Some(false);
+            s.run(58);
+            assert_eq!(s.kills(), 0, "ab={ab}: cedo demais");
+            let out = s.run(42);
+            assert_eq!(s.env.killed, vec![APP], "ab={ab}");
+            assert!(out.contains(&WinHealthOutcome::Killed { pid: APP.pid }));
+        }
+    }
+
+    #[test]
+    fn g2b_03_an_answer_in_the_middle_resets_the_count() {
+        let mut s = Sim::healthy();
+        for _ in 0..10 {
+            s.env.answer = Some(false);
+            s.run(50);
+            s.env.answer = Some(true);
+            s.run(22);
+        }
+        assert_eq!(s.kills(), 0);
+    }
+
+    #[test]
+    fn g2b_04_no_kill_while_app_or_service_is_young() {
+        let mut s = Sim::new();
+        s.run(118);
+        assert_eq!((s.kills(), s.env.pings), (0, 0), "serviço recém-iniciado");
+
+        let mut s = Sim::healthy();
+        let young = WinAppProcess { pid: 900, created_at: 50 };
+        s.apps = vec![young];
+        s.env.owner = WinPortOwner::App(900);
+        s.env.answer = Some(false);
+        s.run(178);
+        assert_eq!(s.kills(), 0, "app recém-aberto");
+        s.run(40);
+        assert_eq!(s.env.killed, vec![young]);
+    }
+
+    #[test]
+    fn g2b_05_resume_from_sleep_discards_failures_and_late_pings() {
+        let mut s = Sim::healthy();
+        s.env.answer = Some(false);
+        s.run(56);
+        s.now += 3_600;
+        s.run(178);
+        assert_eq!(s.kills(), 0, "retomada precisa de folga");
+        // Clock going backwards is treated the same way instead of underflowing.
+        let mut s = Sim::healthy();
+        s.env.answer = Some(false);
+        s.run(56);
+        s.now -= 1_000;
+        s.run(60);
+        assert_eq!(s.kills(), 0);
+    }
+
+    #[test]
+    fn g2b_06_same_pid_with_new_creation_time_is_a_new_app() {
+        let mut s = Sim::healthy();
+        s.env.answer = Some(false);
+        s.run(56);
+        s.apps = vec![WinAppProcess { pid: APP.pid, created_at: 99 }];
+        s.run(100);
+        assert_eq!(s.kills(), 0, "PID reutilizado herdou as falhas do anterior");
+    }
+
+    #[test]
+    fn g2b_07_port_held_by_another_program_never_kills_and_logs_once() {
+        for owner in [WinPortOwner::Other(4321), WinPortOwner::Reserved] {
+            let mut s = Sim::healthy();
+            s.env.answer = Some(false);
+            s.env.owner = owner;
+            let mut lines = Vec::new();
+            for out in s.run(3_600) {
+                lines.extend(s.health.log_line(out));
+            }
+            assert_eq!(s.kills(), 0, "{owner:?}");
+            assert_eq!(lines.iter().filter(|l| l.contains("porta")).count(), 1, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn g2b_08_unknown_owner_allows_one_attempt_per_maximum_wait() {
+        let mut s = Sim::healthy();
+        s.env.answer = Some(false);
+        s.env.owner = WinPortOwner::Unknown;
+        // Termination "succeeds" but the same app keeps showing up mute.
+        let mut kill_times = Vec::new();
+        for _ in 0..900 {
+            s.now += 2;
+            if matches!(s.tick(), WinHealthOutcome::Killed { .. }) {
+                kill_times.push(s.now);
+            }
+        }
+        assert!(kill_times.len() >= 2, "{kill_times:?}");
+        assert!(kill_times.windows(2).all(|w| w[1] - w[0] >= 300), "{kill_times:?}");
+    }
+
+    #[test]
+    fn g2b_09_dev_uninstalling_and_absent_app_never_kill() {
+        for (dev, uninstalling, apps) in
+            [(true, false, vec![APP]), (false, true, vec![APP]), (false, false, vec![])]
+        {
+            let mut s = Sim::healthy();
+            let pings = s.env.pings;
+            s.env.answer = Some(false);
+            s.dev = dev;
+            s.uninstalling = uninstalling;
+            s.apps = apps;
+            s.run(600);
+            assert_eq!((s.kills(), s.env.pings), (0, pings), "dev={dev} uninst={uninstalling}");
+        }
+        // Anti-Burla ignores the marker, exactly like the relaunch does.
+        let mut s = Sim::healthy();
+        s.ab = true;
+        s.uninstalling = true;
+        s.env.answer = Some(false);
+        s.run(100);
+        assert_eq!(s.kills(), 1);
+    }
+
+    #[test]
+    fn g2b_10_kill_waits_20_40_80_160_300_since_the_last_relaunch() {
+        for (spawns, wait) in [(1u32, 20u64), (2, 40), (3, 80), (4, 160), (5, 300), (9, 300)] {
+            let at = |elapsed: u64| {
+                decide_win_app_hang(
+                    WinHangInput {
+                        last_spawn_monotonic_secs: Some(10_000 - elapsed),
+                        consecutive_spawns: spawns,
+                        ..hang(4, 60)
+                    },
+                    || WinPortOwner::App(APP.pid),
+                )
+            };
+            assert_eq!(at(wait - 1), WinHangDecision::Wait("cooldown"), "{spawns}");
+            assert_eq!(at(wait), WinHangDecision::Kill { pid: APP.pid }, "{spawns}");
+        }
+    }
+
+    #[test]
+    fn g2b_11_hang_loop_keeps_the_growing_wait_and_always_reopens() {
+        let mut s = Sim::healthy();
+        s.env.answer = Some(false);
+        let mut next_pid = 1_000;
+        let mut spawns = Vec::new();
+        for _ in 0..2_000 {
+            s.now += 2;
+            if matches!(s.tick(), WinHealthOutcome::Killed { .. }) {
+                s.apps.clear();
+            }
+            let running = !s.apps.is_empty();
+            let out = step_win_watchdog(
+                &mut s.wd,
+                WinWatchdogTickInput {
+                    is_dev: false,
+                    is_dev_exe: false,
+                    anti_cheat_active: false,
+                    uninstalling: false,
+                    app_json_exists: true,
+                    exe_exists: true,
+                    active_session_id: Some(1),
+                    app_running_in_session: running,
+                    monotonic_now_secs: s.now,
+                },
+                |_| Ok(()),
+            );
+            if let WinWatchdogStepOutcome::Relaunched { .. } = out {
+                spawns.push(s.now);
+                next_pid += 1;
+                s.apps = vec![WinAppProcess { pid: next_pid, created_at: s.now }];
+                s.env.owner = WinPortOwner::App(next_pid);
+            }
+            assert!(!s.apps.is_empty(), "app encerrado tem de reabrir na mesma checagem");
+        }
+        assert!(spawns.len() >= 6, "{spawns:?}");
+        assert_eq!(s.wd.consecutive_spawns as usize, spawns.len(), "travado não zera a espera");
+        for (i, w) in spawns.windows(2).enumerate() {
+            assert!(w[1] - w[0] >= win_watchdog_cooldown_secs(i as u32 + 1), "{spawns:?}");
+        }
+
+        // Healthy again for 5 min: the wait goes back to the beginning.
+        s.env.answer = Some(true);
+        for _ in 0..300 {
+            s.now += 2;
+            s.tick();
+            step_win_watchdog(
+                &mut s.wd,
+                WinWatchdogTickInput {
+                    is_dev: false,
+                    is_dev_exe: false,
+                    anti_cheat_active: false,
+                    uninstalling: false,
+                    app_json_exists: true,
+                    exe_exists: true,
+                    active_session_id: Some(1),
+                    app_running_in_session: true,
+                    monotonic_now_secs: s.now,
+                },
+                |_| Ok(()),
+            );
+        }
+        assert_eq!(s.wd.consecutive_spawns, 0);
+    }
+
+    #[test]
+    fn g2b_12_ping_in_flight_is_not_a_failure_and_problems_are_logged_once() {
+        let mut s = Sim::healthy();
+        s.env.answer = None;
+        s.run(600);
+        assert_eq!(s.kills(), 0);
+
+        let mut s = Sim::healthy();
+        s.env.answer = Some(false);
+        s.env.terminate_result = Err("acesso negado".into());
+        let outs = s.run(600);
+        let lines: Vec<String> = outs.into_iter().filter_map(|o| s.health.log_line(o)).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        s.env.answer = Some(true);
+        let outs = s.run(60);
+        let lines: Vec<String> = outs.into_iter().filter_map(|o| s.health.log_line(o)).collect();
+        assert_eq!(lines, vec!["app voltou a responder".to_string()]);
+    }
+
+    #[test]
+    fn g2b_13_target_must_be_the_installed_app_of_this_session_and_user() {
+        let exe = Path::new(r"C:\Program Files\Chronos\chronos_app.exe");
+        let sid = "S-1-5-21-1-2-3-1001";
+        let good = GuardProcessInfo {
+            pid: APP.pid,
+            exe_path: PathBuf::from(r"c:\program files\chronos\CHRONOS_APP.EXE"),
+            user_sid: Some(sid.to_string()),
+            session_id: 2,
+            is_critical_or_protected: false,
+        };
+        let check = |created: u64, info: &GuardProcessInfo| {
+            validate_hung_app_target(APP, created, info, exe, 2, Some(sid))
+        };
+        assert_eq!(check(APP.created_at, &good), Ok(()));
+        assert!(check(APP.created_at + 1, &good).is_err(), "PID reutilizado");
+        let other_path = GuardProcessInfo {
+            exe_path: PathBuf::from(r"C:\Users\a\Downloads\chronos_app.exe"),
+            ..good.clone()
+        };
+        let other_name = GuardProcessInfo {
+            exe_path: PathBuf::from(r"C:\Program Files\Chronos\notepad.exe"),
+            ..good.clone()
+        };
+        let other_session = GuardProcessInfo { session_id: 3, ..good.clone() };
+        let other_user = GuardProcessInfo { user_sid: None, ..good.clone() };
+        for bad in [other_path, other_name, other_session, other_user] {
+            assert!(check(APP.created_at, &bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn g2b_14_tcp_table_parsing_and_owner() {
+        let row = |addr: [u8; 4], port: u16, pid: u32| {
+            let mut r = vec![0u8; 24];
+            r[4..8].copy_from_slice(&addr);
+            r[8..10].copy_from_slice(&port.to_be_bytes());
+            r[20..24].copy_from_slice(&pid.to_ne_bytes());
+            r
+        };
+        let mut buf = 3u32.to_ne_bytes().to_vec();
+        buf.extend(row([0, 0, 0, 0], 4545, 50));
+        buf.extend(row([127, 0, 0, 1], 4545, APP.pid));
+        buf.extend(row([127, 0, 0, 1], 80, 60));
+        let t = parse_tcp_listener_table(&buf);
+        assert_eq!(t.len(), 3);
+        assert_eq!(resolve_port_owner(&t, 4545, &[APP.pid]), WinPortOwner::App(APP.pid));
+        assert_eq!(resolve_port_owner(&t, 80, &[APP.pid]), WinPortOwner::Other(60));
+        assert_eq!(resolve_port_owner(&t, 81, &[APP.pid]), WinPortOwner::Nobody);
+        // Truncated or lying buffers never panic.
+        assert_eq!(parse_tcp_listener_table(&buf[..40]).len(), 1);
+        assert!(parse_tcp_listener_table(&[1, 0]).is_empty());
+    }
+
+    /// One-shot local server on a random port.
+    fn serve(reply: impl FnOnce(&mut std::net::TcpStream) + Send + 'static) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf);
+            reply(&mut s);
+        });
+        addr
+    }
+
+    fn ping(addr: SocketAddr) -> bool {
+        ping_chronos_api(addr, Duration::from_millis(600))
+    }
+
+    #[test]
+    fn g2b_15_ping_accepts_only_a_valid_chronos_answer() {
+        const OK: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n";
+        let say = |text: String| serve(move |s| drop(s.write_all(text.as_bytes())));
+        assert!(ping(say(format!("{OK}\r\n{{\"pong\":true,\"timestamp\":1}}"))));
+        assert!(ping(say(format!(
+            "{OK}transfer-encoding: chunked\r\n\r\n1b\r\n{{\"pong\":true,\"timestamp\":1}}\r\n0\r\n\r\n"
+        ))));
+        // Keep-alive server: valid as soon as the body is complete.
+        assert!(ping(serve(|s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n{\"pong\": true}");
+            std::thread::sleep(Duration::from_secs(2));
+        })));
+
+        assert!(!ping(say(String::new())), "vazia");
+        assert!(!ping(say(format!("{OK}\r\n"))), "sem corpo");
+        assert!(!ping(say(format!("{OK}\r\n<html>nginx</html>"))), "outro servidor");
+        assert!(!ping(say(format!("{OK}\r\n{{\"pong\":false}}"))));
+        assert!(!ping(say("HTTP/1.1 500 X\r\n\r\n{\"pong\":true}".into())));
+        assert!(!ping(say("SSH-2.0-OpenSSH_9.9\r\n\r\n{\"pong\":true}".into())));
+    }
+
+    #[test]
+    fn g2b_16_ping_is_bounded_in_time_and_size() {
+        let start = Instant::now();
+        assert!(!ping(serve(|_| std::thread::sleep(Duration::from_secs(3)))), "muda");
+        assert!(!ping(serve(|s| {
+            for _ in 0..40 {
+                if s.write_all(b"H").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })), "conta-gotas");
+        assert!(!ping(serve(|s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            while s.write_all(&[b'x'; 4096]).is_ok() {}
+        })), "gigante");
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+
+        let closed = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        assert!(!ping(closed), "porta fechada");
+    }
+
+    #[test]
+    fn g2b_17_watchdog_log_is_appended_and_rotated() {
+        let dir = std::env::temp_dir().join(format!("chronos_g2b_17_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        append_watchdog_log(&dir, 1, "a");
+        append_watchdog_log(&dir, 2, "b");
+        let path = dir.join("guard_watchdog.log");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1 a\n2 b\n");
+        std::fs::write(&path, vec![b'x'; 70 * 1024]).unwrap();
+        append_watchdog_log(&dir, 3, "c");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "3 c\n");
+        assert!(dir.join("guard_watchdog.log.1").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g2b_18_lookalike_named_chronos_app_does_not_count_as_running() {
+        let exe = Path::new(r"C:\Program Files\Chronos\chronos_app.exe");
+        let fake = Path::new(r"C:\Users\a\Downloads\chronos_app.exe");
+        assert!(counts_as_running_app("chronos_app.exe", Some(exe), Some(exe)));
+        assert!(!counts_as_running_app("chronos_app.exe", Some(fake), Some(exe)), "cópia com o nome do app");
+        assert!(!counts_as_running_app("other.exe", Some(exe), Some(exe)));
+        // Without enough information keep the previous behaviour: never open a second app.
+        assert!(counts_as_running_app("CHRONOS_APP.EXE", None, Some(exe)));
+        assert!(counts_as_running_app("chronos_app.exe", Some(fake), None));
+    }
+}
+
+#[cfg(test)]
+mod guard_bughunt_tests {
+    use super::*;
+
+    fn temp_store(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("chronos_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn ab_state(mode: &str, nuke_until_utc: Option<i64>) -> PersistedAbState {
+        PersistedAbState {
+            mode: mode.into(),
+            nuke_until_utc,
+            updated_at_utc: 1,
+            challenge_text: None,
+            custom_texts: None,
+        }
+    }
+
+    /// NUKE ends 1 h from now in trusted time, but the user moved the Windows clock 2 h ahead.
+    #[test]
+    fn bug1_moving_the_windows_clock_forward_does_not_expire_nuke_in_the_guard() {
+        let store = temp_store("bug1");
+        let wall = crate::trusted_time::system_now_secs();
+        let clock = crate::trusted_time::ClockState { offset: -7_200, ..Default::default() };
+        std::fs::write(clock_state_path(&store), serde_json::to_string(&clock).unwrap()).unwrap();
+        write_persisted_ab_state(&store, &ab_state("NUKE", Some(wall - 3_600))).unwrap();
+
+        assert_eq!(
+            check_uninstall_anti_cheat_from_store_dir(&store),
+            AntiCheatUninstallState::Active { mode: "NUKE".into() },
+            "adiantar o relógio liberou a desinstalação durante o NUKE"
+        );
+        assert!((guard_now_secs(&store) - (wall - 7_200)).abs() <= 5);
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    fn bug2_concurrent_ab_state_writes_never_fail_or_corrupt() {
+        let store = temp_store("bug2");
+        std::thread::scope(|s| {
+            for t in 0..4i64 {
+                let store = &store;
+                s.spawn(move || {
+                    for i in 0..200 {
+                        write_persisted_ab_state(store, &ab_state("NUKE", Some(t * 1_000 + i)))
+                            .expect("gravação concorrente do ab_state.json");
+                    }
+                });
+            }
+        });
+        assert!(read_persisted_ab_state(&store).is_some());
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    fn bug3_hosts_block_without_end_marker_keeps_the_users_entries() {
+        let broken = format!(
+            "127.0.0.1 localhost\n{HOSTS_BEGIN_MARKER}\n0.0.0.0 a.com\n:: a.com\n192.168.0.10 nas.casa\n# minha nota\n"
+        );
+        let cleaned = remove_hosts_block(&broken);
+        assert!(cleaned.contains("192.168.0.10 nas.casa"), "{cleaned}");
+        assert!(cleaned.contains("# minha nota"), "{cleaned}");
+        assert!(!cleaned.contains("a.com") && !cleaned.contains(HOSTS_BEGIN_MARKER), "{cleaned}");
+        // A complete block is still removed whole.
+        let ok = format!("x\n{HOSTS_BEGIN_MARKER}\n1.2.3.4 y\n{HOSTS_END_MARKER}\nz\n");
+        assert_eq!(remove_hosts_block(&ok), "x\nz\n");
+    }
+
+    #[test]
+    fn bug4_hosts_file_saved_in_ansi_is_still_blocked_and_preserved() {
+        let dir = temp_store("bug4");
+        let hosts = dir.join("hosts");
+        // "# configuração" in Windows-1252, as saved by Notepad in ANSI.
+        let ansi = b"# configura\xe7\xe3o\r\n192.168.0.10 nas\r\n";
+        std::fs::write(&hosts, ansi).unwrap();
+        assert_eq!(write_hosts_file_at(&hosts, &["a.com".to_string()]), Ok(2));
+        let blocked = std::fs::read(&hosts).unwrap();
+        assert!(blocked.starts_with(ansi), "conteúdo do usuário alterado");
+        assert!(blocked.windows(13).any(|w| w == b"0.0.0.0 a.com"));
+        write_hosts_file_at(&hosts, &[]).unwrap();
+        assert_eq!(std::fs::read(&hosts).unwrap(), ansi);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

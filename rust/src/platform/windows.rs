@@ -208,6 +208,43 @@ pub(crate) fn process_matches_pattern(exe_name: &str, exe_path: Option<&str>, pa
     crate::detector::process_identity_matches(&clean, &name_l, &exe_path_l)
 }
 
+pub(crate) fn windows_class_matches_close_pattern(
+    win_class: &str,
+    win_initial_class: &str,
+    class_pattern: &str,
+) -> bool {
+    let pat = class_pattern.trim().to_lowercase();
+    let pat_stem = pat.strip_suffix(".exe").unwrap_or(&pat);
+    if pat_stem.is_empty()
+        || crate::self_guard::is_chronos_app_target(pat_stem)
+        || crate::self_guard::is_chronos_window(win_class, win_initial_class)
+    {
+        return false;
+    }
+    let c = win_class.trim().to_lowercase();
+    let ic = win_initial_class.trim().to_lowercase();
+    if crate::detector::is_browser_class(&c) || crate::detector::is_browser_class(&ic) {
+        return false;
+    }
+    let c_stem = c.strip_suffix(".exe").unwrap_or(&c);
+    let ic_stem = ic.strip_suffix(".exe").unwrap_or(&ic);
+    (!c_stem.is_empty() && c_stem == pat_stem) || (!ic_stem.is_empty() && ic_stem == pat_stem)
+}
+
+pub(crate) fn windows_title_matches_close_pattern(win_title: &str, title_pattern: &str) -> bool {
+    let pat = title_pattern.trim().to_lowercase();
+    let t = win_title.trim().to_lowercase();
+    if pat.is_empty()
+        || t.is_empty()
+        || crate::self_guard::is_chronos_app_target(&pat)
+        || crate::self_guard::is_chronos_block_page_title(&pat)
+        || crate::self_guard::is_chronos_block_page_title(&t)
+    {
+        return false;
+    }
+    t == pat
+}
+
 /// Normalizes a Windows SMTC `SourceAppUserModelId` into an MPRIS-compatible player name.
 pub fn normalize_smtc_source_app(aumid: &str) -> String {
     let trimmed = aumid.trim();
@@ -1610,7 +1647,7 @@ mod imp {
                 "windows_close_by_class_pattern",
                 "platform::windows::close_window_by_class_pattern",
             );
-            let pat = class_pattern.trim().to_ascii_lowercase();
+            let pat = class_pattern.trim().to_lowercase();
             if pat.is_empty() || crate::self_guard::is_chronos_app_target(&pat) {
                 return Ok(());
             }
@@ -1621,9 +1658,11 @@ mod imp {
                 {
                     continue;
                 }
-                if win.class.to_ascii_lowercase().contains(&pat)
-                    || win.initial_class.to_ascii_lowercase().contains(&pat)
-                {
+                if crate::platform::windows::windows_class_matches_close_pattern(
+                    &win.class,
+                    &win.initial_class,
+                    class_pattern,
+                ) {
                     let _ = self.close_window_by_address(&win.address);
                 }
             }
@@ -1641,7 +1680,7 @@ mod imp {
                 "windows_close_by_title",
                 "platform::windows::close_window_by_title",
             );
-            let pat = title.trim().to_ascii_lowercase();
+            let pat = title.trim().to_lowercase();
             if pat.is_empty()
                 || crate::self_guard::is_chronos_app_target(&pat)
                 || crate::self_guard::is_chronos_block_page_title(&pat)
@@ -1655,7 +1694,7 @@ mod imp {
                 {
                     continue;
                 }
-                if win.title.to_ascii_lowercase().contains(&pat) {
+                if crate::platform::windows::windows_title_matches_close_pattern(&win.title, title) {
                     let _ = self.close_window_by_address(&win.address);
                 }
             }
@@ -1745,6 +1784,18 @@ mod imp {
                 "windows_direto",
                 "platform::windows::terminate_pid",
             );
+            if let Some(exe_path) = query_exe_path(pid) {
+                let exe_name = exe_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                let full_str = exe_path.to_str();
+                if super::guard::is_protected_system_process(exe_name, full_str) {
+                    return Err(format!(
+                        "refusing to terminate protected system process pid={pid}"
+                    ));
+                }
+            }
             super::guard::terminate_pid_with_fallback(
                 pid,
                 std::process::id(),
@@ -3267,6 +3318,79 @@ mod imp {
         extract_icon_png_cached(&cand, &cache_dir)
     }
 
+    /// Reads a `REG_SZ` or `REG_EXPAND_SZ` string value from `HKCU` (`hkcu = true`) or
+    /// `HKLM` (`hkcu = false`). Returns `None` if missing, unreadable, or empty.
+    pub fn read_registry_string(hkcu: bool, subkey: &str, value_name: &str) -> Option<String> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+            HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+        };
+
+        let root = if hkcu {
+            HKEY_CURRENT_USER
+        } else {
+            HKEY_LOCAL_MACHINE
+        };
+        let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let val_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut hkey = HKEY::default();
+        let rc = unsafe { RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), 0, KEY_READ, &mut hkey) };
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        let mut val_type = REG_VALUE_TYPE::default();
+        let mut data_len = 0u32;
+        let qrc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(val_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                None,
+                Some(&mut data_len),
+            )
+        };
+        if qrc != ERROR_SUCCESS || data_len == 0 {
+            unsafe {
+                let _ = RegCloseKey(hkey);
+            }
+            return None;
+        }
+        let mut buf = vec![0u8; data_len as usize];
+        let qrc2 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(val_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                Some(buf.as_mut_ptr()),
+                Some(&mut data_len),
+            )
+        };
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        if qrc2 != ERROR_SUCCESS || (val_type != REG_SZ && val_type != REG_EXPAND_SZ) {
+            return None;
+        }
+        let u16_count = (data_len as usize).min(buf.len()) / 2;
+        let mut u16_vals = Vec::with_capacity(u16_count);
+        for chunk in buf[..u16_count * 2].chunks_exact(2) {
+            u16_vals.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        while u16_vals.last() == Some(&0) {
+            u16_vals.pop();
+        }
+        let s = String::from_utf16_lossy(&u16_vals).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+
     /// windows-rs caches WinRT factories in statics; the MTA must outlive every guard, or COM
     /// unloads the DLL behind the cached pointer (0xC0000005 in CI run 50717493416).
     #[cfg(test)]
@@ -3319,7 +3443,7 @@ mod imp {
 #[cfg(target_os = "windows")]
 pub use imp::{
     dpapi_protect, dpapi_unprotect, fetch_smtc_playing_lines, list_installed_windows_apps,
-    pause_smtc_playing_sessions, resolve_windows_app_icon,
+    pause_smtc_playing_sessions, read_registry_string, resolve_windows_app_icon,
 };
 
 #[cfg(test)]
@@ -3801,5 +3925,19 @@ mod tests {
         assert!(!process_matches_pattern("chronos_app.exe", None, "chronos"));
         assert!(!process_matches_pattern("chronos_app.exe", None, "chronos_app"));
         assert!(!process_matches_pattern("chronos_guard_win.exe", None, "chronos_guard_win"));
+    }
+
+    #[test]
+    fn app1_windows_close_helpers_require_exact_non_browser_match() {
+        assert!(!windows_class_matches_close_pattern("msedge", "msedge", "microsoft"));
+        assert!(!windows_class_matches_close_pattern("msedge", "msedge", "msedge"));
+        assert!(windows_class_matches_close_pattern("Discord.exe", "Discord.exe", "discord"));
+        assert!(!windows_class_matches_close_pattern("discord_helper", "discord_helper", "discord"));
+
+        assert!(!windows_title_matches_close_pattern("x - Microsoft Edge", "microsoft"));
+        assert!(!windows_title_matches_close_pattern("Discord - Google Chrome", "Discord"));
+        assert!(!windows_title_matches_close_pattern("Notas da aula - Word", "Notas"));
+        assert!(windows_title_matches_close_pattern("MÚSICA", "música"));
+        assert!(!windows_title_matches_close_pattern("Bloqueado - Chronos", "Bloqueado - Chronos"));
     }
 }

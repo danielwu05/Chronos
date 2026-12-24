@@ -435,6 +435,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView>
 
   bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
   bool get _isWindows => widget.isWindowsOverride ?? Platform.isWindows;
+  bool get _isLinux => !_isAndroid && !_isWindows && Platform.isLinux;
   AndroidPlatformServices get _androidPlatform =>
       widget.androidPlatformOverride ?? AndroidPlatformServices();
 
@@ -1172,12 +1173,12 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView>
       launcherBlockedNames: launcherBlockedNames,
     );
 
-    setState(() => _focusFilters = updated);
+    // The screen may already be gone (chained saves): still persist the choice.
+    if (mounted) setState(() => _focusFilters = updated);
     final res = await setFocusFilters(filters: updated);
     if (!res.success) {
-      if (mounted) {
-        setState(() => _focusFilters = current);
-      }
+      if (!mounted) return;
+      setState(() => _focusFilters = current);
       _showSnack(res.message, false);
       _loadAll();
     } else {
@@ -1647,9 +1648,14 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView>
   ];
 
   List<String> _accountProtectionKeywords() => [
-    tr.contaDaCriancaProtegida,
-    tr.protegerEstaConta,
-    tr.devolverAdministrador,
+    if (_isWindows) ...[
+      tr.contaDaCriancaTitulo,
+      tr.contaDaCriancaNaoVerificadaWindows,
+    ] else ...[
+      tr.contaDaCriancaProtegida,
+      tr.protegerEstaConta,
+      tr.devolverAdministrador,
+    ],
     'conta', 'account', 'parental', 'crianca', 'protecao', 'protection', 'sudo', 'root', 'admin',
   ];
 
@@ -1939,6 +1945,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView>
           )),
           _section(_cloudSyncKeywords(), CloudSyncCard(
             forceExpanded: _query.trim().isNotEmpty,
+            antiCheatActive: _isAntiCheatActive,
           )),
           _section(_holidaysKeywords(), HolidaysCard(
             forceExpanded: _query.trim().isNotEmpty,
@@ -1946,6 +1953,7 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView>
           _section(_adultFilterKeywords(), AdultFilterCard(
             forceExpanded: _query.trim().isNotEmpty,
             isAndroidOverride: _isAndroid,
+            isWindowsOverride: _isWindows,
           )),
           _section(_tamperLogKeywords(), TamperLogCard(
             forceExpanded: _query.trim().isNotEmpty,
@@ -3112,7 +3120,20 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView>
   Widget _buildAccountProtectionCard() {
     final tokens = context.tokens;
     final st = ChronosGuardService.accountProtectionStatus();
-    final ok = st.isProtected || !st.isAdmin;
+    final isAdmin = st.isAdmin;
+    if (isAdmin == null) {
+      return _buildCard(
+        id: 'account_protection',
+        title: tr.contaDaCriancaTitulo,
+        icon: Icons.help_outline,
+        iconColor: tokens.warning,
+        child: Text(
+          tr.contaDaCriancaNaoVerificadaWindows,
+          style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
+        ),
+      );
+    }
+    final ok = st.isProtected || !isAdmin;
     return _buildCard(
       id: 'account_protection',
       title: tr.contaDaCriancaProtegida,
@@ -3124,12 +3145,12 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView>
           Text(
             st.isProtected
                 ? tr.contaProtegidaDescricao(st.user)
-                : st.isAdmin
+                : isAdmin
                     ? tr.contaEhAdministradoraAviso(st.user)
                     : tr.contaSemAdministrador(st.user),
             style: context.text.bodySmall?.copyWith(color: tokens.mutedText),
           ),
-          if (st.isAdmin || st.isProtected) ...[
+          if (isAdmin || st.isProtected) ...[
             SizedBox(height: context.space(2)),
             OutlinedButton.icon(
               icon: Icon(st.isProtected ? Icons.lock_open : Icons.lock, size: 16),
@@ -4699,13 +4720,15 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView>
             spacing: context.space(2),
             runSpacing: context.space(2),
             children: [
-              OutlinedButton.icon(
-                onPressed: _configuringLauncherProxy ? null : () => _activateLauncherProxy(true),
-                icon: _configuringLauncherProxy
-                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.security_outlined, size: 16),
-                label: Text(tr.protegerLojaComunidadeDentroDaSteam),
-              ),
+              // The Steam proxy (NSS + .desktop launchers) only exists on Linux.
+              if (_isLinux)
+                OutlinedButton.icon(
+                  onPressed: _configuringLauncherProxy ? null : () => _activateLauncherProxy(true),
+                  icon: _configuringLauncherProxy
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.security_outlined, size: 16),
+                  label: Text(tr.protegerLojaComunidadeDentroDaSteam),
+                ),
               OutlinedButton.icon(
                 onPressed: _loadingGames
                     ? null

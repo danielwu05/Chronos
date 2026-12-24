@@ -28,6 +28,10 @@ object BrowserUrlExtractor {
         data object InternalOrEmpty : ScanOutcome()
         data object NonPageScreen : ScanOutcome()
         data object NoAddressBarFound : ScanOutcome()
+        /** A web page is on screen but the address bar is hidden (full screen, scrolled away). */
+        data object PageWithoutAddressBar : ScanOutcome()
+        /** The browser window could not be read: says nothing about the page. */
+        data object Unreadable : ScanOutcome()
     }
 
     val KNOWN_BROWSER_PACKAGES: Set<String> = setOf(
@@ -651,13 +655,15 @@ object BrowserUrlExtractor {
         packageName: String,
         eventClassName: String = ""
     ): ScanOutcome {
-        if (root == null || !isBrowserPackage(packageName)) return ScanOutcome.NoAddressBarFound
+        if (root == null) return ScanOutcome.Unreadable
+        if (!isBrowserPackage(packageName)) return ScanOutcome.NoAddressBarFound
         if (isNonPageBrowserScreen(root, packageName, eventClassName)) {
             return ScanOutcome.NonPageScreen
         }
 
         var sawAddressBar = false
         var sawFocusedEditable = false
+        var sawWebPage = false
 
         // 1. Direct lookup using known browser address-bar view IDs.
         for (viewId in knownViewIdsForPackage(packageName)) {
@@ -696,6 +702,7 @@ object BrowserUrlExtractor {
 
             val resId = node.viewIdResourceName?.lowercase() ?: ""
             val cls = node.className?.toString() ?: ""
+            if (isWebContentContainer(cls) && node.isVisibleToUser) sawWebPage = true
             if (depth > 0 && (isWebContentContainer(cls) || isListOrGridContainer(cls))) {
                 continue
             }
@@ -731,7 +738,11 @@ object BrowserUrlExtractor {
         if (sawFocusedEditable) {
             return ScanOutcome.EditingInProgress
         }
-        return if (sawAddressBar) ScanOutcome.InternalOrEmpty else ScanOutcome.NoAddressBarFound
+        return when {
+            sawAddressBar -> ScanOutcome.InternalOrEmpty
+            sawWebPage -> ScanOutcome.PageWithoutAddressBar
+            else -> ScanOutcome.NoAddressBarFound
+        }
     }
 
     /** Pure-Kotlin mirror of [scanRoot] for deterministic JVM unit tests without Robolectric. */
@@ -741,7 +752,8 @@ object BrowserUrlExtractor {
         eventClassName: String = "",
         screenHeight: Int = 1920
     ): ScanOutcome {
-        if (root == null || !isBrowserPackage(packageName)) return ScanOutcome.NoAddressBarFound
+        if (root == null) return ScanOutcome.Unreadable
+        if (!isBrowserPackage(packageName)) return ScanOutcome.NoAddressBarFound
         if (isNonPageSnapshotTree(root, packageName, eventClassName)) {
             return ScanOutcome.NonPageScreen
         }
@@ -750,6 +762,7 @@ object BrowserUrlExtractor {
         val allNodes = flattenSnapshot(root)
         var sawAddressBar = false
         var sawFocusedEditable = false
+        var sawWebPage = false
 
         for (viewId in knownIds) {
             for (node in allNodes) {
@@ -778,6 +791,7 @@ object BrowserUrlExtractor {
             visited++
             val resId = node.viewIdResourceName?.lowercase() ?: ""
             val cls = node.className ?: ""
+            if (isWebContentContainer(cls) && node.isVisibleToUser) sawWebPage = true
             if (depth > 0 && (isWebContentContainer(cls) || isListOrGridContainer(cls))) {
                 continue
             }
@@ -808,7 +822,11 @@ object BrowserUrlExtractor {
         if (sawFocusedEditable) {
             return ScanOutcome.EditingInProgress
         }
-        return if (sawAddressBar) ScanOutcome.InternalOrEmpty else ScanOutcome.NoAddressBarFound
+        return when {
+            sawAddressBar -> ScanOutcome.InternalOrEmpty
+            sawWebPage -> ScanOutcome.PageWithoutAddressBar
+            else -> ScanOutcome.NoAddressBarFound
+        }
     }
 
     private fun flattenSnapshot(root: NodeSnapshot): List<NodeSnapshot> {

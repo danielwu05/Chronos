@@ -361,6 +361,10 @@ fn read_active_tab_file() -> Option<serde_json::Value> {
         .and_then(|c| serde_json::from_str(&c).ok())
 }
 
+/// Ler, juntar e gravar é uma operação só: os pedidos do navegador rodam em paralelo e usam o mesmo temporário.
+#[cfg(target_os = "linux")]
+static ACTIVE_TAB_FILE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 #[cfg(target_os = "linux")]
 fn write_active_tab_file(v: &serde_json::Value) {
     let path = crate::detector::WindowInfo::active_tab_file_path();
@@ -432,6 +436,7 @@ fn now_millis() -> i64 {
 #[cfg(target_os = "linux")]
 fn record_active_browser_tab(url: &str, title: &str, audible_url: &str, audible_title: &str, reporter: &str) {
     let focused = (!url.trim().is_empty()).then_some((url, title));
+    let _file = ACTIVE_TAB_FILE_LOCK.lock();
     let merged = merge_active_tab_report(read_active_tab_file(), focused, Some((audible_url, audible_title)), now_millis(), "extension", reporter);
     write_active_tab_file(&merged);
 }
@@ -443,6 +448,7 @@ pub(crate) fn record_focused_browser_tab(url: &str, title: &str, source: &str) {
     if url.trim().is_empty() {
         return;
     }
+    let _file = ACTIVE_TAB_FILE_LOCK.lock();
     let merged = merge_active_tab_report(read_active_tab_file(), Some((url, title)), None, now_millis(), source, "");
     write_active_tab_file(&merged);
 }
@@ -450,6 +456,7 @@ pub(crate) fn record_focused_browser_tab(url: &str, title: &str, source: &str) {
 /// A tab closed: forget the focused tab but keep the audible one (it may still be playing).
 #[cfg(target_os = "linux")]
 fn clear_focused_browser_tab() {
+    let _file = ACTIVE_TAB_FILE_LOCK.lock();
     if let Some(mut v) = read_active_tab_file() {
         v["url"] = serde_json::json!("");
         v["title"] = serde_json::json!("");
@@ -621,7 +628,7 @@ fn split_url_host_and_path(url: &str) -> (String, String) {
 pub(crate) async fn handle_launchers_resolve_payload(req_body: &[u8]) -> Result<serde_json::Value, String> {
     let parsed: serde_json::Value =
         serde_json::from_slice(req_body).map_err(|_| "Invalid JSON".to_string())?;
-    let filters = db::get_focus_filters();
+    let filters = run_blocking_api(db::get_focus_filters).await?;
     let has_rules = filters.launcher_filter_enabled
         && (!filters.launcher_blocked_tags.is_empty() || !filters.launcher_blocked_names.is_empty());
     let force_lookup = parsed.get("forceLookup").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -976,7 +983,11 @@ pub(crate) fn parse_group_pattern_details(pattern: &str) -> (Vec<String>, Vec<se
 pub(crate) async fn handle_launchers_tags_payload_for_lang(
     requested_lang: Option<&str>,
 ) -> serde_json::Value {
-    let (primary_lang, steam_lang, _) = resolve_lang_prefs(requested_lang);
+    let req_lang = requested_lang.map(str::to_string);
+    let (primary_lang, steam_lang, _) =
+        run_blocking_api(move || resolve_lang_prefs(req_lang.as_deref()))
+            .await
+            .unwrap_or_else(|_| ("pt-BR".to_string(), "brazilian", "BR"));
     let raw_map = steam_api::ensure_tag_catalog_cached_async().await;
     let localized = steam_api::get_popular_steam_tags_localized(steam_lang);
     let display_tags: Vec<String> = localized.iter().map(|t| t.display_name.clone()).collect();
@@ -1004,7 +1015,14 @@ pub(crate) async fn handle_launchers_autocomplete_payload(
     query: &str,
     requested_lang: Option<&str>,
 ) -> serde_json::Value {
-    let (primary_lang, steam_lang, country) = resolve_lang_prefs(requested_lang);
+    let req_lang = requested_lang.map(str::to_string);
+    #[cfg(target_os = "linux")]
+    let (primary_lang, steam_lang, country) =
+        run_blocking_api(move || resolve_lang_prefs(req_lang.as_deref()))
+            .await
+            .unwrap_or_else(|_| ("pt-BR".to_string(), "brazilian", "BR"));
+    #[cfg(not(target_os = "linux"))]
+    let (primary_lang, steam_lang, country) = resolve_lang_prefs(req_lang.as_deref());
     if kind.eq_ignore_ascii_case("game") || kind.eq_ignore_ascii_case("games") {
         let results =
             steam_api::search_game_suggestions_async(query, steam_lang, country, 10).await;
@@ -1095,7 +1113,11 @@ pub(crate) fn build_status_payload() -> serde_json::Value {
             let (group_sites, group_apps, group_keywords) =
                 parse_group_pattern_details(&s.pattern);
             let grace_until = crate::attempts::breath_grace_until_at(&s.entity_id, now);
-            let requires_breath = !s.is_blocked && s.breath_seconds > 0 && grace_until.is_none();
+            let requires_breath = s.is_active_day
+                && !s.is_whitelisted
+                && !s.is_blocked
+                && s.breath_seconds > 0
+                && grace_until.is_none();
             let focus_block = s.is_blocked
                 && focus_active
                 && engine::site_rule_block_reason(&s.entity_id, now) == "pomodoro";
@@ -2194,19 +2216,28 @@ pub(crate) fn render_launcher_blocked_html(
 pub const EXTENSION_UPDATE_URL: &str = "http://127.0.0.1:4545/extension/update.xml";
 pub const CHROMIUM_EXTENSION_ID: &str = "jmbcpjljbgjabggbblfajojeahficjgi";
 
-fn find_chromium_extension_crx() -> Option<std::path::PathBuf> {
+fn chromium_extension_crx_candidates() -> [std::path::PathBuf; 3] {
     [
         std::path::PathBuf::from("/usr/local/share/chronos/chronos.crx"),
         crate::profile::data_dir().join("guard/build/chronos.crx"),
         crate::profile::data_dir().join("chronos_extension.crx"),
     ]
-    .into_iter()
-    .filter(|p| p.is_file())
-    .max_by_key(|p| {
-        crx_manifest_version(p)
-            .map(|v| version_sort_key(&v))
-            .unwrap_or_default()
-    })
+}
+
+fn find_chromium_extension_crx_in(candidates: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    candidates
+        .iter()
+        .filter(|p| p.is_file())
+        .max_by_key(|p| {
+            crx_manifest_version(p)
+                .map(|v| version_sort_key(&v))
+                .unwrap_or_default()
+        })
+        .cloned()
+}
+
+fn find_chromium_extension_crx() -> Option<std::path::PathBuf> {
+    find_chromium_extension_crx_in(&chromium_extension_crx_candidates())
 }
 
 fn version_sort_key(v: &str) -> Vec<u64> {
@@ -2490,8 +2521,8 @@ fn read_zip_entry_central(zip: &[u8], wanted: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn chromium_extension_update_manifest() -> Option<String> {
-    let crx = find_chromium_extension_crx()?;
+pub(crate) fn chromium_extension_update_manifest_from(candidates: &[std::path::PathBuf]) -> Option<String> {
+    let crx = find_chromium_extension_crx_in(candidates)?;
     let version = crx_manifest_version(&crx)?;
     let crx_url = format!("{}/extension/chronos.crx", crate::profile::api_base());
     Some(format!(
@@ -2502,6 +2533,101 @@ pub(crate) fn chromium_extension_update_manifest() -> Option<String> {
   </app>\n\
 </gupdate>\n"
     ))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn chromium_extension_update_manifest() -> Option<String> {
+    chromium_extension_update_manifest_from(&chromium_extension_crx_candidates())
+}
+
+#[cfg(target_os = "linux")]
+async fn run_blocking_api<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("API blocking task failed: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+async fn execute_api_check_with_warm<F, Fut>(
+    target: &str,
+    title: &str,
+    url: &str,
+    record_tab: bool,
+    warm_fn: F,
+) -> Result<String, String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if record_tab {
+        let url_rec = url.to_string();
+        let title_rec = title.to_string();
+        run_blocking_api(move || {
+            record_focused_browser_tab(&url_rec, &title_rec, "extension");
+        })
+        .await?;
+    }
+    let target_owned = target.to_string();
+    let title_owned = title.to_string();
+    warm_fn(target_owned.clone()).await;
+
+    run_blocking_api(move || {
+        if let Some(hit) = crate::adult::check(&target_owned, &title_owned) {
+            serde_json::json!({
+                "blocked": true,
+                "entityId": "adult_filter",
+                "displayName": "Conteúdo adulto",
+                "reason": crate::adult::blocked_reason(&hit),
+                "remainingSeconds": 0,
+                "dailyQuotaSeconds": 0,
+                "targetType": "ADULT",
+            })
+            .to_string()
+        } else if let Some(safe) = crate::adult::safe_search_target(&target_owned) {
+            // Extension applies SafeSearch right away (browser policies reload slowly).
+            serde_json::json!({ "blocked": false, "safeSearchRedirect": safe }).to_string()
+        } else if proxy::is_whitelisted_target(&target_owned, &title_owned) {
+            r#"{"blocked":false,"whitelisted":true}"#.to_string()
+        } else {
+            let now = crate::trusted_time::now_secs();
+            let sites = engine::get_all_site_rules_status();
+            if let Some(matched) = proxy::find_matching_rule(&target_owned, &title_owned, &sites) {
+                let grace_until = crate::attempts::breath_grace_until_at(&matched.entity_id, now);
+                let requires_breath =
+                    !matched.is_blocked && matched.breath_seconds > 0 && grace_until.is_none();
+                let mut payload = serde_json::json!({
+                    "blocked": matched.is_blocked,
+                    "entityId": matched.entity_id,
+                    "displayName": matched.display_name,
+                    "remainingSeconds": matched.remaining_seconds,
+                    "dailyQuotaSeconds": matched.daily_quota_seconds,
+                    "emergencyTokensRemaining": matched.emergency_tokens_remaining,
+                    "targetType": matched.target_type,
+                    "counting": !matched.is_blocked && engine::is_entity_counting(&matched.entity_id),
+                    "breathSeconds": matched.breath_seconds,
+                    "breathGraceUntil": grace_until,
+                    "requiresBreath": requires_breath,
+                });
+                if matched.is_blocked && engine::site_rule_block_reason(&matched.entity_id, now) == "pomodoro" {
+                    let pomo = crate::pomodoro::current_at(now);
+                    if pomo.phase == crate::pomodoro::Phase::Focus {
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("blockReason".to_string(), serde_json::json!("focus"));
+                            if pomo.phase_ends_utc > 0 {
+                                obj.insert("focusEndsAt".to_string(), serde_json::json!(pomo.phase_ends_utc));
+                            }
+                        }
+                    }
+                }
+                payload.to_string()
+            } else {
+                r#"{"blocked":false,"matched":false}"#.to_string()
+            }
+        }
+    })
+    .await
 }
 
 #[cfg(target_os = "linux")]
@@ -2650,35 +2776,41 @@ async fn handle_api_connection_on_port_with_profile(
             .await?;
         }
         "/api/status" => {
-            let active_url = query.get("activeUrl").map(String::as_str).unwrap_or("");
-            let active_title = query.get("activeTitle").map(String::as_str).unwrap_or("");
-            let audible_url = query.get("audibleUrl").map(String::as_str).unwrap_or("");
-            let audible_title = query.get("audibleTitle").map(String::as_str).unwrap_or("");
-            let reporter = query.get("reporter").map(String::as_str).unwrap_or("");
-            record_active_browser_tab(active_url, active_title, audible_url, audible_title, reporter);
-            if let Some(browser) = query.get("browser") {
-                if let Some(ver) = query.get("ver") {
-                    record_extension_report(browser, ver);
-                }
-                if let Some(internal) = query.get("internalTab") {
-                    let is_internal = internal == "1" || internal.eq_ignore_ascii_case("true");
-                    if record_extension_internal_tab(browser, reporter, is_internal) {
-                        tokio::task::spawn_blocking(|| {
-                            crate::grayscale::apply_current_with_origin("tick", false, false);
-                        });
+            let (body, trigger_grayscale) = run_blocking_api(move || {
+                let active_url = query.get("activeUrl").map(String::as_str).unwrap_or("");
+                let active_title = query.get("activeTitle").map(String::as_str).unwrap_or("");
+                let audible_url = query.get("audibleUrl").map(String::as_str).unwrap_or("");
+                let audible_title = query.get("audibleTitle").map(String::as_str).unwrap_or("");
+                let reporter = query.get("reporter").map(String::as_str).unwrap_or("");
+                record_active_browser_tab(active_url, active_title, audible_url, audible_title, reporter);
+                let mut trigger_grayscale = false;
+                if let Some(browser) = query.get("browser") {
+                    if let Some(ver) = query.get("ver") {
+                        record_extension_report(browser, ver);
+                    }
+                    if let Some(internal) = query.get("internalTab") {
+                        let is_internal = internal == "1" || internal.eq_ignore_ascii_case("true");
+                        if record_extension_internal_tab(browser, reporter, is_internal) {
+                            trigger_grayscale = true;
+                        }
                     }
                 }
-            }
-            if let Some(inc) = query.get("incognito") {
-                // Lock: incognito stays available only while the extension runs there.
-                let browser = query.get("browser").map(String::as_str).unwrap_or("");
-                if crate::adult::record_incognito_access(reporter, inc == "1", browser) {
-                    eprintln!("chronos: extensão {reporter} sem acesso ao anônimo; bloqueando a guia anônima de novo");
-                    crate::adult::relock_private_browsing();
+                if let Some(inc) = query.get("incognito") {
+                    // Lock: incognito stays available only while the extension runs there.
+                    let browser = query.get("browser").map(String::as_str).unwrap_or("");
+                    if crate::adult::record_incognito_access(reporter, inc == "1", browser) {
+                        eprintln!("chronos: extensão {reporter} sem acesso ao anônimo; bloqueando a guia anônima de novo");
+                        crate::adult::relock_private_browsing();
+                    }
                 }
+                (build_status_payload().to_string(), trigger_grayscale)
+            })
+            .await?;
+            if trigger_grayscale {
+                tokio::task::spawn_blocking(|| {
+                    crate::grayscale::apply_current_with_origin("tick", false, false);
+                });
             }
-
-            let body = build_status_payload().to_string();
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -2689,122 +2821,102 @@ async fn handle_api_connection_on_port_with_profile(
             .await?;
         }
         "/api/focus-filters" => {
-            if req.method_or_status.eq_ignore_ascii_case("POST") {
-                if let Ok(serde_json::Value::Object(obj)) =
-                    serde_json::from_slice::<serde_json::Value>(&req_body)
-                {
-                    if let Some(lang_val) = obj
-                        .get("primaryLanguage")
-                        .or_else(|| obj.get("language"))
-                        .and_then(|v| v.as_str())
+            let is_post = req.method_or_status.eq_ignore_ascii_case("POST");
+            let (status, body) = run_blocking_api(move || {
+                if is_post {
+                    if let Ok(serde_json::Value::Object(obj)) =
+                        serde_json::from_slice::<serde_json::Value>(&req_body)
                     {
-                        let _ = db::set_primary_language(lang_val);
-                    }
-                    let (ok, anti_cheat_locked, message, updated) =
-                        apply_focus_filters_update(&obj);
-                    let status = if anti_cheat_locked {
-                        "403 Forbidden"
+                        if let Some(lang_val) = obj
+                            .get("primaryLanguage")
+                            .or_else(|| obj.get("language"))
+                            .and_then(|v| v.as_str())
+                        {
+                            let _ = db::set_primary_language(lang_val);
+                        }
+                        let (ok, anti_cheat_locked, message, updated) =
+                            apply_focus_filters_update(&obj);
+                        let status = if anti_cheat_locked {
+                            "403 Forbidden"
+                        } else {
+                            "200 OK"
+                        };
+                        let mut payload = build_focus_filters_envelope(&updated);
+                        if let Some(map) = payload.as_object_mut() {
+                            map.insert("success".to_string(), serde_json::json!(ok));
+                            map.insert(
+                                "antiCheatLocked".to_string(),
+                                serde_json::json!(anti_cheat_locked),
+                            );
+                            map.insert("message".to_string(), serde_json::json!(message));
+                        }
+                        (status, payload.to_string().into_bytes())
                     } else {
-                        "200 OK"
-                    };
-                    let mut payload = build_focus_filters_envelope(&updated);
-                    if let Some(map) = payload.as_object_mut() {
-                        map.insert("success".to_string(), serde_json::json!(ok));
-                        map.insert(
-                            "antiCheatLocked".to_string(),
-                            serde_json::json!(anti_cheat_locked),
-                        );
-                        map.insert("message".to_string(), serde_json::json!(message));
+                        ("400 Bad Request", br#"{"error":"Invalid JSON"}"#.to_vec())
                     }
-                    let body = payload.to_string();
-                    proxy::send_simple_response(
-                        &mut stream,
-                        status,
-                        "application/json; charset=utf-8",
-                        &cors_headers,
-                        body.as_bytes(),
-                    )
-                    .await?;
                 } else {
-                    proxy::send_simple_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "application/json; charset=utf-8",
-                        &cors_headers,
-                        br#"{"error":"Invalid JSON"}"#,
-                    )
-                    .await?;
+                    let filters = db::get_focus_filters();
+                    let mut payload = build_focus_filters_envelope(&filters);
+                    if let Some(map) = payload.as_object_mut() {
+                        map.insert("success".to_string(), serde_json::json!(true));
+                    }
+                    ("200 OK", payload.to_string().into_bytes())
                 }
-            } else {
-                let filters = db::get_focus_filters();
-                let mut payload = build_focus_filters_envelope(&filters);
-                if let Some(map) = payload.as_object_mut() {
-                    map.insert("success".to_string(), serde_json::json!(true));
-                }
-                let body = payload.to_string();
-                proxy::send_simple_response(
-                    &mut stream,
-                    "200 OK",
-                    "application/json; charset=utf-8",
-                    &cors_headers,
-                    body.as_bytes(),
-                )
-                .await?;
-            }
+            })
+            .await?;
+            proxy::send_simple_response(
+                &mut stream,
+                status,
+                "application/json; charset=utf-8",
+                &cors_headers,
+                &body,
+            )
+            .await?;
         }
         "/api/language" => {
-            if req.method_or_status.eq_ignore_ascii_case("POST") {
-                if let Ok(serde_json::Value::Object(obj)) =
-                    serde_json::from_slice::<serde_json::Value>(&req_body)
-                {
-                    let raw = obj
-                        .get("primaryLanguage")
-                        .or_else(|| obj.get("language"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("pt-BR");
-                    let saved = db::set_primary_language(raw).unwrap_or_else(|_| db::get_primary_language());
-                    let rev = notify_state_changed();
+            let is_post = req.method_or_status.eq_ignore_ascii_case("POST");
+            let (status, body) = run_blocking_api(move || {
+                if is_post {
+                    if let Ok(serde_json::Value::Object(obj)) =
+                        serde_json::from_slice::<serde_json::Value>(&req_body)
+                    {
+                        let raw = obj
+                            .get("primaryLanguage")
+                            .or_else(|| obj.get("language"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("pt-BR");
+                        let saved = db::set_primary_language(raw).unwrap_or_else(|_| db::get_primary_language());
+                        let rev = notify_state_changed();
+                        let body = serde_json::json!({
+                            "success": true,
+                            "primaryLanguage": saved,
+                            "stateRevision": rev,
+                        })
+                        .to_string();
+                        ("200 OK", body.into_bytes())
+                    } else {
+                        ("400 Bad Request", br#"{"success":false,"error":"Invalid JSON"}"#.to_vec())
+                    }
+                } else {
+                    let (primary_lang, steam_lang, _) = resolve_lang_prefs(query.get("lang").map(String::as_str));
                     let body = serde_json::json!({
                         "success": true,
-                        "primaryLanguage": saved,
-                        "stateRevision": rev,
+                        "primaryLanguage": primary_lang,
+                        "steamLanguage": steam_lang,
                     })
                     .to_string();
-                    proxy::send_simple_response(
-                        &mut stream,
-                        "200 OK",
-                        "application/json; charset=utf-8",
-                        &cors_headers,
-                        body.as_bytes(),
-                    )
-                    .await?;
-                } else {
-                    proxy::send_simple_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "application/json; charset=utf-8",
-                        &cors_headers,
-                        br#"{"success":false,"error":"Invalid JSON"}"#,
-                    )
-                    .await?;
+                    ("200 OK", body.into_bytes())
                 }
-            } else {
-                let (primary_lang, steam_lang, _) = resolve_lang_prefs(query.get("lang").map(String::as_str));
-                let body = serde_json::json!({
-                    "success": true,
-                    "primaryLanguage": primary_lang,
-                    "steamLanguage": steam_lang,
-                })
-                .to_string();
-                proxy::send_simple_response(
-                    &mut stream,
-                    "200 OK",
-                    "application/json; charset=utf-8",
-                    &cors_headers,
-                    body.as_bytes(),
-                )
-                .await?;
-            }
+            })
+            .await?;
+            proxy::send_simple_response(
+                &mut stream,
+                status,
+                "application/json; charset=utf-8",
+                &cors_headers,
+                &body,
+            )
+            .await?;
         }
         "/api/launchers/resolve" => {
             match handle_launchers_resolve_payload(&req_body).await {
@@ -2831,13 +2943,16 @@ async fn handle_api_connection_on_port_with_profile(
             }
         }
         "/api/youtube/types" => {
-            let types: Vec<serde_json::Value> = crate::api::youtube::get_youtube_content_types()
-                .into_iter()
-                .map(|t| serde_json::json!({"id": t.id, "label": t.label}))
-                .collect();
-            let mut wl: Vec<String> = crate::youtube::whitelist_exemptions().into_keys().collect();
-            wl.sort();
-            let body = serde_json::json!({"success": true, "types": types, "whitelistTypes": wl}).to_string();
+            let body = run_blocking_api(|| {
+                let types: Vec<serde_json::Value> = crate::api::youtube::get_youtube_content_types()
+                    .into_iter()
+                    .map(|t| serde_json::json!({"id": t.id, "label": t.label}))
+                    .collect();
+                let mut wl: Vec<String> = crate::youtube::whitelist_exemptions().into_keys().collect();
+                wl.sort();
+                serde_json::json!({"success": true, "types": types, "whitelistTypes": wl}).to_string()
+            })
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -2890,41 +3005,37 @@ async fn handle_api_connection_on_port_with_profile(
         }
         "/api/pill/toggle" => {
             // Global shortcut (Alt+Shift+C) → `chronos_proxy --toggle-pill`.
-            let body = match crate::desktop_pill::toggle_visibility() {
-                Ok(shown) => {
-                    notify_state_changed();
-                    serde_json::json!({ "success": true, "shown": shown })
+            let body = run_blocking_api(|| {
+                match crate::desktop_pill::toggle_visibility() {
+                    Ok(shown) => {
+                        notify_state_changed();
+                        serde_json::json!({ "success": true, "shown": shown })
+                    }
+                    Err(e) => serde_json::json!({ "success": false, "message": e }),
                 }
-                Err(e) => serde_json::json!({ "success": false, "message": e }),
-            }
-            .to_string();
+                .to_string()
+            })
+            .await?;
             proxy::send_simple_response(&mut stream, "200 OK", "application/json; charset=utf-8", &cors_headers, body.as_bytes())
                 .await?;
         }
         "/api/pill/settings" => {
             let is_post = req.method_or_status.eq_ignore_ascii_case("POST");
-            match handle_pill_settings_payload(is_post, &req_body) {
-                Ok(payload) => {
-                    proxy::send_simple_response(
-                        &mut stream,
-                        "200 OK",
-                        "application/json; charset=utf-8",
-                        &cors_headers,
-                        payload.to_string().as_bytes(),
-                    )
-                    .await?;
+            let (status, body) = run_blocking_api(move || {
+                match handle_pill_settings_payload(is_post, &req_body) {
+                    Ok(payload) => ("200 OK", payload.to_string().into_bytes()),
+                    Err(()) => ("400 Bad Request", br#"{"success":false,"error":"Invalid JSON"}"#.to_vec()),
                 }
-                Err(()) => {
-                    proxy::send_simple_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "application/json; charset=utf-8",
-                        &cors_headers,
-                        br#"{"success":false,"error":"Invalid JSON"}"#,
-                    )
-                    .await?;
-                }
-            }
+            })
+            .await?;
+            proxy::send_simple_response(
+                &mut stream,
+                status,
+                "application/json; charset=utf-8",
+                &cors_headers,
+                &body,
+            )
+            .await?;
         }
         "/api/pill/app-visible" => {
             if !req.method_or_status.eq_ignore_ascii_case("POST") {
@@ -2962,13 +3073,16 @@ async fn handle_api_connection_on_port_with_profile(
             }
         }
         "/api/nudge" => {
-            let rev = notify_state_changed();
-            let body = serde_json::json!({
-                "success": true,
-                "stateRevision": rev,
-                "timestamp": now_ms,
+            let body = run_blocking_api(move || {
+                let rev = notify_state_changed();
+                serde_json::json!({
+                    "success": true,
+                    "stateRevision": rev,
+                    "timestamp": now_ms,
+                })
+                .to_string()
             })
-            .to_string();
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -3031,11 +3145,14 @@ async fn handle_api_connection_on_port_with_profile(
         }
         "/api/adult/log" => {
             // Extension-side +18 blocks (Reddit/X filters) are logged here.
-            let url_param = query.get("url").map(String::as_str).unwrap_or("");
-            if !url_param.is_empty() {
-                let kind = query.get("kind").map(String::as_str).unwrap_or("");
-                crate::adult::log_social_attempt(url_param, kind);
-            }
+            run_blocking_api(move || {
+                let url_param = query.get("url").map(String::as_str).unwrap_or("");
+                if !url_param.is_empty() {
+                    let kind = query.get("kind").map(String::as_str).unwrap_or("");
+                    crate::adult::log_social_attempt(url_param, kind);
+                }
+            })
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -3083,22 +3200,14 @@ async fn handle_api_connection_on_port_with_profile(
                 )
                 .await?;
             } else {
-            if !url_param.is_empty() && focused_param != "0" && !from_block_page {
-                record_focused_browser_tab(url_param, title_param, "extension");
-            }
-            crate::youtube::warm_classification(target).await;
-
-            if let Some(hit) = crate::adult::check(target, title_param) {
-                let body = serde_json::json!({
-                    "blocked": true,
-                    "entityId": "adult_filter",
-                    "displayName": "Conteúdo adulto",
-                    "reason": crate::adult::blocked_reason(&hit),
-                    "remainingSeconds": 0,
-                    "dailyQuotaSeconds": 0,
-                    "targetType": "ADULT",
-                })
-                .to_string();
+                let body = execute_api_check_with_warm(
+                    target,
+                    title_param,
+                    url_param,
+                    !url_param.is_empty() && focused_param != "0" && !from_block_page,
+                    |t| async move { crate::youtube::warm_classification(&t).await },
+                )
+                .await?;
                 proxy::send_simple_response(
                     &mut stream,
                     "200 OK",
@@ -3107,86 +3216,25 @@ async fn handle_api_connection_on_port_with_profile(
                     body.as_bytes(),
                 )
                 .await?;
-            } else if let Some(safe) = crate::adult::safe_search_target(target) {
-                // Extension applies SafeSearch right away (browser policies reload slowly).
-                let body = serde_json::json!({ "blocked": false, "safeSearchRedirect": safe }).to_string();
-                proxy::send_simple_response(
-                    &mut stream,
-                    "200 OK",
-                    "application/json; charset=utf-8",
-                    &cors_headers,
-                    body.as_bytes(),
-                )
-                .await?;
-            } else if proxy::is_whitelisted_target(target, title_param) {
-                proxy::send_simple_response(
-                    &mut stream,
-                    "200 OK",
-                    "application/json; charset=utf-8",
-                    &cors_headers,
-                    br#"{"blocked":false,"whitelisted":true}"#,
-                )
-                .await?;
-            } else {
-                let now = crate::trusted_time::now_secs();
-                let sites = engine::get_all_site_rules_status();
-                let body = if let Some(matched) = proxy::find_matching_rule(target, title_param, &sites) {
-                    let grace_until = crate::attempts::breath_grace_until_at(&matched.entity_id, now);
-                    let requires_breath =
-                        !matched.is_blocked && matched.breath_seconds > 0 && grace_until.is_none();
-                    let mut payload = serde_json::json!({
-                        "blocked": matched.is_blocked,
-                        "entityId": matched.entity_id,
-                        "displayName": matched.display_name,
-                        "remainingSeconds": matched.remaining_seconds,
-                        "dailyQuotaSeconds": matched.daily_quota_seconds,
-                        "emergencyTokensRemaining": matched.emergency_tokens_remaining,
-                        "targetType": matched.target_type,
-                        "counting": !matched.is_blocked && engine::is_entity_counting(&matched.entity_id),
-                        "breathSeconds": matched.breath_seconds,
-                        "breathGraceUntil": grace_until,
-                        "requiresBreath": requires_breath,
-                    });
-                    if matched.is_blocked && engine::site_rule_block_reason(&matched.entity_id, now) == "pomodoro" {
-                        let pomo = crate::pomodoro::current_at(now);
-                        if pomo.phase == crate::pomodoro::Phase::Focus {
-                            if let Some(obj) = payload.as_object_mut() {
-                                obj.insert("blockReason".to_string(), serde_json::json!("focus"));
-                                if pomo.phase_ends_utc > 0 {
-                                    obj.insert("focusEndsAt".to_string(), serde_json::json!(pomo.phase_ends_utc));
-                                }
-                            }
-                        }
-                    }
-                    payload.to_string()
-                } else {
-                    r#"{"blocked":false,"matched":false}"#.to_string()
-                };
-                proxy::send_simple_response(
-                    &mut stream,
-                    "200 OK",
-                    "application/json; charset=utf-8",
-                    &cors_headers,
-                    body.as_bytes(),
-                )
-                .await?;
-            }
             }
         }
         "/api/breath/start" => {
-            let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
-            if entity_id.is_empty() {
-                if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
-                    if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
-                        entity_id = id.to_string();
+            let body = run_blocking_api(move || {
+                let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
+                if entity_id.is_empty() {
+                    if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
+                        if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
+                            entity_id = id.to_string();
+                        }
                     }
                 }
-            }
-            let body = match crate::screen_guard::start_breath(&entity_id) {
-                Ok(()) => serde_json::json!({ "success": true }),
-                Err(e) => serde_json::json!({ "success": false, "message": e }),
-            }
-            .to_string();
+                match crate::screen_guard::start_breath(&entity_id) {
+                    Ok(()) => serde_json::json!({ "success": true }),
+                    Err(e) => serde_json::json!({ "success": false, "message": e }),
+                }
+                .to_string()
+            })
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -3197,28 +3245,31 @@ async fn handle_api_connection_on_port_with_profile(
             .await?;
         }
         "/api/breath/complete" => {
-            let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
-            let mut entity = query.get("entity").cloned().unwrap_or_default();
-            if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
-                if entity_id.is_empty() {
-                    if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
-                        entity_id = id.to_string();
+            let body = run_blocking_api(move || {
+                let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
+                let mut entity = query.get("entity").cloned().unwrap_or_default();
+                if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
+                    if entity_id.is_empty() {
+                        if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
+                            entity_id = id.to_string();
+                        }
+                    }
+                    if entity.is_empty() {
+                        if let Some(ent) = map.get("entity").and_then(|v| v.as_str()) {
+                            entity = ent.to_string();
+                        }
                     }
                 }
-                if entity.is_empty() {
-                    if let Some(ent) = map.get("entity").and_then(|v| v.as_str()) {
-                        entity = ent.to_string();
-                    }
+                match crate::screen_guard::complete_breath(
+                    &entity_id,
+                    (!entity.is_empty()).then_some(entity.as_str()),
+                ) {
+                    Ok(until) => serde_json::json!({ "success": true, "graceUntil": until }),
+                    Err(e) => serde_json::json!({ "success": false, "message": e }),
                 }
-            }
-            let body = match crate::screen_guard::complete_breath(
-                &entity_id,
-                (!entity.is_empty()).then_some(entity.as_str()),
-            ) {
-                Ok(until) => serde_json::json!({ "success": true, "graceUntil": until }),
-                Err(e) => serde_json::json!({ "success": false, "message": e }),
-            }
-            .to_string();
+                .to_string()
+            })
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -3229,29 +3280,32 @@ async fn handle_api_connection_on_port_with_profile(
             .await?;
         }
         "/api/breath/give-up" => {
-            let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
-            let mut entity = query.get("entity").cloned().unwrap_or_default();
-            if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
-                if entity_id.is_empty() {
-                    if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
-                        entity_id = id.to_string();
+            let body = run_blocking_api(move || {
+                let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
+                let mut entity = query.get("entity").cloned().unwrap_or_default();
+                if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
+                    if entity_id.is_empty() {
+                        if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
+                            entity_id = id.to_string();
+                        }
+                    }
+                    if entity.is_empty() {
+                        if let Some(ent) = map.get("entity").and_then(|v| v.as_str()) {
+                            entity = ent.to_string();
+                        }
                     }
                 }
-                if entity.is_empty() {
-                    if let Some(ent) = map.get("entity").and_then(|v| v.as_str()) {
-                        entity = ent.to_string();
-                    }
+                match crate::screen_guard::give_up_breath(
+                    &entity_id,
+                    (!entity.is_empty()).then_some(entity.as_str()),
+                    "",
+                ) {
+                    Ok(()) => serde_json::json!({ "success": true }),
+                    Err(e) => serde_json::json!({ "success": false, "message": e }),
                 }
-            }
-            let body = match crate::screen_guard::give_up_breath(
-                &entity_id,
-                (!entity.is_empty()).then_some(entity.as_str()),
-                "",
-            ) {
-                Ok(()) => serde_json::json!({ "success": true }),
-                Err(e) => serde_json::json!({ "success": false, "message": e }),
-            }
-            .to_string();
+                .to_string()
+            })
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -3262,30 +3316,33 @@ async fn handle_api_connection_on_port_with_profile(
             .await?;
         }
         "/api/attempt" => {
-            let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
-            let mut entity = query.get("entity").cloned().unwrap_or_default();
-            let mut kind = query.get("kind").cloned().unwrap_or_else(|| "blocked".to_string());
-            if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
-                if entity_id.is_empty() {
-                    if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
-                        entity_id = id.to_string();
+            let body = run_blocking_api(move || {
+                let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
+                let mut entity = query.get("entity").cloned().unwrap_or_default();
+                let mut kind = query.get("kind").cloned().unwrap_or_else(|| "blocked".to_string());
+                if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
+                    if entity_id.is_empty() {
+                        if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
+                            entity_id = id.to_string();
+                        }
+                    }
+                    if entity.is_empty() {
+                        if let Some(ent) = map.get("entity").and_then(|v| v.as_str()) {
+                            entity = ent.to_string();
+                        }
+                    }
+                    if let Some(k) = map.get("kind").and_then(|v| v.as_str()) {
+                        kind = k.to_string();
                     }
                 }
-                if entity.is_empty() {
-                    if let Some(ent) = map.get("entity").and_then(|v| v.as_str()) {
-                        entity = ent.to_string();
-                    }
-                }
-                if let Some(k) = map.get("kind").and_then(|v| v.as_str()) {
-                    kind = k.to_string();
-                }
-            }
-            let recorded = crate::attempts::record_attempt(
-                if entity.is_empty() { &entity_id } else { &entity },
-                &entity_id,
-                &kind,
-            );
-            let body = serde_json::json!({ "success": true, "recorded": recorded }).to_string();
+                let recorded = crate::attempts::record_attempt(
+                    if entity.is_empty() { &entity_id } else { &entity },
+                    &entity_id,
+                    &kind,
+                );
+                serde_json::json!({ "success": true, "recorded": recorded }).to_string()
+            })
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -3306,42 +3363,42 @@ async fn handle_api_connection_on_port_with_profile(
                 )
                 .await?;
             } else {
-                let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
-                if entity_id.is_empty() {
-                    if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
-                        if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
-                            entity_id = id.to_string();
+                let (status, body) = run_blocking_api(move || {
+                    let mut entity_id = query.get("entityId").cloned().unwrap_or_default();
+                    if entity_id.is_empty() {
+                        if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&req_body) {
+                            if let Some(id) = map.get("entityId").and_then(|v| v.as_str()) {
+                                entity_id = id.to_string();
+                            }
                         }
                     }
-                }
-                if entity_id.is_empty() {
-                    proxy::send_simple_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "application/json; charset=utf-8",
-                        &cors_headers,
-                        br#"{"success":false,"message":"entityId is required"}"#,
-                    )
-                    .await?;
-                } else {
-                    let res = engine::use_emergency_token(&entity_id);
-                    if res.success {
-                        notify_state_changed();
+                    if entity_id.is_empty() {
+                        (
+                            "400 Bad Request",
+                            br#"{"success":false,"message":"entityId is required"}"#.to_vec(),
+                        )
+                    } else {
+                        let res = engine::use_emergency_token(&entity_id);
+                        if res.success {
+                            notify_state_changed();
+                        }
+                        let body = serde_json::json!({
+                            "success": res.success,
+                            "message": res.message,
+                        })
+                        .to_string();
+                        ("200 OK", body.into_bytes())
                     }
-                    let body = serde_json::json!({
-                        "success": res.success,
-                        "message": res.message,
-                    })
-                    .to_string();
-                    proxy::send_simple_response(
-                        &mut stream,
-                        "200 OK",
-                        "application/json; charset=utf-8",
-                        &cors_headers,
-                        body.as_bytes(),
-                    )
-                    .await?;
-                }
+                })
+                .await?;
+                proxy::send_simple_response(
+                    &mut stream,
+                    status,
+                    "application/json; charset=utf-8",
+                    &cors_headers,
+                    &body,
+                )
+                .await?;
             }
         }
         "/api/tab_closed" => {
@@ -3357,10 +3414,13 @@ async fn handle_api_connection_on_port_with_profile(
             .await?;
         }
         "/proxy.pac" => {
-            let pac = render_proxy_pac(
-                crate::profile::proxy_port(),
-                crate::engine::get_anti_cheat_state().is_active,
-            );
+            let pac = run_blocking_api(|| {
+                render_proxy_pac(
+                    crate::profile::proxy_port(),
+                    crate::engine::get_anti_cheat_state().is_active,
+                )
+            })
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -3382,43 +3442,46 @@ async fn handle_api_connection_on_port_with_profile(
             .await?;
         }
         "/breath" | "/breath.html" => {
-            let entity = query
-                .get("entity")
-                .or_else(|| query.get("entityId"))
-                .map(String::as_str)
-                .unwrap_or("")
-                .trim();
-            let name_param = query
-                .get("name")
-                .or_else(|| query.get("rule"))
-                .map(String::as_str)
-                .unwrap_or("")
-                .trim();
-            let secs_param = query
-                .get("secs")
-                .map(String::as_str)
-                .unwrap_or("")
-                .trim();
-            let orig_url = query.get("url").map(String::as_str).unwrap_or("").trim();
-            let sites = engine::get_all_site_rules_status();
-            let matched = if !entity.is_empty() {
-                sites.iter().find(|s| s.entity_id.eq_ignore_ascii_case(entity))
-            } else {
-                None
-            };
-            let canonical_entity = matched.map(|m| m.entity_id.as_str()).unwrap_or(entity);
-            let display_name = if !name_param.is_empty() {
-                name_param
-            } else if let Some(m) = matched.filter(|m| !m.display_name.trim().is_empty()) {
-                m.display_name.as_str()
-            } else {
-                canonical_entity
-            };
-            let secs = matched
-                .filter(|m| m.breath_seconds > 0)
-                .map(|m| m.breath_seconds)
-                .unwrap_or_else(|| secs_param.parse::<i64>().unwrap_or(5));
-            let html = render_breath_html(canonical_entity, display_name, secs, orig_url);
+            let html = run_blocking_api(move || {
+                let entity = query
+                    .get("entity")
+                    .or_else(|| query.get("entityId"))
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let name_param = query
+                    .get("name")
+                    .or_else(|| query.get("rule"))
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let secs_param = query
+                    .get("secs")
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let orig_url = query.get("url").map(String::as_str).unwrap_or("").trim();
+                let sites = engine::get_all_site_rules_status();
+                let matched = if !entity.is_empty() {
+                    sites.iter().find(|s| s.entity_id.eq_ignore_ascii_case(entity))
+                } else {
+                    None
+                };
+                let canonical_entity = matched.map(|m| m.entity_id.as_str()).unwrap_or(entity);
+                let display_name = if !name_param.is_empty() {
+                    name_param
+                } else if let Some(m) = matched.filter(|m| !m.display_name.trim().is_empty()) {
+                    m.display_name.as_str()
+                } else {
+                    canonical_entity
+                };
+                let secs = matched
+                    .filter(|m| m.breath_seconds > 0)
+                    .map(|m| m.breath_seconds)
+                    .unwrap_or_else(|| secs_param.parse::<i64>().unwrap_or(5));
+                render_breath_html(canonical_entity, display_name, secs, orig_url)
+            })
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -3429,130 +3492,133 @@ async fn handle_api_connection_on_port_with_profile(
             .await?;
         }
         "/" | "/blocked" | "/blocked.html" => {
-            let entity = query.get("entity").or_else(|| query.get("entityId")).map(String::as_str).unwrap_or("");
-            let service_param = query.get("service").map(String::as_str).unwrap_or("").trim();
-            let site_param = query.get("site").map(String::as_str).unwrap_or("").trim();
-            let rule_param = query.get("rule").or_else(|| query.get("name")).map(String::as_str).unwrap_or("").trim();
-            let orig_url = query.get("url").map(String::as_str).unwrap_or("");
-            let custom_reason = query.get("reason").map(String::as_str).filter(|s| !s.trim().is_empty());
-            let is_filter_guard = entity == "filter_guard"
-                || custom_reason.is_some_and(|r| r.eq_ignore_ascii_case(crate::filter_guard::REASON_FILTER_UNSUPPORTED));
-            let is_focus_param = custom_reason.is_some_and(|r| r.eq_ignore_ascii_case("focus"));
-            let is_launcher_param =
-                entity == "launcher_filter" || (custom_reason.is_some() && !is_filter_guard && !is_focus_param);
-            let url_host = extract_host_from_url_str(orig_url);
-            let sites = engine::get_all_site_rules_status();
-            let current = if is_filter_guard || entity == "launcher_filter" {
-                None
-            } else if !entity.is_empty() {
-                sites.iter().find(|s| s.entity_id.eq_ignore_ascii_case(entity))
-            } else if !site_param.is_empty() {
-                proxy::find_matching_rule(site_param, "", &sites)
-            } else if !url_host.is_empty() {
-                proxy::find_matching_rule(&url_host, "", &sites)
-            } else {
-                None
-            };
-            let guard_service = if is_filter_guard {
-                crate::filter_guard::FilterService::from_id(service_param)
-                    .or_else(|| crate::filter_guard::service_for_host(site_param))
-                    .or_else(|| crate::filter_guard::service_for_host(orig_url))
-            } else {
-                None
-            };
-            let rule_display = current
-                .map(|r| r.display_name.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| (!rule_param.is_empty()).then_some(rule_param));
-            let site_target = if let Some(svc) = guard_service {
-                svc.display_name().to_string()
-            } else if !site_param.is_empty() {
-                site_param.to_string()
-            } else if !url_host.is_empty() {
-                url_host
-            } else if let Some(r) = rule_display {
-                r.to_string()
-            } else if !entity.is_empty() && entity != "launcher_filter" && entity != "filter_guard" {
-                entity.to_string()
-            } else {
-                "Jogo / Conteúdo Filtrado".to_string()
-            };
-            let active_id = if is_filter_guard {
-                "filter_guard"
-            } else {
-                current
-                    .map(|r| r.entity_id.as_str())
-                    .unwrap_or_else(|| if !entity.is_empty() { entity } else { "youtube" })
-            };
-            let quota_text = if is_filter_guard {
-                "Filtro sem suporte neste navegador".to_string()
-            } else if is_launcher_param {
-                "Filtro de Conteúdo (Steam API / Launchers)".to_string()
-            } else {
-                current
-                    .map(|r| format_minutes(r.daily_quota_seconds))
-                    .unwrap_or_else(|| "Limite diário".to_string())
-            };
-            let tokens = current.map(|r| r.emergency_tokens_remaining).unwrap_or(2);
-            let attempts_today = if let Some(rule) = current {
-                let attempt_entity = if !site_param.is_empty() {
-                    site_param
-                } else if !orig_url.is_empty() {
-                    orig_url
+            let html = run_blocking_api(move || {
+                let entity = query.get("entity").or_else(|| query.get("entityId")).map(String::as_str).unwrap_or("");
+                let service_param = query.get("service").map(String::as_str).unwrap_or("").trim();
+                let site_param = query.get("site").map(String::as_str).unwrap_or("").trim();
+                let rule_param = query.get("rule").or_else(|| query.get("name")).map(String::as_str).unwrap_or("").trim();
+                let orig_url = query.get("url").map(String::as_str).unwrap_or("");
+                let custom_reason = query.get("reason").map(String::as_str).filter(|s| !s.trim().is_empty());
+                let is_filter_guard = entity == "filter_guard"
+                    || custom_reason.is_some_and(|r| r.eq_ignore_ascii_case(crate::filter_guard::REASON_FILTER_UNSUPPORTED));
+                let is_focus_param = custom_reason.is_some_and(|r| r.eq_ignore_ascii_case("focus"));
+                let is_launcher_param =
+                    entity == "launcher_filter" || (custom_reason.is_some() && !is_filter_guard && !is_focus_param);
+                let url_host = extract_host_from_url_str(orig_url);
+                let sites = engine::get_all_site_rules_status();
+                let current = if is_filter_guard || entity == "launcher_filter" {
+                    None
+                } else if !entity.is_empty() {
+                    sites.iter().find(|s| s.entity_id.eq_ignore_ascii_case(entity))
+                } else if !site_param.is_empty() {
+                    proxy::find_matching_rule(site_param, "", &sites)
+                } else if !url_host.is_empty() {
+                    proxy::find_matching_rule(&url_host, "", &sites)
                 } else {
-                    rule.entity_id.as_str()
+                    None
                 };
-                let _ = crate::attempts::record_attempt(
-                    attempt_entity,
-                    &rule.entity_id,
-                    crate::attempts::ATTEMPT_KIND_BLOCKED,
-                );
-                crate::attempts::attempts_today_for_rule(&rule.entity_id)
-            } else {
-                0
-            };
-            let is_completely_blocked = !is_filter_guard
-                && !is_launcher_param
-                && entity != "adult_filter"
-                && current.is_some_and(|r| engine::is_rule_completely_blocked(&r.entity_id));
-            let is_guardian_managed = !is_filter_guard
-                && !is_launcher_param
-                && entity != "adult_filter"
-                && current.is_some_and(|r| engine::is_rule_guardian_managed(&r.entity_id));
-            let now = crate::trusted_time::now_secs();
-            let pomo = crate::pomodoro::current_at(now);
-            let is_focus_block = is_focus_param
-                || (!is_filter_guard
+                let guard_service = if is_filter_guard {
+                    crate::filter_guard::FilterService::from_id(service_param)
+                        .or_else(|| crate::filter_guard::service_for_host(site_param))
+                        .or_else(|| crate::filter_guard::service_for_host(orig_url))
+                } else {
+                    None
+                };
+                let rule_display = current
+                    .map(|r| r.display_name.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| (!rule_param.is_empty()).then_some(rule_param));
+                let site_target = if let Some(svc) = guard_service {
+                    svc.display_name().to_string()
+                } else if !site_param.is_empty() {
+                    site_param.to_string()
+                } else if !url_host.is_empty() {
+                    url_host
+                } else if let Some(r) = rule_display {
+                    r.to_string()
+                } else if !entity.is_empty() && entity != "launcher_filter" && entity != "filter_guard" {
+                    entity.to_string()
+                } else {
+                    "Jogo / Conteúdo Filtrado".to_string()
+                };
+                let active_id = if is_filter_guard {
+                    "filter_guard"
+                } else {
+                    current
+                        .map(|r| r.entity_id.as_str())
+                        .unwrap_or_else(|| if !entity.is_empty() { entity } else { "youtube" })
+                };
+                let quota_text = if is_filter_guard {
+                    "Filtro sem suporte neste navegador".to_string()
+                } else if is_launcher_param {
+                    "Filtro de Conteúdo (Steam API / Launchers)".to_string()
+                } else {
+                    current
+                        .map(|r| format_minutes(r.daily_quota_seconds))
+                        .unwrap_or_else(|| "Limite diário".to_string())
+                };
+                let tokens = current.map(|r| r.emergency_tokens_remaining).unwrap_or(2);
+                let attempts_today = if let Some(rule) = current {
+                    let attempt_entity = if !site_param.is_empty() {
+                        site_param
+                    } else if !orig_url.is_empty() {
+                        orig_url
+                    } else {
+                        rule.entity_id.as_str()
+                    };
+                    let _ = crate::attempts::record_attempt(
+                        attempt_entity,
+                        &rule.entity_id,
+                        crate::attempts::ATTEMPT_KIND_BLOCKED,
+                    );
+                    crate::attempts::attempts_today_for_rule(&rule.entity_id)
+                } else {
+                    0
+                };
+                let is_completely_blocked = !is_filter_guard
                     && !is_launcher_param
                     && entity != "adult_filter"
-                    && !is_completely_blocked
+                    && current.is_some_and(|r| engine::is_rule_completely_blocked(&r.entity_id));
+                let is_guardian_managed = !is_filter_guard
+                    && !is_launcher_param
+                    && entity != "adult_filter"
+                    && current.is_some_and(|r| engine::is_rule_guardian_managed(&r.entity_id));
+                let now = crate::trusted_time::now_secs();
+                let pomo = crate::pomodoro::current_at(now);
+                let is_focus_block = is_focus_param
+                    || (!is_filter_guard
+                        && !is_launcher_param
+                        && entity != "adult_filter"
+                        && !is_completely_blocked
+                        && pomo.phase == crate::pomodoro::Phase::Focus
+                        && current.map_or(true, |r| {
+                            engine::site_rule_block_reason(&r.entity_id, now) == "pomodoro"
+                        }));
+                let focus_end_hhmm = if is_focus_block
                     && pomo.phase == crate::pomodoro::Phase::Focus
-                    && current.map_or(true, |r| {
-                        engine::site_rule_block_reason(&r.entity_id, now) == "pomodoro"
-                    }));
-            let focus_end_hhmm = if is_focus_block
-                && pomo.phase == crate::pomodoro::Phase::Focus
-                && pomo.phase_ends_utc > 0
-            {
-                format_local_hhmm(pomo.phase_ends_utc)
-            } else {
-                None
-            };
-            let html = render_blocked_html_with_focus(
-                &site_target,
-                active_id,
-                orig_url,
-                &quota_text,
-                tokens,
-                custom_reason,
-                false,
-                attempts_today,
-                is_completely_blocked,
-                is_guardian_managed,
-                rule_display,
-                is_focus_block,
-                focus_end_hhmm.as_deref(),
-            );
+                    && pomo.phase_ends_utc > 0
+                {
+                    format_local_hhmm(pomo.phase_ends_utc)
+                } else {
+                    None
+                };
+                render_blocked_html_with_focus(
+                    &site_target,
+                    active_id,
+                    orig_url,
+                    &quota_text,
+                    tokens,
+                    custom_reason,
+                    false,
+                    attempts_today,
+                    is_completely_blocked,
+                    is_guardian_managed,
+                    rule_display,
+                    is_focus_block,
+                    focus_end_hhmm.as_deref(),
+                )
+            })
+            .await?;
             proxy::send_simple_response(
                 &mut stream,
                 "200 OK",
@@ -5711,5 +5777,155 @@ mod tests {
         assert!(route_requires_origin("/api/emergency-token"));
         assert!(route_requires_origin("/api/token/use"));
         assert!(!route_requires_origin("/api/check"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn api_check_records_focused_tab_before_slow_warm_classification() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = std::env::temp_dir()
+            .join(format!("chronos_api_check_order_{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(&db_file).expect("init temp db");
+
+        let tab_path = crate::detector::WindowInfo::active_tab_file_path();
+        let prev_tab = std::fs::read_to_string(&tab_path).ok();
+        let _ = std::fs::remove_file(&tab_path);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let final_url = rt.block_on(async {
+            let warm_started = std::sync::Arc::new(tokio::sync::Notify::new());
+            let allow_warm_finish = std::sync::Arc::new(tokio::sync::Notify::new());
+            let ws = warm_started.clone();
+            let awf = allow_warm_finish.clone();
+
+            let task_a = tokio::spawn(async move {
+                execute_api_check_with_warm(
+                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "YouTube Slow",
+                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    true,
+                    move |_| async move {
+                        ws.notify_one();
+                        awf.notified().await;
+                    },
+                )
+                .await
+                .unwrap();
+            });
+
+            warm_started.notified().await;
+
+            execute_api_check_with_warm(
+                "https://example.org/docs",
+                "Docs",
+                "https://example.org/docs",
+                true,
+                |_| async {},
+            )
+            .await
+            .unwrap();
+
+            allow_warm_finish.notify_one();
+            task_a.await.unwrap();
+
+            read_active_tab_file()
+                .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(str::to_string))
+                .unwrap_or_default()
+        });
+
+        match prev_tab {
+            Some(content) => {
+                let _ = std::fs::write(&tab_path, content);
+            }
+            None => {
+                let _ = std::fs::remove_file(&tab_path);
+            }
+        }
+        let _ = std::fs::remove_file(&db_file);
+
+        assert_eq!(
+            final_url,
+            "https://example.org/docs",
+            "slow YouTube warm_classification must not overwrite the newer focused tab"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_chromium_extension_crx_missing_returns_none_and_manifest_none() {
+        let missing = [
+            std::env::temp_dir().join(format!("chronos_missing_1_{}.crx", std::process::id())),
+            std::env::temp_dir().join(format!("chronos_missing_2_{}.crx", std::process::id())),
+        ];
+        assert!(find_chromium_extension_crx_in(&missing).is_none());
+        assert!(chromium_extension_update_manifest_from(&missing).is_none());
+    }
+
+    /// Vários pedidos do navegador chegam juntos (status + check): o arquivo da aba ativa nunca pode aparecer
+    /// vazio/cortado, nem um pedido de aba em foco apagar o áudio relatado por outro.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn active_tab_file_survives_concurrent_reports() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = crate::detector::WindowInfo::active_tab_file_path();
+        record_active_browser_tab("https://a.example/", "A", "https://music.example/", "M", "chrome");
+        let bad = std::sync::atomic::AtomicUsize::new(0);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    let audible = read_active_tab_file()
+                        .and_then(|v| v["audible_url"].as_str().map(str::to_string));
+                    if audible.as_deref() != Some("https://music.example/") {
+                        bad.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+            let writers: Vec<_> = (0..4)
+                .map(|t| {
+                    s.spawn(move || {
+                        for i in 0..400 {
+                            record_focused_browser_tab(&format!("https://s{t}.example/{i}"), "S", "extension");
+                        }
+                    })
+                })
+                .collect();
+            for w in writers {
+                w.join().unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            reader.join().unwrap();
+        });
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(bad.load(std::sync::atomic::Ordering::SeqCst), 0, "leituras com a aba perdida ou cortada");
+    }
+
+    /// Fora do dia ativo a regra não vale: a extensão não pode mandar a aba para o respiro.
+    #[test]
+    fn status_does_not_ask_breath_on_inactive_day() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        db::init_db(":memory:").unwrap();
+        let _ = crate::locked_tz::locked_tz();
+        let dow = crate::locked_tz::local_time_info_at(crate::trusted_time::now_secs()).dow;
+        let iso = |d: i32| if d == 0 { 7 } else { d };
+        // Dias a 3 e 4 de distância: vale mesmo se o teste atravessar a meia-noite.
+        let off = format!(r#"{{"days":[{},{}]}}"#, iso((dow + 3) % 7), iso((dow + 4) % 7));
+        engine::save_rule("r_off", "Off", 1800, "SELF_CONTROL", "SITE", "off.example", None, Some(&off)).unwrap();
+        engine::save_rule("r_on", "On", 1800, "SELF_CONTROL", "SITE", "on.example", None, None).unwrap();
+        for id in ["r_off", "r_on"] {
+            engine::set_rule_breath_seconds(id, 10).unwrap();
+        }
+        let st = build_status_payload();
+        let asks = |id: &str| {
+            st["sites"].as_array().unwrap().iter().find(|s| s["entityId"] == id).unwrap()["requiresBreath"].clone()
+        };
+        assert_eq!(asks("r_off"), false);
+        assert_eq!(asks("r_on"), true);
     }
 }

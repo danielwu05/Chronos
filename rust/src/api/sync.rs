@@ -344,9 +344,13 @@ pub fn unpair_device(device_id: String, guardian_password: Option<String>) -> Ac
     match sync::service::unpair_device(&device_id, guardian_password.as_deref()) {
         Ok(notified) => {
             trigger_daemon_nudge();
+            // Responsável com outro responsável na família: o filho não sai, só troca de mãos.
+            let stays = db::try_get_conn().is_some_and(|m| sync::family_sync::can_leave_family(&m.lock()));
             ActionFeedback {
                 success: true,
-                message: if notified {
+                message: if stays {
+                    "Dispositivo despareado. Ele continua com os outros responsáveis da família.".to_string()
+                } else if notified {
                     "Dispositivo despareado nos dois aparelhos e chave rotacionada.".to_string()
                 } else {
                     "Dispositivo despareado localmente e chave rotacionada.".to_string()
@@ -758,7 +762,9 @@ pub struct CloudOAuthStartDto {
 fn sync_err_text(e: &sync::SyncError) -> String {
     match e {
         sync::SyncError::LooseningRejected { reason, .. } => reason.clone(),
-        sync::SyncError::Unauthorized(m) | sync::SyncError::Network(m) => m.clone(),
+        sync::SyncError::Unauthorized(m)
+        | sync::SyncError::ProviderUnavailable(m)
+        | sync::SyncError::Network(m) => m.clone(),
         other => other.to_string(),
     }
 }
@@ -791,9 +797,10 @@ pub fn get_cloud_status() -> CloudStatusDto {
             let st = sync::cloud::load_state(&conn);
             let ch = is_parental_child(&conn);
             let a = sync::merge::local_anti_cheat_active(&conn, now);
-            let res = sync::cloud::resolve_cloud_status_for_mode(&conn, &gk_path, now);
-            (st, ch, a, res)
+            (st, ch, a)
         })
+        // Fora da trava do banco: o Guard pode demorar.
+        .map(|(st, ch, a)| (st, ch, a, sync::cloud::resolve_cloud_status(&sync::net::SyncDb::Global, &gk_path, now)))
         .unwrap_or_else(|| {
             let acc = load_account(&cloud_account_path())
                 .ok()
@@ -849,6 +856,19 @@ fn refuse_if_child() -> Option<ActionFeedback> {
     })
 }
 
+/// Trocar a conta com o Anti-Burla ligado é um desconectar disfarçado (mesma regra do Guard, que não existe no Android).
+fn refuse_account_change() -> Option<ActionFeedback> {
+    let now = crate::trusted_time::now_secs();
+    let active = db::try_get_conn().is_some_and(|m| sync::merge::local_anti_cheat_active(&m.lock(), now));
+    let has_account = || {
+        sync::cloud::account::load_account(&cloud_account_path()).is_ok_and(|a| a.is_some()) || get_cloud_status().connected
+    };
+    (active && has_account()).then(|| ActionFeedback {
+        success: false,
+        message: "Anti-Burla ativo: não é possível trocar a conta da nuvem agora.".into(),
+    })
+}
+
 fn ensure_guard_ready_if_privileged() -> Option<ActionFeedback> {
     let now = crate::trusted_time::now_secs();
     let privileged = db::try_get_conn()
@@ -868,6 +888,9 @@ fn ensure_guard_ready_if_privileged() -> Option<ActionFeedback> {
 
 /// Grava a conta, zera o estado anterior e faz a primeira sincronização.
 fn finish_connect(account: sync::cloud::account::CloudAccount) -> ActionFeedback {
+    if let Some(r) = refuse_account_change() {
+        return r;
+    }
     let name = account.label.clone();
     // S3-1: filhos já pareados recebem a conta nova pelo diário. Com conta anterior, sincroniza
     // antes de trocar para que o aviso também chegue pela nuvem antiga.
@@ -883,9 +906,8 @@ fn finish_connect(account: sync::cloud::account::CloudAccount) -> ActionFeedback
     };
     let now = crate::trusted_time::now_secs();
     let gk_path = sync::keys::group_key_vault_path();
-    let save_res = if let Some(m) = db::try_get_conn() {
-        let conn = m.lock();
-        sync::cloud::save_cloud_account_for_mode(&conn, &gk_path, &account, now)
+    let save_res = if db::try_get_conn().is_some() {
+        sync::cloud::save_cloud_account(&sync::net::SyncDb::Global, &gk_path, &account, now)
     } else {
         sync::cloud::account::save_account(&cloud_account_path(), &account)
     };
@@ -912,7 +934,7 @@ pub fn cloud_connect_webdav(url: String, username: String, password: String) -> 
     if let Some(r) = refuse_if_child() {
         return r;
     }
-    if let Some(r) = ensure_guard_ready_if_privileged() {
+    if let Some(r) = refuse_account_change().or_else(ensure_guard_ready_if_privileged) {
         return r;
     }
     let url_t = url.trim();
@@ -941,7 +963,7 @@ pub fn cloud_oauth_begin(provider: String) -> CloudOAuthStartDto {
     if let Some(r) = refuse_if_child() {
         return CloudOAuthStartDto { auth_url: String::new(), error: Some(r.message) };
     }
-    if let Some(r) = ensure_guard_ready_if_privileged() {
+    if let Some(r) = refuse_account_change().or_else(ensure_guard_ready_if_privileged) {
         return CloudOAuthStartDto { auth_url: String::new(), error: Some(r.message) };
     }
     match sync::cloud::oauth::begin(&provider) {
@@ -982,7 +1004,10 @@ pub fn cloud_oauth_cancel() {
     OAUTH_SESSION.lock().take();
 }
 
-fn disconnect_with_guardian_password(guardian_password: Option<&str>) -> ActionFeedback {
+fn disconnect_with_guardian_password_with_path(
+    guardian_password: Option<&str>,
+    resolve_gk_path: impl FnOnce() -> std::path::PathBuf,
+) -> ActionFeedback {
     let Some(m) = db::try_get_conn() else {
         return ActionFeedback { success: false, message: "Banco de dados indisponível.".into() };
     };
@@ -1009,12 +1034,13 @@ fn disconnect_with_guardian_password(guardian_password: Option<&str>) -> ActionF
     if published {
         let _ = sync::service::sync_now();
     }
+    let gk_path = resolve_gk_path();
     let res = {
         let conn = m.lock();
         sync::cloud::disconnect_account_with_password(
             &conn,
             &keys,
-            &sync::keys::group_key_vault_path(),
+            &gk_path,
             guardian_password,
             crate::trusted_time::now_secs(),
         )
@@ -1026,6 +1052,10 @@ fn disconnect_with_guardian_password(guardian_password: Option<&str>) -> ActionF
         }
         Err(e) => ActionFeedback { success: false, message: sync_err_text(&e) },
     }
+}
+
+fn disconnect_with_guardian_password(guardian_password: Option<&str>) -> ActionFeedback {
+    disconnect_with_guardian_password_with_path(guardian_password, sync::keys::group_key_vault_path)
 }
 
 pub fn cloud_disconnect() -> ActionFeedback {
@@ -1479,5 +1509,299 @@ pub fn remove_rule_from_this_device(entity_id: String) -> ActionFeedback {
             }
         }
         Err(e) => ActionFeedback { success: false, message: sync_err_text(&e) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::{mpsc, Arc, Barrier};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    struct VaultDirGuard {
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl VaultDirGuard {
+        fn set(dir: &std::path::Path) -> Self {
+            let prev = std::env::var_os("CHRONOS_VAULT_DIR");
+            unsafe { std::env::set_var("CHRONOS_VAULT_DIR", dir) };
+            Self { prev }
+        }
+    }
+
+    impl Drop for VaultDirGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => unsafe { std::env::set_var("CHRONOS_VAULT_DIR", v) },
+                None => unsafe { std::env::remove_var("CHRONOS_VAULT_DIR") },
+            }
+        }
+    }
+
+    struct TestEnv {
+        dir: PathBuf,
+        _vault_guard: VaultDirGuard,
+    }
+
+    impl TestEnv {
+        fn new(tag: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("chronos_api_sync_{tag}_{nanos}"));
+            let vault_dir = dir.join("vault");
+            std::fs::create_dir_all(&vault_dir).unwrap();
+            let db_file = dir.join("chronos.db");
+            db::init_db(db_file.to_str().unwrap()).unwrap();
+            Self { dir, _vault_guard: VaultDirGuard::set(&vault_dir) }
+        }
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn run_with_timeout<T: Send + 'static>(
+        f: impl FnOnce() -> T + Send + 'static,
+        label: &str,
+    ) -> T {
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        let res = rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|e| panic!("{label} travou (> 5 s): {e}"));
+        let _ = handle.join();
+        res
+    }
+
+    fn save_test_account(gk_path: &std::path::Path, url: &str) {
+        let acc = sync::cloud::account::CloudAccount::webdav(url, "user", "secret");
+        let conn = db::get_conn().lock();
+        sync::cloud::save_cloud_account_for_mode(
+            &conn,
+            gk_path,
+            &acc,
+            crate::trusted_time::now_secs(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn disconnect_does_not_resolve_group_key_path_while_holding_db_lock() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env = TestEnv::new("lock_order");
+        let gk_path = sync::keys::non_linux_group_key_vault_path();
+        save_test_account(&gk_path, "http://127.0.0.1:9/dav");
+
+        let mut called_while_db_locked = false;
+        let gk_path_clone = gk_path.clone();
+        let fb = disconnect_with_guardian_password_with_path(None, || {
+            called_while_db_locked = db::try_get_conn().is_some_and(|m| m.try_lock().is_none());
+            if called_while_db_locked {
+                gk_path_clone
+            } else {
+                sync::keys::non_linux_group_key_vault_path()
+            }
+        });
+        assert!(
+            !called_while_db_locked,
+            "group_key_vault_path() não pode ser chamado com DB_CONN travada"
+        );
+        assert!(fb.success, "{}", fb.message);
+        assert!(!sync::cloud::account::account_path(&gk_path).exists());
+        let _ = &env;
+    }
+
+    #[test]
+    fn disconnect_with_ab_off_succeeds_and_removes_account() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env = TestEnv::new("ab_off");
+        let gk_path = sync::keys::group_key_vault_path();
+        save_test_account(&gk_path, "https://dav.exemplo.com/dav");
+        assert!(sync::cloud::account::account_path(&gk_path).exists());
+        assert!(get_cloud_status().connected);
+
+        let fb = run_with_timeout(|| cloud_disconnect(), "cloud_disconnect AB off");
+        assert!(fb.success, "{}", fb.message);
+        assert!(!sync::cloud::account::account_path(&gk_path).exists());
+        assert!(!get_cloud_status().connected);
+        let _ = &env;
+    }
+
+    /// Anti-Burla ligado: trocar a conta seria um desconectar disfarçado. A primeira conexão continua livre.
+    #[test]
+    fn changing_the_cloud_account_under_anti_cheat_is_refused() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env = TestEnv::new("troca_ab");
+        let gk_path = sync::keys::group_key_vault_path();
+        let refused = || refuse_account_change().map(|r| r.message);
+        db::set_config("anti_cheat_mode", "CHALLENGE").unwrap();
+        assert_eq!(refused(), None, "sem conta: conectar é permitido");
+        db::set_config("anti_cheat_mode", "OFF").unwrap();
+        save_test_account(&gk_path, "https://dav.exemplo.com/dav");
+        assert_eq!(refused(), None, "Anti-Burla desligado: pode trocar");
+
+        db::set_config("anti_cheat_mode", "CHALLENGE").unwrap();
+        let before = sync::cloud::account::load_account(&cloud_account_path()).unwrap();
+        let web = cloud_connect_webdav("https://outra.exemplo.com/dav".into(), "x".into(), "y".into());
+        assert!(!web.success && web.message.contains("trocar a conta"), "{}", web.message);
+        let oauth = cloud_oauth_begin("dropbox".into());
+        assert!(oauth.error.as_deref().is_some_and(|e| e.contains("trocar a conta")), "{:?}", oauth.error);
+        // Autorização começada antes de ligar o Anti-Burla.
+        let late = finish_connect(sync::cloud::account::CloudAccount::webdav("https://outra.exemplo.com/dav", "x", "y"));
+        assert!(!late.success && late.message.contains("trocar a conta"), "{}", late.message);
+        assert_eq!(sync::cloud::account::load_account(&cloud_account_path()).unwrap(), before);
+        let _ = &env;
+    }
+
+    #[test]
+    fn disconnect_with_server_down_succeeds_without_hanging() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env = TestEnv::new("server_down");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let gk_path = sync::keys::non_linux_group_key_vault_path();
+        save_test_account(&gk_path, &format!("http://127.0.0.1:{closed_port}/dav"));
+        assert!(sync::cloud::account::account_path(&gk_path).exists());
+
+        let fb = run_with_timeout(
+            || {
+                disconnect_with_guardian_password_with_path(
+                    None,
+                    sync::keys::non_linux_group_key_vault_path,
+                )
+            },
+            "disconnect server down",
+        );
+        assert!(fb.success, "{}", fb.message);
+        assert!(!sync::cloud::account::account_path(&gk_path).exists());
+        let _ = &env;
+    }
+
+    #[test]
+    fn disconnect_without_connected_account_responds_without_hanging() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env = TestEnv::new("no_account");
+        let gk_path = sync::keys::non_linux_group_key_vault_path();
+        assert!(!sync::cloud::account::account_path(&gk_path).exists());
+
+        let fb = run_with_timeout(
+            || {
+                disconnect_with_guardian_password_with_path(
+                    None,
+                    sync::keys::non_linux_group_key_vault_path,
+                )
+            },
+            "disconnect sem conta",
+        );
+        assert!(fb.success, "{}", fb.message);
+        let _ = &env;
+    }
+
+    #[test]
+    fn disconnect_with_ab_on_is_rejected_and_preserves_account() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env = TestEnv::new("ab_on");
+        let srv = sync::cloud::guard_ipc::start_test_guard_server(
+            env.dir.join("guard"),
+            "ab_on",
+            env.dir.join("chronos.db"),
+        );
+        let client = srv.client();
+        let _scope = sync::cloud::guard_ipc::TestGuardScope::install(Arc::clone(&client));
+        let gk_path = sync::keys::group_key_vault_path();
+        db::set_config("anti_cheat_mode", "CHALLENGE").unwrap();
+        save_test_account(&gk_path, "https://dav.exemplo.com/dav");
+        assert!(srv.cloud_account_file().exists());
+        assert!(get_cloud_status().connected);
+
+        let fb = run_with_timeout(
+            move || {
+                let _thread_scope = sync::cloud::guard_ipc::TestGuardScope::install(client);
+                cloud_disconnect()
+            },
+            "cloud_disconnect AB on",
+        );
+        assert!(!fb.success);
+        assert!(srv.cloud_account_file().exists());
+        assert!(get_cloud_status().connected);
+        let _ = &env;
+    }
+
+    #[test]
+    fn disconnect_as_parental_child_is_rejected_and_preserves_account() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env = TestEnv::new("parental_child");
+        let srv = sync::cloud::guard_ipc::start_test_guard_server(
+            env.dir.join("guard"),
+            "child",
+            env.dir.join("chronos.db"),
+        );
+        let client = srv.client();
+        let _scope = sync::cloud::guard_ipc::TestGuardScope::install(Arc::clone(&client));
+        let gk_path = sync::keys::group_key_vault_path();
+        db::set_config("app_mode", "PARENTAL").unwrap();
+        db::set_config("device_role", "CHILD").unwrap();
+        save_test_account(&gk_path, "https://dav.exemplo.com/dav");
+        assert!(srv.cloud_account_file().exists());
+        assert!(get_cloud_status().connected);
+
+        let fb = run_with_timeout(
+            move || {
+                let _thread_scope = sync::cloud::guard_ipc::TestGuardScope::install(client);
+                cloud_disconnect()
+            },
+            "cloud_disconnect filho",
+        );
+        assert!(!fb.success);
+        assert!(srv.cloud_account_file().exists());
+        assert!(get_cloud_status().connected);
+        let _ = &env;
+    }
+
+    #[test]
+    fn concurrent_disconnect_calls_both_complete_within_timeout() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env = TestEnv::new("concurrent");
+        let gk_path = sync::keys::non_linux_group_key_vault_path();
+        save_test_account(&gk_path, "https://dav.exemplo.com/dav");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut receivers = Vec::new();
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let b = Arc::clone(&barrier);
+            let (tx, rx) = mpsc::channel();
+            receivers.push(rx);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let fb = disconnect_with_guardian_password_with_path(
+                    None,
+                    sync::keys::non_linux_group_key_vault_path,
+                );
+                let _ = tx.send(fb);
+            }));
+        }
+
+        for (i, rx) in receivers.into_iter().enumerate() {
+            let fb = rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|e| panic!("desconectar concorrente #{i} travou (> 5 s): {e}"));
+            assert!(fb.success, "thread #{i} falhou: {}", fb.message);
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        assert!(!sync::cloud::account::account_path(&gk_path).exists());
+        let _ = &env;
     }
 }

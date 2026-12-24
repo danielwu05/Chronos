@@ -1799,6 +1799,12 @@ abstract class AppLocalizations {
   /// **'Filtro ligado, mas nada está bloqueando: ligue a lista de sites adultos, o SafeSearch ou o DNS.'**
   String get filtroLigadoMasNadaEstaBloqueando;
 
+  /// No description provided for @filtroLigadoMasNadaEstaBloqueandoWindows.
+  ///
+  /// In pt, this message translates to:
+  /// **'Filtro ligado, mas nada está bloqueando: ligue a lista de sites adultos ou o SafeSearch.'**
+  String get filtroLigadoMasNadaEstaBloqueandoWindows;
+
   /// No description provided for @listaDeSitesAdultos.
   ///
   /// In pt, this message translates to:
@@ -1852,6 +1858,24 @@ abstract class AppLocalizations {
   /// In pt, this message translates to:
   /// **'Usa um DNS família em todo o sistema: vale para qualquer navegador e app. Aplicado pelo Chronos Guard (desligar pede senha de administrador).'**
   String get usaUmDnsFamiliaEmTodo;
+
+  /// No description provided for @dnsFamiliaIndisponivelWindows.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ainda não disponível no Windows: o DNS deste computador não é alterado.'**
+  String get dnsFamiliaIndisponivelWindows;
+
+  /// No description provided for @dnsFamiliaSalvaSemEfeitoWindows.
+  ///
+  /// In pt, this message translates to:
+  /// **'Esta opção está salva como ligada, mas não protege este computador.'**
+  String get dnsFamiliaSalvaSemEfeitoWindows;
+
+  /// No description provided for @dnsFamiliaDesligarOpcaoSalva.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desligar opção salva'**
+  String get dnsFamiliaDesligarOpcaoSalva;
 
   /// No description provided for @servicoDeDnsFamilia.
   ///
@@ -4523,6 +4547,30 @@ abstract class AppLocalizations {
   /// **'Você está na versão {p0}. Deseja atualizar agora?'**
   String voceEstaNaVersaoP0Deseja(Object p0);
 
+  /// No description provided for @voceEstaNaVersaoP0BaixeNaPagina.
+  ///
+  /// In pt, this message translates to:
+  /// **'Você está na versão {p0}. Para atualizar, baixe o instalador na página da versão nova.'**
+  String voceEstaNaVersaoP0BaixeNaPagina(Object p0);
+
+  /// No description provided for @abrirPaginaDaVersao.
+  ///
+  /// In pt, this message translates to:
+  /// **'Abrir página da versão'**
+  String get abrirPaginaDaVersao;
+
+  /// No description provided for @navegadorNaoAbriuUseOEnderecoP0.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não foi possível abrir o navegador. Use este endereço: {p0}'**
+  String navegadorNaoAbriuUseOEnderecoP0(Object p0);
+
+  /// No description provided for @naoDeuParaConfirmarVersaoNovaP0.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não foi possível confirmar se há uma versão nova. Você está na versão {p0}. Tente de novo mais tarde.'**
+  String naoDeuParaConfirmarVersaoNovaP0(Object p0);
+
   /// No description provided for @falhaNaAtualizacaoP0.
   ///
   /// In pt, this message translates to:
@@ -4762,6 +4810,18 @@ abstract class AppLocalizations {
   /// In pt, this message translates to:
   /// **'A conta \"{user}\" já não é administradora: não consegue remover o Chronos.'**
   String contaSemAdministrador(String user);
+
+  /// No description provided for @contaDaCriancaTitulo.
+  ///
+  /// In pt, this message translates to:
+  /// **'Conta da criança'**
+  String get contaDaCriancaTitulo;
+
+  /// No description provided for @contaDaCriancaNaoVerificadaWindows.
+  ///
+  /// In pt, this message translates to:
+  /// **'Não verificado no Windows. O Chronos ainda não confere aqui se esta conta é administradora.'**
+  String get contaDaCriancaNaoVerificadaWindows;
 
   /// No description provided for @protegerEstaConta.
   ///
@@ -7439,6 +7499,12 @@ abstract class AppLocalizations {
   /// **'Remove o vínculo nos dois aparelhos e rotaciona a chave do grupo.'**
   String get desparearConfirmarDesc;
 
+  /// No description provided for @desparearFilhoConfirmarDesc.
+  ///
+  /// In pt, this message translates to:
+  /// **'Desfaz só o seu vínculo com este aparelho. Se houver outro responsável, ele continua cuidando. Quando o último sair, o aparelho fica livre: o Anti-Burla desliga e as regras ficam, mas podem ser editadas.'**
+  String get desparearFilhoConfirmarDesc;
+
   /// No description provided for @definidaPeloResponsavel.
   ///
   /// In pt, this message translates to:
@@ -7592,7 +7658,7 @@ abstract class AppLocalizations {
   /// No description provided for @nuvemProvedorIndisponivel.
   ///
   /// In pt, this message translates to:
-  /// **'{provider} não está disponível nesta versão.'**
+  /// **'{provider} não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.'**
   String nuvemProvedorIndisponivel(String provider);
 
   /// No description provided for @nuvemAguardandoNavegador.
@@ -9182,6 +9248,18 @@ abstract class AppLocalizations {
   /// In pt, this message translates to:
   /// **'Já existe outra regra com esse nome.'**
   String get erroNomeRegraDuplicado;
+
+  /// No description provided for @acessibilidadeDesligadaFaixa.
+  ///
+  /// In pt, this message translates to:
+  /// **'O bloqueio de apps não está funcionando: a Acessibilidade do Chronos está desligada.'**
+  String get acessibilidadeDesligadaFaixa;
+
+  /// No description provided for @acessibilidadeLigar.
+  ///
+  /// In pt, this message translates to:
+  /// **'Ligar'**
+  String get acessibilidadeLigar;
 }
 
 class _AppLocalizationsDelegate

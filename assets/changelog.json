@@ -1,6 +1,120 @@
 {
  "versions": [
   {
+   "version": "1.3.1-rc.1",
+   "date": "2026-12-21",
+   "commits": [
+    {
+     "subject": "build(ci_local): no Gradle/Kotlin daemons left behind",
+     "body": ""
+    },
+    {
+     "subject": "fix(ci): gen-changelog works with Windows code pages (crash on print, broken accents)",
+     "body": ""
+    },
+    {
+     "subject": "test(pill): only 3 slow cold starts in a row count as blocking (load spikes failed it)",
+     "body": ""
+    },
+    {
+     "subject": "build(ci_local): throwaway CRX key, smaller Windows test binaries",
+     "body": ""
+    },
+    {
+     "subject": "test(guard): count SQLite opens per thread (parallel tests leaked into the count)",
+     "body": ""
+    },
+    {
+     "subject": "build: scripts/ci_local.py runs release.yml locally as if the tag was pushed (no AMO, no publishing)",
+     "body": ""
+    },
+    {
+     "subject": "fix(windows): recognize renamed copies of blocked apps when HOME is not set",
+     "body": ""
+    },
+    {
+     "subject": "test(windows): unit tests never reach the machine's Guard pipe (3 s retry per query on CI)",
+     "body": ""
+    },
+    {
+     "subject": "fix(windows): keep the COM MTA alive so cached WinRT factories never dangle (0xc0000005)",
+     "body": ""
+    },
+    {
+     "subject": "test(windows): crash trap prints the test name on access violation / stack overflow",
+     "body": ""
+    },
+    {
+     "subject": "test(sync): kill -9 lock release limit 2s -> 15s (Windows debug under load took 2.6s)",
+     "body": ""
+    },
+    {
+     "subject": "test(rust): temp_dir() instead of hardcoded /tmp in all Windows-run tests",
+     "body": ""
+    },
+    {
+     "subject": "test(rust): temp_dir() instead of /tmp in 3 Windows-run tests",
+     "body": ""
+    },
+    {
+     "subject": "test(linux): l_svc_05 guard watch timeout 3s -> 20s (measured p99 2.4s under load)",
+     "body": ""
+    },
+    {
+     "subject": "fix(pre-tag): link Android test binaries with the NDK clang",
+     "body": ""
+    },
+    {
+     "subject": "fix(ci): AMO signing waits on throttle, rc<final XPI versions, no signing on dry-run",
+     "body": ""
+    },
+    {
+     "subject": "test(rust): inject Windows user/profile roots and Guard pipe in tests instead of reading the real machine",
+     "body": ""
+    },
+    {
+     "subject": "test(rust): Windows fixes for pill fonts, process spawn, read-only reserve, shader stub, api_port_guard, DPAPI vault",
+     "body": ""
+    },
+    {
+     "subject": "fix(pre-tag): cross-check uses the CI test command (no integration tests)",
+     "body": ""
+    },
+    {
+     "subject": "test(rust): make lib/bin tests compile on Windows (gate Linux-only, port shared helpers)",
+     "body": ""
+    },
+    {
+     "subject": "fix(pre-tag): also compile Rust tests for Windows and Android targets",
+     "body": ""
+    },
+    {
+     "subject": "fix(sync): OS-level lock around cloud sync (no 120 s stale takeover)",
+     "body": "On Linux the app and the daemon both sync the same account. The old\ncreate_new lock file expired after 120 s, so a slow round let the second\nprocess run alongside; both uploaded the same batch and the next round\nreported a false TAMPER_BATCH_CORRUPT. cloud_sync_once now holds a\nstd File::try_lock next to the database (released by the OS if the\nprocess dies), waits up to 90 s without blocking the runtime, then\nskips the round cleanly."
+    },
+    {
+     "subject": "fix(ci): verify signed XPI with Python on Windows (no unzip in Git Bash)",
+     "body": ""
+    },
+    {
+     "subject": "fix(ci): check package contents without tar|grep -q SIGPIPE",
+     "body": ""
+    },
+    {
+     "subject": "fix(pre-tag): cleanup trap no longer turns a passing run into exit 1",
+     "body": ""
+    },
+    {
+     "subject": "fix(linux): ship CI-signed extension CRX with the fixed ID",
+     "body": "The Linux release had no extension signing key on user machines, so the\npackager generated a random key and the Chrome CRX got a per-machine ID\nthat update.xml and the installer never recognised.\n\n- CI signs the CRX with the CHRONOS_EXTENSION_PEM secret\n  (scripts/ci-build-crx.sh + tool/build_extension_crx.dart), checks the\n  CRX3 ID and fails if any .pem lands in the package.\n- Release app uses the bundled CRX, validates ID and signature, never\n  generates a key; old random-ID installs migrate to the fixed ID.\n- CRX version grows across rc and final (build*100+rc / build*100+99).\n- Tests use a test key, never the real one.\n- pre-tag-check.sh tests only the committed HEAD (git archive)."
+    },
+    {
+     "subject": "fix: CI tests green on Ubuntu 22.04 / UTC before v1.3.1-rc.1",
+     "body": "- Rust: holidays with fixed date, pkill_broad_1 without zsh, midnight\n  tests with fixed 12:00 UTC clock; sync account revision follows the\n  parent's time/revision (replay/old/unsigned still refused).\n- Rules: core refuses empty/duplicate/>24h; dialog falls back to a\n  unique automatic name; onboarding without duplicate names.\n- UI: AB a11y labels, device-name save disabled on blank, Android\n  /blocked keeps the scheme.\n- Flutter CI: DND with fake executor; cargo build --lib before\n  flutter test.\n- scripts/pre-tag-check.sh: runs the CI suites in ubuntu:22.04, TZ=UTC."
+    }
+   ]
+  },
+  {
    "version": "1.3.0",
    "date": "2026-11-22",
    "commits": [

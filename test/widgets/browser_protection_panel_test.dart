@@ -227,7 +227,7 @@ void main() {
     expect(launchedArgs, contains('chrome://extensions'));
   });
 
-  test('EXT-W4: Chrome and Firefox background.js discover dev server 5545 and recover to 4545', () async {
+  test('EXT-W4: Chrome and Firefox background.js never talk to the dev server 5545, only 4545', () async {
     const script = r'''
 const fs = require("fs");
 const vm = require("vm");
@@ -236,7 +236,7 @@ const assert = require("assert");
 async function testExtension(bgPath) {
   let activePorts = new Set([5545]);
   const requestedUrls = [];
-  const stored = {};
+  const stored = { chronosServerUrl: "http://127.0.0.1:5545" };
 
   const ctx = {
     console,
@@ -272,7 +272,8 @@ async function testExtension(bgPath) {
     chrome: {
       storage: {
         local: {
-          get: (_keys, cb) => cb({}),
+          get: (_keys, cb) => cb({ ...stored }),
+          remove: (keys) => { for (const k of keys) delete stored[k]; },
           set: (obj, cb) => { Object.assign(stored, obj); if (cb) cb(); },
         },
         session: {
@@ -323,31 +324,15 @@ async function testExtension(bgPath) {
   vm.runInNewContext(fs.readFileSync(bgPath, "utf8"), ctx);
   await new Promise((r) => setTimeout(r, 30));
 
-  // 1. Discovered 5545 when 4545 was down
-  assert.strictEqual(stored.chronosServerUrl, "http://127.0.0.1:5545", bgPath + " should persist 5545");
-  requestedUrls.length = 0;
+  // 1. Only the dev app is up: the request fails and the port saved by old versions is erased.
+  await assert.rejects(() => ctx.chronosFetch("http://127.0.0.1:4545/api/focus-filters"));
+  assert.strictEqual(stored.chronosServerUrl, undefined, bgPath + " should erase the saved dev port");
 
-  // 2. Subsequent chronosFetch uses 5545 directly without probing 4545
-  const r1 = await ctx.chronosFetch("http://127.0.0.1:4545/api/focus-filters");
-  assert.strictEqual(r1.ok, true);
-  assert.deepStrictEqual(
-    requestedUrls.filter((u) => !u.includes("/api/debug/")),
-    ["http://127.0.0.1:5545/api/focus-filters"]
-  );
-
-  // 3. When 5545 drops and 4545 comes up, falls back to 4545 and remembers it
-  activePorts = new Set([4545]);
-  requestedUrls.length = 0;
-  const r2 = await ctx.chronosFetch("http://127.0.0.1:5545/api/status");
+  // 2. The installed app comes up: 4545 is used again, still without touching 5545.
+  activePorts = new Set([4545, 5545]);
+  const r2 = await ctx.chronosFetch("http://127.0.0.1:4545/api/status");
   assert.strictEqual(r2.ok, true);
-  assert.strictEqual(stored.chronosServerUrl, "http://127.0.0.1:4545", bgPath + " should recover to 4545");
-  assert.deepStrictEqual(
-    requestedUrls.filter((u) => !u.includes("/api/debug/")),
-    [
-      "http://127.0.0.1:5545/api/status",
-      "http://127.0.0.1:4545/api/status",
-    ]
-  );
+  assert.deepStrictEqual(requestedUrls.filter((u) => !u.startsWith("http://127.0.0.1:4545/")), []);
 }
 
 (async () => {

@@ -98,6 +98,13 @@ pub fn provider_display_name(provider: &str) -> &'static str {
     }
 }
 
+pub fn provider_unavailable_message(provider: &str) -> String {
+    format!(
+        "{} não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.",
+        provider_display_name(provider)
+    )
+}
+
 pub fn account_path(group_key_path: &Path) -> PathBuf {
     group_key_path.with_file_name("cloud_account.json")
 }
@@ -188,20 +195,8 @@ fn save_account_with_entropy(
     #[cfg(not(target_os = "windows"))]
     let payload = plain;
 
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, payload).map_err(|e| SyncError::Io(e.to_string()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, path).map_err(|e| SyncError::Io(e.to_string()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    // Temporário único e já criado 0600: app e daemon podem gravar ao mesmo tempo.
+    crate::sync::keys::atomic_write_key_file(path, &payload)
 }
 
 pub fn save_account(path: &Path, account: &CloudAccount) -> Result<(), SyncError> {
@@ -263,6 +258,46 @@ pub fn oauth_client_for(provider: &str) -> Option<OAuthClient> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// App e daemon gravam a conta ao renovar o token: nunca falhar nem deixar JSON pela metade.
+    #[test]
+    fn gsync_concurrent_saves_never_fail_or_leave_partial_account() {
+        let dir = std::env::temp_dir().join(format!("chronos_acc_conc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cloud_account.json");
+        let mk = |n: usize| CloudAccount {
+            provider: "gdrive".into(),
+            access_token: "x".repeat(1 + n * 4000),
+            ..Default::default()
+        };
+        save_account(&path, &mk(0)).unwrap();
+        let errors: Vec<String> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..6usize)
+                .map(|t| {
+                    let (path, mk) = (&path, &mk);
+                    s.spawn(move || {
+                        let mut errs = Vec::new();
+                        for i in 0..60 {
+                            if let Err(e) = save_account(path, &mk((t + i) % 7)) {
+                                errs.push(format!("gravar: {e}"));
+                            }
+                            match load_account(path) {
+                                Ok(Some(_)) => {}
+                                other => errs.push(format!("ler: {:?}", other.map(|o| o.is_some()))),
+                            }
+                        }
+                        errs
+                    })
+                })
+                .collect();
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        });
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(errors.is_empty(), "{} erros, ex.: {}", errors.len(), errors[0]);
+        assert_eq!(leftovers, 1, "sobrou arquivo temporário");
+    }
 
     #[test]
     fn example_ids_are_ignored_and_real_ones_kept() {

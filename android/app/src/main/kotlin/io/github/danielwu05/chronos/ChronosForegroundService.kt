@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +24,12 @@ import io.flutter.plugins.GeneratedPluginRegistrant
 class ChronosForegroundService : Service() {
     private var headlessEngine: FlutterEngine? = null
     private var timeChangeReceiver: TimeChangeReceiver? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val foregroundStart = ForegroundStartRetry(
+        schedule = { delayMs, block -> mainHandler.postDelayed(block, delayMs) },
+        cancelScheduled = { mainHandler.removeCallbacksAndMessages(null) },
+        attempt = ::startInForeground
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -30,7 +38,7 @@ class ChronosForegroundService : Service() {
         isRunning = true
         registerTimeChangeReceiver()
         ensureNotificationChannel()
-        startInForeground()
+        foregroundStart.start()
         ensureHeadlessEngine()
         syncWatchdogJob()
     }
@@ -40,7 +48,7 @@ class ChronosForegroundService : Service() {
         explicitlyStopped = false
         isRunning = true
         ensureNotificationChannel()
-        startInForeground()
+        foregroundStart.start()
         ensureHeadlessEngine()
         syncWatchdogJob()
         return START_STICKY
@@ -191,6 +199,7 @@ class ChronosForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        foregroundStart.cancel()
         isRunning = false
         if (activeInstance === this) {
             activeInstance = null

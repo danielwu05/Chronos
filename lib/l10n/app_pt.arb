@@ -606,6 +606,7 @@
     }
   },
   "filtroLigadoMasNadaEstaBloqueando": "Filtro ligado, mas nada está bloqueando: ligue a lista de sites adultos, o SafeSearch ou o DNS.",
+  "filtroLigadoMasNadaEstaBloqueandoWindows": "Filtro ligado, mas nada está bloqueando: ligue a lista de sites adultos ou o SafeSearch.",
   "listaDeSitesAdultos": "Lista de sites adultos",
   "p0SitesConhecidosAtualizaTodaSemana": "{p0} sites conhecidos (atualiza toda semana).",
   "@p0SitesConhecidosAtualizaTodaSemana": {
@@ -622,6 +623,9 @@
   "googleBingEDuckduckgoEmModo": "Google, Bing e DuckDuckGo em modo seguro; YouTube em Modo Restrito.",
   "protecaoPorDnsComputadorInteiro": "Proteção por DNS (computador inteiro)",
   "usaUmDnsFamiliaEmTodo": "Usa um DNS família em todo o sistema: vale para qualquer navegador e app. Aplicado pelo Chronos Guard (desligar pede senha de administrador).",
+  "dnsFamiliaIndisponivelWindows": "Ainda não disponível no Windows: o DNS deste computador não é alterado.",
+  "dnsFamiliaSalvaSemEfeitoWindows": "Esta opção está salva como ligada, mas não protege este computador.",
+  "dnsFamiliaDesligarOpcaoSalva": "Desligar opção salva",
   "servicoDeDnsFamilia": "Serviço de DNS família",
   "dnsDoChronosDesligadoMasO": "DNS do Chronos desligado, mas o DNS da rede (roteador/provedor) já filtra conteúdo adulto — só vale nesta rede.",
   "dnsDoSistemaNormalSemDns": "DNS do sistema: normal (sem DNS família).",
@@ -1535,6 +1539,31 @@
       }
     }
   },
+  "voceEstaNaVersaoP0BaixeNaPagina": "Você está na versão {p0}. Para atualizar, baixe o instalador na página da versão nova.",
+  "@voceEstaNaVersaoP0BaixeNaPagina": {
+    "placeholders": {
+      "p0": {
+        "type": "Object"
+      }
+    }
+  },
+  "abrirPaginaDaVersao": "Abrir página da versão",
+  "navegadorNaoAbriuUseOEnderecoP0": "Não foi possível abrir o navegador. Use este endereço: {p0}",
+  "@navegadorNaoAbriuUseOEnderecoP0": {
+    "placeholders": {
+      "p0": {
+        "type": "Object"
+      }
+    }
+  },
+  "naoDeuParaConfirmarVersaoNovaP0": "Não foi possível confirmar se há uma versão nova. Você está na versão {p0}. Tente de novo mais tarde.",
+  "@naoDeuParaConfirmarVersaoNovaP0": {
+    "placeholders": {
+      "p0": {
+        "type": "Object"
+      }
+    }
+  },
   "falhaNaAtualizacaoP0": "Falha na atualização: {p0}",
   "@falhaNaAtualizacaoP0": {
     "placeholders": {
@@ -1646,6 +1675,8 @@
       }
     }
   },
+  "contaDaCriancaTitulo": "Conta da criança",
+  "contaDaCriancaNaoVerificadaWindows": "Não verificado no Windows. O Chronos ainda não confere aqui se esta conta é administradora.",
   "protegerEstaConta": "Proteger esta conta",
   "devolverAdministrador": "Devolver acesso de administrador",
   "feitoValeNoProximoLogin": "Feito. Vale a partir do próximo login.",
@@ -2671,6 +2702,7 @@
   "desparearDispositivo": "Desparear",
   "desparearConfirmarTitulo": "Desparear dispositivo?",
   "desparearConfirmarDesc": "Remove o vínculo nos dois aparelhos e rotaciona a chave do grupo.",
+  "desparearFilhoConfirmarDesc": "Desfaz só o seu vínculo com este aparelho. Se houver outro responsável, ele continua cuidando. Quando o último sair, o aparelho fica livre: o Anti-Burla desliga e as regras ficam, mas podem ser editadas.",
   "definidaPeloResponsavel": "Definida pelo responsável",
   "regraResponsavelNaoAfrouxa": "Regras definidas pelo responsável não podem ser afrouxadas ou removidas no aparelho do filho.",
   "apontarCameraParaQr": "Aponte a câmera para o QR Code exibido no aparelho do filho",
@@ -2741,7 +2773,7 @@
       }
     }
   },
-  "nuvemProvedorIndisponivel": "{provider} não está disponível nesta versão.",
+  "nuvemProvedorIndisponivel": "{provider} não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.",
   "@nuvemProvedorIndisponivel": {
     "placeholders": {
       "provider": {
@@ -3363,5 +3395,7 @@
   "cancelarPedido": "Cancelar pedido",
   "verPedido": "Ver pedido",
   "erroNomeRegraVazio": "Informe um nome para a regra.",
-  "erroNomeRegraDuplicado": "Já existe outra regra com esse nome."
+  "erroNomeRegraDuplicado": "Já existe outra regra com esse nome.",
+  "acessibilidadeDesligadaFaixa": "O bloqueio de apps não está funcionando: a Acessibilidade do Chronos está desligada.",
+  "acessibilidadeLigar": "Ligar"
 }

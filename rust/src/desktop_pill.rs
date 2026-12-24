@@ -24,7 +24,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::pill_theme::{self, PillPalette, Rgb};
-use crate::platform::{PillFrontend, PillKey, PillSurfacePlan};
+use crate::platform::{PillFrontend, PillKey, PillSurfacePlan, ScreenRect};
 
 // ------------------------------------------------------------------ settings
 
@@ -198,29 +198,40 @@ fn resolve_pill_anchor(
     pos: Option<(i32, i32)>,
     pos_screen: Option<(i32, i32)>,
     compact: (i32, i32),
-    _prev_output: Option<(i32, i32)>,
+    usable: Option<ScreenRect>,
     output_size: (i32, i32),
 ) -> (bool, (i32, i32)) {
     let (ow, oh) = output_size;
-    let default_anchor = (ow - MARGIN, oh - MARGIN);
+    let area = usable.unwrap_or(ScreenRect { x: 0, y: 0, w: ow, h: oh });
+    // Taskbar thickness on the right and bottom edges (0 when it is elsewhere, hidden or not known).
+    let (inset_r, inset_b) = ((ow - area.x - area.w).max(0), (oh - area.y - area.h).max(0));
+    let default_anchor = (ow - inset_r - MARGIN, oh - inset_b - MARGIN);
     let Some((x, y)) = pos else {
         return (false, default_anchor);
     };
     match pos_screen {
+        // Saved by a version that measured from the area without the taskbar.
+        Some(screen) if screen != output_size && screen == (area.w, area.h) => {
+            (false, (x + area.x + compact.0, y + area.y + compact.1))
+        }
         Some((sw, sh)) if (sw, sh) != output_size => {
             let right_dist = sw - (x + compact.0);
             let bottom_dist = sh - (y + compact.1);
-            let was_near_corner = right_dist.abs() <= MARGIN + 48 && bottom_dist.abs() <= MARGIN + 48;
-            if was_near_corner {
+            // Put over the taskbar on purpose: keep the exact distance instead of the default margin.
+            let on_taskbar = right_dist < inset_r || bottom_dist < inset_b;
+            let was_near_corner = (right_dist - inset_r).abs() <= MARGIN + 48
+                && (bottom_dist - inset_b).abs() <= MARGIN + 48;
+            if was_near_corner && !on_taskbar {
                 return (true, default_anchor);
             }
+            let min_dist = if on_taskbar { 0 } else { MARGIN };
             let ax = if x + compact.0 / 2 >= sw / 2 {
-                ow - right_dist.max(MARGIN)
+                ow - right_dist.max(min_dist)
             } else {
                 x + compact.0
             };
             let ay = if y + compact.1 / 2 >= sh / 2 {
-                oh - bottom_dist.max(MARGIN)
+                oh - bottom_dist.max(min_dist)
             } else {
                 y + compact.1
             };
@@ -2952,6 +2963,8 @@ struct Pill {
     size: (u32, u32),
     pos: (i32, i32),
     last_output_size: Option<(i32, i32)>,
+    /// Screen area without the taskbar, relative to the screen (`None` = the whole screen).
+    usable_area: Option<ScreenRect>,
     hits: Vec<Hit>,
     drawn_key: Option<String>,
     press: Option<(f64, f64)>,
@@ -3009,6 +3022,7 @@ impl Pill {
             size: (0, 0),
             pos: (0, 0),
             last_output_size: None,
+            usable_area: None,
             hits: Vec::new(),
             drawn_key: None,
             press: None,
@@ -3751,6 +3765,10 @@ impl PillFrontend for Pill {
         take_pending_update(&mut self.needs_update, frame_pending, now)
     }
 
+    fn set_usable_area(&mut self, area: ScreenRect) {
+        self.usable_area = Some(area);
+    }
+
     fn plan_surface(&mut self, output_size: (i32, i32)) -> Option<PillSurfacePlan> {
         let mode = self.visible_mode()?;
         let us = self.settings.scale;
@@ -3763,7 +3781,7 @@ impl PillFrontend for Pill {
             self.settings.pos,
             self.settings.pos_screen,
             compact,
-            self.last_output_size,
+            self.usable_area,
             output_size,
         );
         self.last_output_size = Some(output_size);
@@ -5864,12 +5882,12 @@ mod preview {
         let compact = (160, 30);
         // Unsaved pos always tracks the bottom-right corner of the new output size.
         assert_eq!(
-            resolve_pill_anchor(None, None, compact, Some((1024, 768)), (1920, 986)),
+            resolve_pill_anchor(None, None, compact, None, (1920, 986)),
             (false, (1920 - MARGIN, 986 - MARGIN))
         );
         // Saved near old bottom-right corner snaps to new corner and clears saved pos.
         assert_eq!(
-            resolve_pill_anchor(Some((848, 722)), Some((1024, 768)), compact, Some((1024, 768)), (1920, 986)),
+            resolve_pill_anchor(Some((848, 722)), Some((1024, 768)), compact, None, (1920, 986)),
             (true, (1920 - MARGIN, 986 - MARGIN))
         );
         // Legacy "x,y" without screen dimensions resets to corner both on startup and on resolution change.
@@ -5878,14 +5896,53 @@ mod preview {
             (true, (1912 - MARGIN, 938 - MARGIN))
         );
         assert_eq!(
-            resolve_pill_anchor(Some((832, 908)), None, compact, Some((1280, 960)), (1920, 986)),
+            resolve_pill_anchor(Some((832, 908)), None, compact, None, (1920, 986)),
             (true, (1920 - MARGIN, 986 - MARGIN))
         );
         // Saved away from the corner (e.g. top-left) preserves position on resolution change.
         assert_eq!(
-            resolve_pill_anchor(Some((40, 40)), Some((1024, 768)), compact, Some((1024, 768)), (1920, 986)),
+            resolve_pill_anchor(Some((40, 40)), Some((1024, 768)), compact, None, (1920, 986)),
             (false, (40 + compact.0, 40 + compact.1))
         );
+    }
+
+    /// Windows: the pill may be dragged over the taskbar, but its default corner stays clear of the clock.
+    #[test]
+    fn pill_anchor_may_sit_on_the_taskbar() {
+        let compact = (160, 30);
+        let out = (1920, 1080);
+        let bottom = Some(ScreenRect { x: 0, y: 0, w: 1920, h: 1032 });
+        let at = |pos, screen, usable, out| resolve_pill_anchor(pos, screen, compact, usable, out);
+        // Never moved: above the taskbar, wherever the taskbar is.
+        assert_eq!(at(None, None, bottom, out), (false, (1920 - MARGIN, 1032 - MARGIN)));
+        let right = Some(ScreenRect { x: 0, y: 0, w: 1860, h: 1080 });
+        assert_eq!(at(None, None, right, out), (false, (1860 - MARGIN, 1080 - MARGIN)));
+        let top = Some(ScreenRect { x: 0, y: 48, w: 1920, h: 1032 });
+        assert_eq!(at(None, None, top, out), (false, (1920 - MARGIN, 1080 - MARGIN)));
+        // Auto-hidden taskbar: the usable area is the whole screen.
+        let whole = Some(ScreenRect { x: 0, y: 0, w: 1920, h: 1080 });
+        assert_eq!(at(None, None, whole, out), (false, (1920 - MARGIN, 1080 - MARGIN)));
+        // Dragged to the very corner: stays exactly there.
+        assert_eq!(at(Some((1760, 1050)), Some(out), bottom, out), (false, (1920, 1080)));
+        // ... and after a resolution change it is still in the corner, over the taskbar.
+        let small = Some(ScreenRect { x: 0, y: 0, w: 1280, h: 672 });
+        assert_eq!(at(Some((1760, 1050)), Some(out), small, (1280, 720)), (false, (1280, 720)));
+        // Default-looking spot above the taskbar goes back to the default one.
+        assert_eq!(at(Some((1744, 986)), Some(out), small, (1280, 720)), (true, (1280 - MARGIN, 672 - MARGIN)));
+    }
+
+    /// Older versions saved the position relative to the area without the taskbar.
+    #[test]
+    fn pill_anchor_converts_positions_saved_without_the_taskbar() {
+        let compact = (160, 30);
+        let out = (1920, 1080);
+        let bottom = Some(ScreenRect { x: 0, y: 0, w: 1920, h: 1032 });
+        let top = Some(ScreenRect { x: 0, y: 48, w: 1920, h: 1032 });
+        let left = Some(ScreenRect { x: 60, y: 0, w: 1860, h: 1080 });
+        let at = |pos, screen, usable| resolve_pill_anchor(Some(pos), Some(screen), compact, usable, out);
+        assert_eq!(at((300, 1002), (1920, 1032), bottom), (false, (460, 1032)));
+        assert_eq!(at((300, 10), (1920, 1032), top), (false, (460, 88)));
+        assert_eq!(at((0, 200), (1860, 1080), left), (false, (220, 230)));
     }
 
     #[test]

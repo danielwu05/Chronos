@@ -243,7 +243,7 @@ html.chronos-grayscale video {
     }
 
     // 2. YouTube (seletores 2026 sem falsos positivos em títulos comuns ou News)
-    if (host.includes("youtube.com") || host.includes("youtu.be")) {
+    if (hostIs(host, "youtube.com") || hostIs(host, "youtu.be")) {
       if (filters.ytBlockShorts) {
         css += `
 ytd-reel-shelf-renderer,
@@ -260,8 +260,8 @@ ytd-rich-section-renderer:has(a[href*="/shorts/"]),
 ytd-video-renderer:has(a[href*="/shorts/"]),
 ytd-grid-video-renderer:has(a[href*="/shorts/"]),
 ytd-compact-video-renderer:has(a[href*="/shorts/"]),
-ytd-guide-entry-renderer:has(a[href^="/shorts"]),
-ytd-mini-guide-entry-renderer:has(a[href^="/shorts"]),
+ytd-guide-entry-renderer:has(a:is([href="/shorts"], [href^="/shorts/"], [href^="/shorts?"])),
+ytd-mini-guide-entry-renderer:has(a:is([href="/shorts"], [href^="/shorts/"], [href^="/shorts?"])),
 ytd-guide-entry-renderer:has(a[title="Shorts"]),
 ytd-mini-guide-entry-renderer[aria-label="Shorts"],
 yt-tab-shape[tab-title="Shorts"],
@@ -269,10 +269,10 @@ tp-yt-paper-tab:has([aria-label="Shorts"]),
 yt-chip-cloud-chip-renderer:has([title="Shorts"]),
 ytd-shorts,
 #shorts-container,
-a[href^="/shorts"],
+a:is([href="/shorts"], [href^="/shorts/"], [href^="/shorts?"]),
 ytm-reel-shelf-renderer,
 ytm-rich-section-renderer:has(ytm-shorts-lockup-view-model),
-ytm-pivot-bar-item-renderer:has(a[href^="/shorts"]),
+ytm-pivot-bar-item-renderer:has(a:is([href="/shorts"], [href^="/shorts/"], [href^="/shorts?"])),
 ytm-pivot-bar-item-renderer:has(.pivot-shorts),
 ytm-pivot-bar-renderer [aria-label*="Shorts" i],
 ytm-video-with-context-renderer:has(a[href*="/shorts/"]),
@@ -404,10 +404,10 @@ ytm-comments-header-renderer,
     }
 
     // 3. Instagram (Reels, Feed Principal, Explore e Comentários)
-    if (host.includes("instagram.com")) {
+    if (hostIs(host, "instagram.com")) {
       if (filters.igBlockReels) {
         css += `
-a[href^="/reels"],
+a:is([href="/reels"], [href^="/reels/"], [href^="/reels?"]),
 a[href*="/reels/"],
 a[href^="/reel/"],
 a[href*="/reel/"],
@@ -428,8 +428,8 @@ html[data-chronos-path="/"] main[role="main"] div:has(> article),
 html[data-chronos-path="/"] div[role="feed"],
 main[role="main"] > section > div > div:has(article),
 main[role="main"] div[role="feed"],
-html[data-chronos-path^="/explore"] main[role="main"],
-a[href^="/explore"] {
+html:is([data-chronos-path="/explore"], [data-chronos-path^="/explore/"]) main[role="main"],
+a:is([href="/explore"], [href^="/explore/"], [href^="/explore?"]) {
   display: none !important;
 }
 `;
@@ -449,7 +449,7 @@ div[role="dialog"]:has(article) ul._a9ym {
     }
 
     // 4. TikTok (For You, Following, Explore, Friends + modern feed containers & player)
-    if (host.includes("tiktok.com") && filters.ttBlockFeed) {
+    if (hostIs(host, "tiktok.com") && filters.ttBlockFeed) {
       css += `
 [data-e2e="recommend-list-item-container"],
 [data-e2e="feed-container"],
@@ -480,7 +480,7 @@ html[data-chronos-tt-feed="1"] video {
     }
 
     // 5. Reddit
-    if (host.includes("reddit.com")) {
+    if (hostIs(host, "reddit.com")) {
       if (filters.rdBlockNsfw) {
         // NSFW (+18) posts in feeds, search and old reddit (blurred cards included).
         css += `
@@ -520,7 +520,7 @@ comment-body-header {
     }
 
     // 6. Twitter / X
-    if (host.includes("twitter.com") || host.includes("x.com")) {
+    if (hostIs(host, "twitter.com") || hostIs(host, "x.com")) {
       if (filters.twBlockSensitive) {
         css += `
 [data-chronos-nsfw="1"] {
@@ -555,7 +555,7 @@ html[data-chronos-path="/home"] [data-testid="primaryColumn"] section[role="regi
     }
 
     // 7. LinkedIn
-    if (host.includes("linkedin.com") && filters.liBlockFeed) {
+    if (hostIs(host, "linkedin.com") && filters.liBlockFeed) {
       css += `
 .feed-shared-update-v2,
 [data-id^="urn:li:activity"],
@@ -591,6 +591,17 @@ faceplate-tracker[noun="notifications"] .badge-count,
     return css;
   }
 
+  // The site itself or a subdomain ("x.com" is not netflix.com). "x.com." is the same site.
+  function hostIs(host, domain) {
+    const h = host.replace(/\.+$/, "");
+    return h === domain || h.endsWith("." + domain);
+  }
+
+  // Whole first segment: "/reels" and "/reels/…", not the profile "/reelsbrasil".
+  function pathIn(path, segment) {
+    return path.startsWith(segment) && !/^[\w.-]/.test(path.slice(segment.length));
+  }
+
   function getRedirectTarget(rawFilters, hostInput, pathInput, originInput) {
     const filters = normalizeFilters(rawFilters);
     const host = String(hostInput || "").toLowerCase();
@@ -598,19 +609,19 @@ faceplate-tracker[noun="notifications"] .badge-count,
     const origin = String(originInput || "").replace(/\/+$/, "");
     if (!origin) return null;
 
-    if (host.includes("youtube.com")) {
-      if (filters.ytBlockShorts && path.startsWith("/shorts")) {
+    if (hostIs(host, "youtube.com")) {
+      if (filters.ytBlockShorts && pathIn(path, "/shorts")) {
         return `${origin}/`;
       }
       if (filters.ytBlockPlayables && (path === "/playables" || path.startsWith("/playables/"))) {
         return `${origin}/`;
       }
     }
-    if (host.includes("instagram.com")) {
-      if (filters.igBlockReels && (path.startsWith("/reels") || path.startsWith("/reel/"))) {
+    if (hostIs(host, "instagram.com")) {
+      if (filters.igBlockReels && (pathIn(path, "/reels") || path.startsWith("/reel/"))) {
         return `${origin}/`;
       }
-      if (filters.igBlockFeed && path.startsWith("/explore")) {
+      if (filters.igBlockFeed && pathIn(path, "/explore")) {
         return `${origin}/`;
       }
     }
@@ -630,14 +641,14 @@ faceplate-tracker[noun="notifications"] .badge-count,
     '[data-e2e="recommend-list-item-container"], [data-e2e="feed-container"], [data-e2e="recommend-list-container"], [data-e2e="feed-video"], [data-e2e="browse-video"], [data-e2e="following-item-list"], [data-e2e="explore-item-list"], #main-content-homepage_hot, #main-content-homepage_follow, #main-content-homepage_friends, #main-content-explore, #column-list-container, div[class*="DivItemContainer"], div[class*="DivFeedWrapper"]';
 
   function isMediaBlockedAt(filters, host, path, el) {
-    if (host.includes("tiktok.com") && filters.ttBlockFeed) {
+    if (hostIs(host, "tiktok.com") && filters.ttBlockFeed) {
       if (isTikTokFeedPath(path)) return true;
       if (el && typeof el.closest === "function" && el.closest(TIKTOK_FEED_MEDIA_ANCESTOR_SEL)) {
         return true;
       }
     }
-    if ((host.includes("youtube.com") || host.includes("youtu.be")) && filters.ytBlockShorts) {
-      if (path.startsWith("/shorts")) return true;
+    if ((hostIs(host, "youtube.com") || hostIs(host, "youtu.be")) && filters.ytBlockShorts) {
+      if (pathIn(path, "/shorts")) return true;
       if (
         el &&
         typeof el.closest === "function" &&
@@ -646,11 +657,11 @@ faceplate-tracker[noun="notifications"] .badge-count,
         return true;
       }
     }
-    if (host.includes("instagram.com")) {
-      if (filters.igBlockReels && (path.startsWith("/reels") || path.startsWith("/reel/"))) {
+    if (hostIs(host, "instagram.com")) {
+      if (filters.igBlockReels && (pathIn(path, "/reels") || path.startsWith("/reel/"))) {
         return true;
       }
-      if (filters.igBlockFeed && (path === "/" || path === "" || path.startsWith("/explore"))) {
+      if (filters.igBlockFeed && (path === "/" || path === "" || pathIn(path, "/explore"))) {
         if (el && typeof el.closest === "function" && el.closest('main[role="main"]')) {
           return true;
         }
@@ -719,19 +730,19 @@ faceplate-tracker[noun="notifications"] .badge-count,
     rootEl.setAttribute("data-chronos-host", host);
     rootEl.setAttribute("data-chronos-path", path || "/");
 
-    if (host.includes("youtube.com") && filters.ytEducationalMode && (path === "/" || path === "")) {
+    if (hostIs(host, "youtube.com") && filters.ytEducationalMode && (path === "/" || path === "")) {
       rootEl.setAttribute("data-chronos-yt-home", "1");
     } else {
       rootEl.removeAttribute("data-chronos-yt-home");
     }
 
-    if (host.includes("tiktok.com") && filters.ttBlockFeed && isTikTokFeedPath(path)) {
+    if (hostIs(host, "tiktok.com") && filters.ttBlockFeed && isTikTokFeedPath(path)) {
       rootEl.setAttribute("data-chronos-tt-feed", "1");
     } else {
       rootEl.removeAttribute("data-chronos-tt-feed");
     }
 
-    if (host.includes("reddit.com") && path.includes("/comments/")) {
+    if (hostIs(host, "reddit.com") && path.includes("/comments/")) {
       rootEl.setAttribute("data-chronos-rd-post", "1");
     } else {
       rootEl.removeAttribute("data-chronos-rd-post");
@@ -2055,7 +2066,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
       const loc = opts && opts.location;
       if (!doc || !loc || !filters.ytShowOnlyEnabled) return;
       const host = String(loc.hostname || "").toLowerCase();
-      if (!host.includes("youtube.com")) return;
+      if (!hostIs(host, "youtube.com")) return;
       const pageHref = String(loc.href || "");
       if (pageHref !== activePageHref) {
         activePageHref = pageHref;
@@ -2138,7 +2149,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
     const path = String(pathInput || "/");
     if (!doc || !doc.querySelectorAll) return null;
 
-    if (host.includes("reddit.com") && filters.rdBlockNsfw) {
+    if (hostIs(host, "reddit.com") && filters.rdBlockNsfw) {
       if (path.startsWith("/over18")) return "Subreddit +18 bloqueado pelo Chronos";
       // Search/feed units flagged with an "NSFW" badge.
       doc.querySelectorAll("[data-testid='search-post-unit'], faceplate-tracker, search-telemetry-tracker, .Post").forEach((unit) => {
@@ -2175,7 +2186,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
       }
     }
 
-    if ((host.includes("twitter.com") || host === "x.com" || host.endsWith(".x.com")) && filters.twBlockSensitive) {
+    if ((hostIs(host, "twitter.com") || hostIs(host, "x.com")) && filters.twBlockSensitive) {
       doc.querySelectorAll("article[data-testid='tweet'], article").forEach((art) => {
         if (art.getAttribute("data-chronos-nsfw") === "1") return;
         let flagged = X_SENSITIVE_RE.test(art.textContent || "");
@@ -2267,6 +2278,17 @@ faceplate-tracker[noun="notifications"] .badge-count,
       (doc.head || doc.documentElement).appendChild(st);
     }
 
+    // Page restored from the bfcache after being blocked: the next apply() reports it again.
+    function resetReport() {
+      reported = false;
+    }
+
+    function reportIfAdultPage(opts) {
+      if (reported || !shouldBlockImagePage(nsfw, analyzed) || typeof opts.onBlockPage !== "function") return;
+      reported = true;
+      opts.onBlockPage("Imagens +18 bloqueadas pelo Chronos");
+    }
+
     function apply(cfg, opts) {
       const doc = opts && opts.document;
       if (!doc || !doc.querySelectorAll) return;
@@ -2290,6 +2312,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
         reported = false;
       }
       ensureStyle(doc);
+      reportIfAdultPage(opts);
       doc.querySelectorAll("img").forEach((img) => {
         const src = img.currentSrc || img.src || "";
         if (!src || /^(blob:|chrome|moz-extension:|about:)/i.test(src)) return;
@@ -2314,10 +2337,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
             if (pageAtStart !== page || !res || res.skipped) return;
             analyzed += 1;
             if (isNsfw) nsfw += 1;
-            if (!reported && shouldBlockImagePage(nsfw, analyzed) && typeof opts.onBlockPage === "function") {
-              reported = true;
-              opts.onBlockPage("Imagens +18 bloqueadas pelo Chronos");
-            }
+            reportIfAdultPage(opts);
           })
           .catch(() => {
             if (img.getAttribute("data-chronos-src") === src) img.setAttribute("data-chronos-img", "ok");
@@ -2325,7 +2345,7 @@ faceplate-tracker[noun="notifications"] .badge-count,
       });
     }
 
-    return { apply, _counts: () => ({ nsfw, analyzed }) };
+    return { apply, resetReport, _counts: () => ({ nsfw, analyzed }) };
   }
 
   const imageNsfwFilter = createImageNsfwFilter();

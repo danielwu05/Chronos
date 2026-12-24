@@ -243,7 +243,7 @@ void main() {
           browserFamily: 'edge',
           now: now,
           lastReportAt: null,
-          browserOpenedAt: now,
+          browserOpenedAt: now.subtract(const Duration(seconds: 21)),
           isForegroundWindow: true,
           hasPendingBreathSite: true,
         ),
@@ -254,6 +254,7 @@ void main() {
           browserFamily: 'chrome',
           now: now,
           lastReportAt: null,
+          browserOpenedAt: now.subtract(const Duration(seconds: 21)),
           isForegroundWindow: true,
           hasPendingBreathSite: true,
         ),
@@ -786,8 +787,9 @@ void main() {
       expect(notifyCount, 0);
     });
 
-    test('W-BREATH-NOEXT 1: sem extensão, sem AB, título "Example Domain — example.net", respiro pendente -> fecha com motivo respiro_sem_extensao e notifica', () async {
-      final clock = DateTime.utc(2026, 12, 11, 22, 0, 0);
+    test('W-BREATH-NOEXT 1: sem extensão, sem AB, título "Example Domain — example.net", respiro pendente -> fecha após 20 s com motivo respiro_sem_extensao e notifica', () async {
+      BrowserExtensionGuard.resetForTest();
+      var clock = DateTime.utc(2026, 12, 11, 22, 0, 0);
       final closedWithReason = <(String, String)>[];
       final notifications = <({String title, String body, String? actionLabel})>[];
 
@@ -826,6 +828,10 @@ void main() {
         onReinstallPressedFn: (_) async {},
       );
 
+      await guard.checkAndEnforce();
+      expect(closedWithReason, isEmpty);
+
+      clock = clock.add(const Duration(seconds: 21));
       await guard.checkAndEnforce();
       expect(closedWithReason, [('edge', 'respiro_sem_extensao')]);
       expect(notifications, hasLength(1));
@@ -999,6 +1005,372 @@ void main() {
       expect(calls, hasLength(1));
       expect(calls.single.$2, contains('--action=reinstall=Reinstalar extensão'));
       expect(actionClicked, isTrue);
+    });
+  });
+
+  group('BREATH-FALSECLOSE (startup grace for pending breath)', () {
+    setUp(BrowserExtensionGuard.resetForTest);
+
+    BrowserExtensionGuard buildGuard({
+      required DateTime Function() nowFn,
+      required Future<List<OpenBrowserWindowSnapshot>> Function() getOpenWindowsFn,
+      Future<Map<String, DateTime>> Function()? getExtensionReportsFn,
+      Future<bool> Function()? isEnforcementActiveFn,
+      Future<bool> Function(String title)? hasPendingBreathForTitleFn,
+      required List<(String, String)> closedWithReason,
+      List<(String, bool)>? closedAb,
+    }) {
+      return BrowserExtensionGuard.forTest(
+        nowFn: nowFn,
+        isAndroidFn: () => false,
+        shouldApplyPoliciesFn: () => true,
+        isEnforcementActiveFn: isEnforcementActiveFn ?? () async => false,
+        getOpenWindowsFn: getOpenWindowsFn,
+        getExtensionReportsFn: getExtensionReportsFn ?? () async => const {},
+        getIncognitoAccessFn: () async => const {},
+        closeBrowserFn: (family, {required bool privateOnly}) async {
+          closedAb?.add((family, privateOnly));
+          return true;
+        },
+        closeBrowserWithReasonFn: (family, reason) async {
+          closedWithReason.add((family, reason));
+          return true;
+        },
+        hasPendingBreathForTitleFn:
+            hasPendingBreathForTitleFn ?? (title) async => title.contains('example.net'),
+        sendNotificationFn: ({
+          required String title,
+          required String body,
+          required String urgency,
+          String? tag,
+          String? actionLabel,
+          Future<void> Function()? onAction,
+        }) async {},
+        onReinstallPressedFn: (_) async {},
+      );
+    }
+
+    test('1..5, 11, 12 pure decision table for pending breath', () {
+      final now = DateTime.utc(2026, 12, 22, 12, 0, 0);
+
+      // 1. Aberto há 5 s, sem relato, respiro pendente -> não fecha
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: false,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: null,
+          browserOpenedAt: now.subtract(const Duration(seconds: 5)),
+          isForegroundWindow: true,
+          hasPendingBreathSite: true,
+        ),
+        isFalse,
+      );
+
+      // 2. 19,9 s -> não fecha; 20,1 s -> fecha
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: false,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: null,
+          browserOpenedAt: now.subtract(const Duration(milliseconds: 19900)),
+          isForegroundWindow: true,
+          hasPendingBreathSite: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: false,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: null,
+          browserOpenedAt: now.subtract(const Duration(milliseconds: 20100)),
+          isForegroundWindow: true,
+          hasPendingBreathSite: true,
+        ),
+        isTrue,
+      );
+
+      // 3. Aberto há 5 s com relato -> não fecha
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: false,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: now.subtract(const Duration(seconds: 2)),
+          browserOpenedAt: now.subtract(const Duration(seconds: 5)),
+          isForegroundWindow: true,
+          hasPendingBreathSite: true,
+        ),
+        isFalse,
+      );
+
+      // 4. Aberto há 1 h, relato vencido -> fecha
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: false,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: now.subtract(const Duration(seconds: 25)),
+          browserOpenedAt: now.subtract(const Duration(hours: 1)),
+          isForegroundWindow: true,
+          hasPendingBreathSite: true,
+        ),
+        isTrue,
+      );
+
+      // 5. Relógio para trás/para frente -> sem folga infinita
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: false,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: null,
+          browserOpenedAt: now.add(const Duration(hours: 1)),
+          isForegroundWindow: true,
+          hasPendingBreathSite: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: false,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: null,
+          browserOpenedAt: now.subtract(const Duration(hours: 1)),
+          isForegroundWindow: true,
+          hasPendingBreathSite: true,
+        ),
+        isTrue,
+      );
+
+      // 11. AB ligado -> mantém comportamento atual
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: true,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: null,
+          browserOpenedAt: now.subtract(const Duration(seconds: 5)),
+          isForegroundWindow: false,
+          hasPendingBreathSite: false,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: true,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: null,
+          browserOpenedAt: now.subtract(const Duration(seconds: 21)),
+          isForegroundWindow: false,
+          hasPendingBreathSite: false,
+        ),
+        isTrue,
+      );
+
+      // 12. Navegador fora de foco -> não fecha com AB off
+      expect(
+        shouldCloseBrowserWithoutExtension(
+          antiCheatActive: false,
+          browserFamily: 'firefox',
+          now: now,
+          lastReportAt: null,
+          browserOpenedAt: now.subtract(const Duration(seconds: 25)),
+          isForegroundWindow: false,
+          hasPendingBreathSite: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('5, 6, 7, 8, 9, 10, 12 stateful BrowserExtensionGuard', () async {
+      // 6 & 10: Hora de abertura desconhecida / Chronos inicia com navegador já aberto -> folga só uma vez
+      var clock = DateTime.utc(2026, 12, 22, 13, 0, 0);
+      var windows = <OpenBrowserWindowSnapshot>[
+        const OpenBrowserWindowSnapshot(
+          family: 'firefox',
+          title: 'example.net - Mozilla Firefox',
+          pid: 101,
+          isPrivate: false,
+          isForeground: true,
+        ),
+      ];
+      final closed = <(String, String)>[];
+      final guard = buildGuard(
+        nowFn: () => clock,
+        getOpenWindowsFn: () async => windows,
+        closedWithReason: closed,
+      );
+
+      await guard.checkAndEnforce();
+      expect(closed, isEmpty);
+
+      clock = clock.add(const Duration(milliseconds: 19900));
+      await guard.checkAndEnforce();
+      expect(closed, isEmpty);
+
+      clock = clock.add(const Duration(milliseconds: 200)); // 20.1 s
+      await guard.checkAndEnforce();
+      expect(closed, [('firefox', kPendingBreathCloseReason)]);
+
+      // 9. Reabrir 10 s depois -> sem folga (fecha na hora); 61 s depois -> com folga
+      windows = const [
+        OpenBrowserWindowSnapshot(
+          family: 'firefox',
+          title: 'example.net - Mozilla Firefox',
+          pid: 102,
+          isPrivate: false,
+          isForeground: true,
+        ),
+      ];
+      clock = clock.add(const Duration(seconds: 10));
+      await guard.checkAndEnforce();
+      expect(closed, hasLength(2));
+
+      // Fecha de novo, agora espera 61 s antes de reabrir
+      windows = const [];
+      await guard.checkAndEnforce();
+      clock = clock.add(const Duration(seconds: 61));
+      windows = const [
+        OpenBrowserWindowSnapshot(
+          family: 'firefox',
+          title: 'example.net - Mozilla Firefox',
+          pid: 103,
+          isPrivate: false,
+          isForeground: true,
+        ),
+      ];
+      await guard.checkAndEnforce();
+      expect(closed, hasLength(2)); // ganhou nova folga de 20 s
+
+      clock = clock.add(const Duration(seconds: 21));
+      await guard.checkAndEnforce();
+      expect(closed, hasLength(3));
+
+      // 7. Aba/janela nova aos 15 s não renova
+      BrowserExtensionGuard.resetForTest();
+      closed.clear();
+      clock = DateTime.utc(2026, 12, 22, 14, 0, 0);
+      windows = const [
+        OpenBrowserWindowSnapshot(
+          family: 'chrome',
+          title: 'New Tab - Google Chrome',
+          pid: 201,
+          isPrivate: false,
+          isForeground: true,
+        ),
+      ];
+      await guard.checkAndEnforce();
+      expect(closed, isEmpty);
+
+      clock = clock.add(const Duration(seconds: 15));
+      windows = const [
+        OpenBrowserWindowSnapshot(
+          family: 'chrome',
+          title: 'New Tab - Google Chrome',
+          pid: 201,
+          isPrivate: false,
+          isForeground: false,
+        ),
+        OpenBrowserWindowSnapshot(
+          family: 'chrome',
+          title: 'example.net - Google Chrome',
+          pid: 202,
+          isPrivate: false,
+          isForeground: true,
+        ),
+      ];
+      await guard.checkAndEnforce();
+      expect(closed, isEmpty);
+
+      // 21 s desde a 1ª janela (apenas 6 s após a 2ª aba) -> fecha!
+      clock = clock.add(const Duration(seconds: 6));
+      await guard.checkAndEnforce();
+      expect(closed, [('chrome', kPendingBreathCloseReason)]);
+
+      // 8. Dois navegadores: cada um com sua hora
+      BrowserExtensionGuard.resetForTest();
+      closed.clear();
+      clock = DateTime.utc(2026, 12, 22, 15, 0, 0);
+      windows = const [
+        OpenBrowserWindowSnapshot(
+          family: 'edge',
+          title: 'example.net - Microsoft Edge',
+          pid: 301,
+          isPrivate: false,
+          isForeground: true,
+        ),
+      ];
+      await guard.checkAndEnforce();
+      clock = clock.add(const Duration(seconds: 15));
+      windows = const [
+        OpenBrowserWindowSnapshot(
+          family: 'edge',
+          title: 'example.net - Microsoft Edge',
+          pid: 301,
+          isPrivate: false,
+          isForeground: true,
+        ),
+        OpenBrowserWindowSnapshot(
+          family: 'firefox',
+          title: 'example.net - Mozilla Firefox',
+          pid: 302,
+          isPrivate: false,
+          isForeground: true,
+        ),
+      ];
+      await guard.checkAndEnforce();
+      expect(closed, isEmpty);
+
+      // 21 s do Edge (6 s do Firefox) -> fecha só Edge
+      clock = clock.add(const Duration(seconds: 6));
+      await guard.checkAndEnforce();
+      expect(closed, [('edge', kPendingBreathCloseReason)]);
+
+      // 36 s (21 s do Firefox) -> fecha Firefox
+      windows = const [
+        OpenBrowserWindowSnapshot(
+          family: 'firefox',
+          title: 'example.net - Mozilla Firefox',
+          pid: 302,
+          isPrivate: false,
+          isForeground: true,
+        ),
+      ];
+      clock = clock.add(const Duration(seconds: 15));
+      await guard.checkAndEnforce();
+      expect(closed, [
+        ('edge', kPendingBreathCloseReason),
+        ('firefox', kPendingBreathCloseReason),
+      ]);
+
+      // 5 (stateful). Relógio anda para trás -> sem folga infinita
+      BrowserExtensionGuard.resetForTest();
+      closed.clear();
+      clock = DateTime.utc(2026, 12, 22, 16, 0, 0);
+      windows = const [
+        OpenBrowserWindowSnapshot(
+          family: 'firefox',
+          title: 'example.net - Mozilla Firefox',
+          pid: 401,
+          isPrivate: false,
+          isForeground: true,
+        ),
+      ];
+      await guard.checkAndEnforce();
+      expect(closed, isEmpty);
+
+      // Relógio volta 1 hora -> no máximo 20 s a partir do novo relógio (nunca 1 h)
+      clock = clock.subtract(const Duration(hours: 1));
+      await guard.checkAndEnforce();
+      clock = clock.add(const Duration(seconds: 21));
+      await guard.checkAndEnforce();
+      expect(closed, [('firefox', kPendingBreathCloseReason)]);
     });
   });
 }

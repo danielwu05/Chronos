@@ -634,8 +634,15 @@ fn case_11_turning_filter_off_while_native_app_open_allows_on_next_check() {
     );
 }
 
+fn assert_filters_eq(actual: &FocusFilters, expected: &FocusFilters) {
+    assert_eq!(
+        serde_json::to_value(actual).expect("serialize actual filters"),
+        serde_json::to_value(expected).expect("serialize expected filters"),
+    );
+}
+
 #[test]
-fn case_12_anti_cheat_requires_challenge_to_turn_off_last_item_but_allows_turning_on() {
+fn case_12_anti_cheat_requires_challenge_to_turn_off_any_item_but_allows_turning_on() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let db_file = init_temp_db("case12");
 
@@ -656,20 +663,31 @@ fn case_12_anti_cheat_requires_challenge_to_turn_off_last_item_but_allows_turnin
     yt_two.yt_block_comments = true;
     assert!(db::set_focus_filters_checked(&yt_two, true).is_ok());
 
-    // Turning OFF one item while another YouTube item stays ON is allowed
+    // AB-FILTER-LOOSEN: under Anti-Burla, NO active filter may be turned off,
+    // even while another filter of the same service stays ON.
     let mut yt_one_left = yt_two.clone();
     yt_one_left.yt_block_comments = false;
-    assert!(db::set_focus_filters_checked(&yt_one_left, true).is_ok());
-
-    // Turning OFF the LAST item of YouTube under Anti-Burla MUST be refused (requires existing challenge)
-    let mut yt_last_off = yt_one_left.clone();
-    yt_last_off.yt_block_shorts = false;
     assert!(
-        db::set_focus_filters_checked(&yt_last_off, true).is_err(),
-        "turning OFF last filter item of a service under Anti-Burla must fail"
+        db::set_focus_filters_checked(&yt_one_left, true).is_err(),
+        "turning OFF any active filter item under Anti-Burla must fail"
     );
+    assert_filters_eq(&db::get_focus_filters(), &yt_two);
 
-    // Same for Instagram, TikTok, LinkedIn, X, Reddit
+    // Turning OFF the other item while the second stays ON, or turning OFF both, must also fail
+    let mut yt_comments_only = yt_two.clone();
+    yt_comments_only.yt_block_shorts = false;
+    assert!(
+        db::set_focus_filters_checked(&yt_comments_only, true).is_err(),
+        "turning OFF first active item while second stays ON under Anti-Burla must fail"
+    );
+    assert_filters_eq(&db::get_focus_filters(), &yt_two);
+    assert!(
+        db::set_focus_filters_checked(&off, true).is_err(),
+        "turning OFF all active items under Anti-Burla must fail"
+    );
+    assert_filters_eq(&db::get_focus_filters(), &yt_two);
+
+    // Same for Instagram, TikTok, LinkedIn, X, Reddit (both YouTube items stay ON)
     for (svc_name, enable_fn, disable_fn) in [
         (
             "Instagram",
@@ -698,6 +716,7 @@ fn case_12_anti_cheat_requires_challenge_to_turn_off_last_item_but_allows_turnin
         ),
     ] {
         let mut next = db::get_focus_filters();
+        assert!(next.yt_block_shorts && next.yt_block_comments);
         enable_fn(&mut next);
         assert!(
             db::set_focus_filters_checked(&next, true).is_ok(),
@@ -707,12 +726,14 @@ fn case_12_anti_cheat_requires_challenge_to_turn_off_last_item_but_allows_turnin
         disable_fn(&mut turn_off);
         assert!(
             db::set_focus_filters_checked(&turn_off, true).is_err(),
-            "disabling last item of {svc_name} under Anti-Burla must fail"
+            "disabling active item of {svc_name} under Anti-Burla must fail"
         );
+        assert_filters_eq(&db::get_focus_filters(), &next);
     }
 
-    // With Anti-Burla disabled (challenge passed), turning off the last item succeeds
+    // With Anti-Burla disabled (challenge passed), turning off all active items succeeds
     assert!(db::set_focus_filters_checked(&off, false).is_ok());
+    assert_filters_eq(&db::get_focus_filters(), &off);
 
     let _ = std::fs::remove_file(db_file);
 }

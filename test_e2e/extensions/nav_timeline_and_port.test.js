@@ -1,12 +1,16 @@
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const vm = require("node:vm");
+
+const FROZEN_NOW = Date.UTC(2026, 11, 23, 12);
 
 function loadBackgroundSandbox(browserKind, opts = {}) {
   const isFirefox = browserKind === "firefox";
-  const extDir = path.resolve(
+  const extDir = opts.extDir || path.resolve(
     __dirname,
     isFirefox ? "../../chronos_extension_firefox" : "../../chronos_extension"
   );
@@ -48,6 +52,10 @@ function loadBackgroundSandbox(browserKind, opts = {}) {
     set: (items, cb) => {
       Object.assign(storageData, items || {});
       if (typeof cb === "function") cb();
+      return Promise.resolve();
+    },
+    remove: (keys) => {
+      for (const k of [].concat(keys)) delete storageData[k];
       return Promise.resolve();
     },
   };
@@ -119,7 +127,7 @@ function loadBackgroundSandbox(browserKind, opts = {}) {
     URLSearchParams,
     AbortController,
     TextDecoder,
-    Date,
+    Date: opts.DateImpl || Date,
     Math,
     JSON,
     Promise,
@@ -214,8 +222,13 @@ for (const browserKind of ["chrome", "firefox"]) {
       };
 
       const { context, listeners, setTab, getTabUpdates } = loadBackgroundSandbox(browserKind, {
-        storageData: { chronosServerUrl: "http://127.0.0.1:5545" },
         fetchImpl,
+        // Relógio parado: dtMs não depende da carga da máquina.
+        DateImpl: class extends Date {
+          static now() {
+            return FROZEN_NOW;
+          }
+        },
       });
       await new Promise((r) => setTimeout(r, 10));
 
@@ -233,7 +246,7 @@ for (const browserKind of ["chrome", "firefox"]) {
 
       assert.ok(timelinePosts.length >= 1, "deve enviar lote para POST /api/debug/nav-timeline");
       assert.equal(timelinePosts[0].method, "POST");
-      assert.ok(timelinePosts[0].url.startsWith("http://127.0.0.1:5545/api/debug/nav-timeline"));
+      assert.ok(timelinePosts[0].url.startsWith("http://127.0.0.1:4545/api/debug/nav-timeline"));
 
       const events = timelinePosts.flatMap((p) => p.payload.events || []);
       const names = events.map((e) => e.event);
@@ -255,8 +268,9 @@ for (const browserKind of ["chrome", "firefox"]) {
       assert.ok(idxRedirect > idxWithTab, "redirectToBlockPage deve vir depois de withTabOnExpectedUrl");
 
       assert.equal(events[idxNav].dtMs, 0);
+      assert.equal(events[idxNav].ts, FROZEN_NOW);
       assert.equal(events[idxNav].url, targetUrl);
-      assert.equal(events[idxAttempt].port, 5545);
+      assert.equal(events[idxAttempt].port, 4545);
       assert.equal(events[idxAttempt].ok, true);
       assert.equal(events[idxAttempt].error, null);
       assert.equal(events[idxVerdict].blocked, true);
@@ -269,7 +283,7 @@ for (const browserKind of ["chrome", "firefox"]) {
 
     test("(a2) timeline registra erro de porta, descasamento em withTabOnExpectedUrl e caminhos cache / onUpdated / poll", async () => {
       const timelinePosts = [];
-      let activePorts = new Set([5545]);
+      let activePorts = new Set();
       const fetchImpl = async (url, init = {}) => {
         const urlStr = String(url);
         const u = new URL(urlStr);
@@ -298,12 +312,12 @@ for (const browserKind of ["chrome", "firefox"]) {
       };
 
       const { context, listeners, setTab, getTabUpdates, clearTabUpdates } = loadBackgroundSandbox(browserKind, {
-        storageData: { chronosServerUrl: "http://127.0.0.1:4545" },
         fetchImpl,
       });
       await new Promise((r) => setTimeout(r, 15));
 
-      // Caso 1: tentativa falha na porta 4545 e cai na 5545, e aba mudou de URL (descasamento)
+      // Caso 1: app fora do ar no início (tentativa falha), depois volta, e a aba mudou de URL (descasamento)
+      activePorts = new Set([4545]);
       const urlMismatch = "https://example.org/slow";
       setTab({ id: 50, url: "https://other.example/new" });
       for (const fn of listeners.onBeforeNavigate) {
@@ -328,7 +342,6 @@ for (const browserKind of ["chrome", "firefox"]) {
       assert.equal(mismatchEvt.actualUrl, "https://other.example/new");
 
       // Caso 2: caminhos de redirecionamento distintos: cache (onBeforeNavigate), onUpdated e poll periódico
-      activePorts = new Set([5545]);
       context.updateCachedSitesFromVerdict("https://cached.example/", {
         blocked: true,
         entityId: "r_cache",
@@ -362,71 +375,84 @@ for (const browserKind of ["chrome", "firefox"]) {
       assert.ok(redirectPaths.some((p) => p === "poll:cache"), `faltou poll:cache em ${JSON.stringify(redirectPaths)}`);
     });
 
-    test("(b) porta lembrada em storage é preservada em queda temporária e usada primeiro após reinício assíncrono", async () => {
-      const persistentStorage = {};
+    test("(b) a extensão normal nunca fala com o Chronos dev (5545), nem com essa porta salva no storage", async () => {
+      const storageData = { chronosServerUrl: "http://127.0.0.1:5545" };
       let activePorts = new Set([5545]);
-      let requestedUrls = [];
-
-      const makeFetch = () => async (url) => {
-        const urlStr = String(url);
-        requestedUrls.push(urlStr);
-        const port = Number(new URL(urlStr).port || 80);
-        if (!activePorts.has(port)) {
-          throw new Error(`ECONNREFUSED :${port}`);
-        }
-        return { ok: true, status: 200, json: async () => ({ sites: [] }) };
-      };
-
-      // 1. Descobre 5545 e persiste
-      const firstRun = loadBackgroundSandbox(browserKind, {
-        storageData: persistentStorage,
-        fetchImpl: makeFetch(),
-      });
-      await new Promise((r) => setTimeout(r, 20));
-      assert.equal(persistentStorage.chronosServerUrl, "http://127.0.0.1:5545");
-
-      // 2. Queda temporária de ambas as portas NÃO pode apagar 5545 voltando para 4545
-      activePorts = new Set();
-      await assert.rejects(() => firstRun.context.chronosFetch("http://127.0.0.1:4545/api/ping"));
-      assert.equal(
-        persistentStorage.chronosServerUrl,
-        "http://127.0.0.1:5545",
-        "queda total não deve sobrescrever a porta lembrada para 4545"
-      );
-
-      // 3. Reinício do service worker com storage preenchido e entrega assíncrona de storage.local.get
-      activePorts = new Set([4545, 5545]);
-      requestedUrls = [];
-      const secondRun = loadBackgroundSandbox(browserKind, {
-        storageData: persistentStorage,
+      const requestedUrls = [];
+      const { context, listeners, setTab } = loadBackgroundSandbox(browserKind, {
+        storageData,
         asyncStorageDelayMs: 10,
-        fetchImpl: makeFetch(),
+        fetchImpl: async (url) => {
+          requestedUrls.push(String(url));
+          const port = Number(new URL(String(url)).port);
+          if (!activePorts.has(port)) throw new Error(`ECONNREFUSED :${port}`);
+          return { ok: true, status: 200, json: async () => ({ sites: [] }) };
+        },
       });
+      // Pedido feito antes de o storage responder, com só o dev no ar: falha, não troca de porta.
+      await assert.rejects(() => context.chronosFetch("http://127.0.0.1:4545/api/ping"));
+      setTab({ id: 1, url: "https://example.com/" });
+      for (const fn of listeners.onBeforeNavigate) fn({ frameId: 0, tabId: 1, url: "https://example.com/" });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal("chronosServerUrl" in storageData, false, "a porta dev salva por versões antigas deve ser apagada");
 
-      // Chamada imediata após reinício (antes do callback de storage.local.get completar)
-      const resp = await secondRun.context.chronosFetch("http://127.0.0.1:4545/api/check?url=https%3A%2F%2Fexample.com");
-      assert.equal(resp.ok, true);
-      assert.ok(requestedUrls.length >= 1);
-      assert.ok(
-        requestedUrls.every((u) => u.startsWith("http://127.0.0.1:5545/")),
-        `todas as chamadas pós-reinício devem ir direto para a porta lembrada 5545, mas foram: ${JSON.stringify(requestedUrls)}`
-      );
-      assert.ok(
-        requestedUrls.some((u) => u.startsWith("http://127.0.0.1:5545/api/check")),
-        `chamada /api/check pós-reinício deve usar 5545: ${JSON.stringify(requestedUrls)}`
-      );
-      assert.equal(
-        requestedUrls.some((u) => u.startsWith("http://127.0.0.1:4545/")),
-        false,
-        `não deve sondar 4545 quando 5545 lembrada funciona: ${JSON.stringify(requestedUrls)}`
-      );
+      activePorts = new Set([4545, 5545]);
+      const resp = await context.chronosFetch("http://127.0.0.1:4545/api/ping");
+      assert.equal(resp.ok, true, "volta sozinha quando a 4545 volta");
+      assert.ok(requestedUrls.length > 3);
+      assert.deepEqual(requestedUrls.filter((u) => !u.startsWith("http://127.0.0.1:4545/")), []);
+      assert.equal("chronosServerUrl" in storageData, false);
     });
 
-    test("(c) listener real onBeforeNavigate envia timeline automaticamente em <= 1s (sem flush manual) mesmo após fallback de porta", async () => {
-      // Cenário 1: porta 5545 direta, sem chamar flushNavTimeline()
+    test("(b2) cópia dev (scripts/dev.sh --browser e scripts/qa/lbrowser.sh) usa só a 5545", async () => {
+      const root = path.resolve(__dirname, "../..");
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "chronos-devcopy-"));
+      try {
+        // Árvore falsa: o trecho real do dev.sh, sem a chave .pem nem o perfil dev do usuário.
+        const src = path.join(root, browserKind === "firefox" ? "chronos_extension_firefox" : "chronos_extension");
+        fs.cpSync(src, path.join(tmp, "chronos_extension"), { recursive: true });
+        fs.copyFileSync(path.join(root, "pubspec.yaml"), path.join(tmp, "pubspec.yaml"));
+        // Mesmo recorte que o lbrowser.sh faz (se um dos dois mudar, este teste acusa).
+        const cut = "sed -n '/^# Dev extension/,/^PY$/p'";
+        assert.ok(fs.readFileSync(path.join(root, "scripts/qa/lbrowser.sh"), "utf8").includes(`${cut} "$ROOT/scripts/dev.sh"`));
+        const snippet = execFileSync("bash", ["-c", `${cut} "$1"`, "_", path.join(root, "scripts/dev.sh")], { encoding: "utf8" });
+        const devDir = path.join(tmp, "dev");
+        execFileSync("bash", ["-c", `set -euo pipefail\n${snippet}`], { cwd: tmp, env: { ...process.env, ROOT: tmp, DEV_DIR: devDir } });
+        const extDir = path.join(devDir, "extension");
+        assert.match(JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8")).name, /\(DEV\)$/);
+        for (const f of ["background.js", "content.js", "popup.js"]) {
+          const code = fs.readFileSync(path.join(extDir, f), "utf8");
+          assert.ok(code.includes("http://127.0.0.1:5545"), `${f} deve apontar para a 5545`);
+          assert.equal(/127\.0\.0\.1:454[56]/.test(code), false, `${f} ainda cita a porta do release`);
+        }
+
+        for (const chronosServerUrl of [undefined, "http://127.0.0.1:4545", "http://127.0.0.1:5545"]) {
+          const requestedUrls = [];
+          let up = false;
+          const { context } = loadBackgroundSandbox(browserKind, {
+            extDir,
+            storageData: chronosServerUrl ? { chronosServerUrl } : {},
+            fetchImpl: async (url) => {
+              requestedUrls.push(String(url));
+              if (!up) throw new Error("ECONNREFUSED");
+              return { ok: true, status: 200, json: async () => ({ sites: [] }) };
+            },
+          });
+          await new Promise((r) => setTimeout(r, 20));
+          up = true;
+          await context.syncWithChronos();
+          assert.ok(requestedUrls.some((u) => u.includes("/api/status")));
+          assert.deepEqual(requestedUrls.filter((u) => !u.startsWith("http://127.0.0.1:5545/")), []);
+        }
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    test("(c) listener real onBeforeNavigate envia timeline automaticamente em <= 1s (sem flush manual) mesmo com o app voltando agora", async () => {
+      // Cenário 1: app no ar, sem chamar flushNavTimeline()
       const timelinePosts1 = [];
       const { listeners: l1, setTab: setTab1 } = loadBackgroundSandbox(browserKind, {
-        storageData: { chronosServerUrl: "http://127.0.0.1:5545" },
         fetchImpl: async (url, init = {}) => {
           const urlStr = String(url);
           if (urlStr.includes("/api/debug/nav-timeline")) {
@@ -462,14 +488,14 @@ for (const browserKind of ["chrome", "firefox"]) {
         `esperava envio automático de onBeforeNavigate em <=1s, recebeu: ${JSON.stringify(events1)}`
       );
 
-      // Cenário 2: porta 4545 falha, cai para 5545, envio ainda acontece automaticamente em <= 1s
+      // Cenário 2: app fora do ar no início; quando volta, o envio acontece automaticamente em <= 1s
+      let up2 = false;
       const timelinePosts2 = [];
       const { listeners: l2, setTab: setTab2 } = loadBackgroundSandbox(browserKind, {
-        storageData: { chronosServerUrl: "http://127.0.0.1:4545" },
         fetchImpl: async (url, init = {}) => {
           const urlStr = String(url);
           const port = Number(new URL(urlStr).port || 80);
-          if (port !== 5545) {
+          if (!up2) {
             throw new Error(`ECONNREFUSED :${port}`);
           }
           if (urlStr.includes("/api/debug/nav-timeline")) {
@@ -493,6 +519,7 @@ for (const browserKind of ["chrome", "firefox"]) {
         },
       });
       await new Promise((r) => setTimeout(r, 15));
+      up2 = true;
       setTab2({ id: 72, url: targetUrl });
       for (const fn of l2.onBeforeNavigate) {
         fn({ frameId: 0, tabId: 72, url: targetUrl });
@@ -501,13 +528,12 @@ for (const browserKind of ["chrome", "firefox"]) {
       const events2 = timelinePosts2.flatMap((p) => p.payload.events || []);
       assert.ok(
         events2.some((e) => e.event === "onBeforeNavigate"),
-        `esperava envio automático após fallback de porta, recebeu: ${JSON.stringify(events2)}`
+        `esperava envio automático depois de o app voltar, recebeu: ${JSON.stringify(events2)}`
       );
 
       // Cenário 3: Service Worker MV3 suspende timers de 250ms (dropLongTimeouts) -> envio ainda deve ocorrer
       const timelinePosts3 = [];
       const { listeners: l3, setTab: setTab3 } = loadBackgroundSandbox(browserKind, {
-        storageData: { chronosServerUrl: "http://127.0.0.1:5545" },
         dropLongTimeouts: true,
         fetchImpl: async (url, init = {}) => {
           const urlStr = String(url);
@@ -548,7 +574,6 @@ for (const browserKind of ["chrome", "firefox"]) {
       // 1. Boot grava navTimelineBoot
       let flushMode = "ok";
       const { context, getStorageData } = loadBackgroundSandbox(browserKind, {
-        storageData: { chronosServerUrl: "http://127.0.0.1:5545" },
         fetchImpl: async (url) => {
           const urlStr = String(url);
           if (urlStr.includes("/api/debug/nav-timeline")) {
@@ -566,7 +591,7 @@ for (const browserKind of ["chrome", "firefox"]) {
       assert.ok(storage1.navTimelineBoot, "navTimelineBoot deve ser gravado no boot");
       assert.equal(typeof storage1.navTimelineBoot.ts, "number");
       assert.equal(storage1.navTimelineBoot.version, "1.1.0");
-      assert.equal(storage1.navTimelineBoot.url, "http://127.0.0.1:5545");
+      assert.equal(storage1.navTimelineBoot.url, "http://127.0.0.1:4545");
 
       // 2. 150 eventos -> guarda últimas 100 entradas em navTimelineDebug (máx 1x/s)
       for (let i = 1; i <= 150; i += 1) {

@@ -70,6 +70,17 @@ fn advance_clock(conn: &Connection, key: &str, at_utc: i64) -> Result<bool, Sync
     Ok(true)
 }
 
+/// Data de uma mudança feita aqui: sempre depois da última vista para `key`. Um registro com data no futuro (aparelho
+/// com relógio adiantado) faria os outros responsáveis ignorarem as mudanças seguintes até lá.
+fn local_change_at(conn: &Connection, key: &str, now_utc: i64) -> i64 {
+    let at = match clock_of(conn, key) {
+        Ok(Some(seen)) if seen >= now_utc => seen.saturating_add(1),
+        _ => now_utc,
+    };
+    let _ = advance_clock(conn, key, at);
+    at
+}
+
 fn hex32(s: &str) -> Option<[u8; 32]> {
     super::journal::decode_hex_vec(s).ok()?.try_into().ok()
 }
@@ -159,6 +170,18 @@ pub fn apply(conn: &Connection, sender: &PairedDevice, payload: &JournalPayload)
             let target = get_paired_device(conn, device_id)?;
             if target.as_ref().is_some_and(|t| t.role == ROLE_PARENT) && sender.device_id != *device_id {
                 return refuse("responsável só sai por conta própria");
+            }
+            // Cada responsável só desfaz o próprio vínculo: o filho fica livre quando TODOS saírem (usuário, 24/12).
+            // Versões até a 1.3.1-rc.1 mandam este registro ao desparear um filho.
+            if target.as_ref().is_some_and(|t| t.role == ROLE_CHILD) {
+                return Ok((true, None));
+            }
+            // O último só sai com a prova assinada (`guardian_release`); por aqui o filho ficaria preso sem senha.
+            let others = super::merge::list_paired_devices(conn)?
+                .iter()
+                .any(|d| !d.revoked && d.role == ROLE_PARENT && d.device_id != *device_id);
+            if !local_is_guardian && !others {
+                return Ok((true, None));
             }
             if !advance_clock(conn, &format!("member:{device_id}"), *at_utc)? {
                 return Ok((true, None));
@@ -303,8 +326,8 @@ fn person_info(conn: &Connection, person_id: &str) -> Option<FamilyPersonInfo> {
 fn emit_person(conn: &Connection, keys: &DeviceKeys, person: FamilyPersonInfo, deleted: bool, now_utc: i64) -> Result<(), PeopleError> {
     // A mudança local já valeu; o registro só avisa os outros responsáveis. A data local também avança o
     // relógio LWW, para um registro antigo de outro responsável não desfazer esta mudança.
-    let _ = advance_clock(conn, &format!("person:{}", person.person_id), now_utc);
-    emit(conn, keys, JournalPayload::FamilyPerson { person, deleted, at_utc: now_utc }, now_utc)
+    let at_utc = local_change_at(conn, &format!("person:{}", person.person_id), now_utc);
+    emit(conn, keys, JournalPayload::FamilyPerson { person, deleted, at_utc }, now_utc)
         .map_err(|e| PeopleError::Db(e.to_string()))?;
     Ok(())
 }
@@ -337,11 +360,11 @@ pub fn delete_person_synced(conn: &Connection, keys: &DeviceKeys, person_id: &st
 
 pub fn assign_device_synced(conn: &Connection, keys: &DeviceKeys, device_id: &str, person_id: Option<&str>, now_utc: i64) -> Result<(), PeopleError> {
     super::people::assign_device(conn, device_id, person_id)?;
-    let _ = advance_clock(conn, &format!("assign:{device_id}"), now_utc);
+    let at_utc = local_change_at(conn, &format!("assign:{device_id}"), now_utc);
     let payload = JournalPayload::FamilyAssign {
         device_id: device_id.to_string(),
         person_id: person_id.map(String::from),
-        at_utc: now_utc,
+        at_utc,
     };
     emit(conn, keys, payload, now_utc).map_err(|e| PeopleError::Db(e.to_string()))?;
     Ok(())
@@ -370,13 +393,8 @@ pub fn emit_member_joined(conn: &Connection, keys: &DeviceKeys, device_id: &str,
     let Some(member) = member_info(conn, device_id) else {
         return Ok(false);
     };
-    let _ = advance_clock(conn, &format!("member:{device_id}"), now_utc);
-    emit(conn, keys, JournalPayload::FamilyMember { member, at_utc: now_utc }, now_utc)
-}
-
-pub fn emit_member_removed(conn: &Connection, keys: &DeviceKeys, device_id: &str, now_utc: i64) -> Result<bool, SyncError> {
-    let _ = advance_clock(conn, &format!("member:{device_id}"), now_utc);
-    emit(conn, keys, JournalPayload::FamilyMemberRemoved { device_id: device_id.to_string(), at_utc: now_utc }, now_utc)
+    let at_utc = local_change_at(conn, &format!("member:{device_id}"), now_utc);
+    emit(conn, keys, JournalPayload::FamilyMember { member, at_utc }, now_utc)
 }
 
 /// M3-5c: corresponsável sai da família por conta própria. Confere que há OUTRO responsável ativo e grava a

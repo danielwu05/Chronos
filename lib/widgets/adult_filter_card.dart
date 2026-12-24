@@ -23,11 +23,15 @@ class AdultFilterCard extends StatefulWidget {
   @visibleForTesting
   final bool? isAndroidOverride;
 
+  @visibleForTesting
+  final bool? isWindowsOverride;
+
   const AdultFilterCard({
     super.key,
     this.forceExpanded = false,
     this.initiallyExpanded = true,
     this.isAndroidOverride,
+    this.isWindowsOverride,
   });
 
   @override
@@ -36,6 +40,7 @@ class AdultFilterCard extends StatefulWidget {
 
 class _AdultFilterCardState extends State<AdultFilterCard> {
   bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
+  bool get _isWindows => !_isAndroid && (widget.isWindowsOverride ?? ChronosGuardService.isWindows);
 
   late AdultFilterDto _f;
   bool _busy = false;
@@ -365,13 +370,16 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
       if (!res.success) {
         _snack(res.message, false);
       } else {
-        // System-wide part (root guard): family DNS + browser SafeSearch policies.
-        final saved = getAdultFilter();
-        final provider = saved.enabled && saved.dnsProtection ? saved.dnsProvider : 'off';
-        final err = await ChronosGuardService.applyFamilyDns(
-          provider: provider,
-          safeSearch: saved.enabled && saved.safeSearch,
-        );
+        // System-wide part (Linux root guard): family DNS + browser SafeSearch policies.
+        // Android applies the DNS through its local VPN; Windows does not support it yet (R-02).
+        String? err;
+        if (!_isAndroid && !_isWindows) {
+          final saved = getAdultFilter();
+          err = await ChronosGuardService.applyFamilyDns(
+            provider: saved.enabled && saved.dnsProtection ? saved.dnsProvider : 'off',
+            safeSearch: saved.enabled && saved.safeSearch,
+          );
+        }
         _snack(err ?? res.message, err == null);
       }
     } catch (e) {
@@ -488,7 +496,7 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
                 key: const ValueKey('guest_mode_switch'),
               ),
             ],
-            if (on && !_f.useDomainList && !_f.safeSearch && !_f.dnsProtection)
+            if (on && !_f.useDomainList && !_f.safeSearch && (_isWindows || !_f.dnsProtection))
               Padding(
                 padding: EdgeInsets.symmetric(vertical: 6),
                 child: Row(
@@ -497,7 +505,9 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        tr.filtroLigadoMasNadaEstaBloqueando,
+                        _isWindows
+                            ? tr.filtroLigadoMasNadaEstaBloqueandoWindows
+                            : tr.filtroLigadoMasNadaEstaBloqueando,
                         style: context.text.bodySmall?.copyWith(color: context.tokens.warning),
                       ),
                     ),
@@ -710,34 +720,52 @@ class _AdultFilterCardState extends State<AdultFilterCard> {
               ),
               sw(
                 _isAndroid ? tr.protecaoPorDnsAparelhoInteiro : tr.protecaoPorDnsComputadorInteiro,
-                tr.usaUmDnsFamiliaEmTodo,
-                _f.dnsProtection,
-                (v) async {
-                  if (v && !await _confirmDnsRisk()) return;
-                  _save(_copy(dnsProtection: v));
-                },
+                _isWindows ? tr.dnsFamiliaIndisponivelWindows : tr.usaUmDnsFamiliaEmTodo,
+                !_isWindows && _f.dnsProtection,
+                _isWindows
+                    ? null
+                    : (v) async {
+                        if (v && !await _confirmDnsRisk()) return;
+                        _save(_copy(dnsProtection: v));
+                      },
               ),
-              if (_f.dnsProtection)
+              // Saved as on (older version/backup): never shown as protection, but it can be
+              // cleared. The core still refuses it while Anti-Burla is active.
+              if (_isWindows && _f.dnsProtection) ...[
+                Text(
+                  tr.dnsFamiliaSalvaSemEfeitoWindows,
+                  style: context.text.bodySmall?.copyWith(color: context.tokens.warning),
+                ),
+                TextButton(
+                  key: const ValueKey('family_dns_clear_saved'),
+                  onPressed: _busy ? null : () => _save(_copy(dnsProtection: false)),
+                  child: Text(tr.dnsFamiliaDesligarOpcaoSalva),
+                ),
+              ],
+              if (!_isWindows && _f.dnsProtection)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: DropdownButtonFormField<String>(
                     initialValue: _f.dnsProvider,
                     isDense: true,
+                    isExpanded: true,
                     decoration: InputDecoration(labelText: tr.servicoDeDnsFamilia, isDense: true),
                     items: [
-                      for (final p in getDnsProviders()) DropdownMenuItem(value: p.id, child: Text(p.label)),
+                      for (final p in getDnsProviders()) DropdownMenuItem(value: p.id, child: Text(p.label, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: _busy ? null : (v) => _save(_copy(dnsProvider: v)),
                   ),
                 ),
-              Text(
-                applied.provider == 'off'
-                    ? (_networkFilters
-                        ? tr.dnsDoChronosDesligadoMasO
-                        : tr.dnsDoSistemaNormalSemDns)
-                    : tr.dnsDoSistemaP0AtivoP1(applied.provider, applied.safeSearch ? tr.safesearchNosNavegadoresSuffix : ''),
-                style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText),
-              ),
+              // `applied` reads the Linux guard's file: on Android it is always "off".
+              if (!(_isAndroid && _f.dnsProtection))
+                Text(
+                  applied.provider == 'off'
+                      ? (_networkFilters
+                          ? tr.dnsDoChronosDesligadoMasO
+                          : tr.dnsDoSistemaNormalSemDns)
+                      : tr.dnsDoSistemaP0AtivoP1(applied.provider, applied.safeSearch ? tr.safesearchNosNavegadoresSuffix : ''),
+                  style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText),
+                ),
               sw(
                 tr.registrarTentativas,
                 tr.anotaDataESiteDeCada(_f.parentalForced ? tr.escolhaDosPaisSuffix : ''),

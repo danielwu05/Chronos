@@ -17,16 +17,8 @@ document.addEventListener("DOMContentLoaded", () => {
   let currentApiToken = "";
   let authRequiredState = false;
   let pairingManuallyToggled = false;
-  const SERVER_CANDIDATES = ["http://127.0.0.1:4545", "http://127.0.0.1:5545"];
-  let activeServerUrl = SERVER_CANDIDATES[0];
-
-  function updateServerUrl(url) {
-    if (typeof url !== "string" || !SERVER_CANDIDATES.includes(url)) return;
-    activeServerUrl = url;
-    if (portLabel) {
-      portLabel.innerText = url.endsWith(":5545") ? "Daemon :5545" : "Daemon :4545";
-    }
-  }
+  const SERVER_URL = "http://127.0.0.1:4545"; // rewritten in the dev copy (scripts/dev.sh)
+  if (portLabel) portLabel.innerText = `Daemon :${new URL(SERVER_URL).port}`;
 
   function renderHudToggle(available, hidden) {
     if (!toggleHudBtn) return;
@@ -801,6 +793,31 @@ document.addEventListener("DOMContentLoaded", () => {
     return list;
   }
 
+  // Same decision as background.js: the server's isBlocked wins over the time left.
+  function isRuleBlocked(rule) {
+    if (typeof rule.isBlocked === "boolean") return rule.isBlocked;
+    return rule.remainingSeconds !== undefined && rule.remainingSeconds <= 0;
+  }
+
+  // Several rules for the same site, same order as the server (_findMatchedSiteRule): blocked;
+  // asking for a breath (not in its grace window); least time left. A rule that is idle today
+  // (0 s, not blocked) only counts alone. Tie: the first one.
+  function pickRule(rules) {
+    const left = (r) => (typeof r.remainingSeconds === "number" ? r.remainingSeconds : Infinity);
+    const rank = (r) => (isRuleBlocked(r) ? 0 : left(r) <= 0 ? 3 : needsBreath(r) ? 1 : 2);
+    let best = null;
+    for (const r of rules) {
+      const order = best ? rank(r) - rank(best) : -1;
+      if (order < 0 || (order === 0 && left(r) < left(best))) best = r;
+    }
+    return best;
+  }
+
+  function needsBreath(rule) {
+    if (!rule.requiresBreath || Number(rule.breathSeconds || 0) <= 0) return false;
+    return !(Number(rule.breathGraceUntil || 0) > Math.floor(Date.now() / 1000));
+  }
+
   function checkCurrentTab(sites) {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (!tabs || tabs.length === 0) return;
@@ -844,20 +861,16 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         }
 
-        let matched = null;
-        for (const site of sites || []) {
-          const patterns = extractSitePatterns(site);
-          for (const pat of patterns) {
-            if (matchesSiteOrKeyword(pat, parsed, url, currentActiveTab.title || "")) {
-              matched = site;
-              break;
-            }
-          }
-          if (matched) break;
-        }
+        const matched = pickRule(
+          (sites || []).filter((site) =>
+            extractSitePatterns(site).some((pat) =>
+              matchesSiteOrKeyword(pat, parsed, url, currentActiveTab.title || "")
+            )
+          )
+        );
 
         if (matched) {
-          const isBlocked = matched.isBlocked || (matched.remainingSeconds !== undefined && matched.remainingSeconds <= 0);
+          const isBlocked = isRuleBlocked(matched);
           tabStatusPill.innerText = isBlocked ? "BLOQUEADO" : `Tempo restante: ${formatTime(matched.remainingSeconds)}`;
           tabStatusPill.style.color = isBlocked ? "#f85149" : "#3fb950";
         } else {
@@ -949,7 +962,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let html = "";
     for (const site of sites) {
       const entityId = String(site.entityId || "");
-      const isBlocked = site.isBlocked || (site.remainingSeconds !== undefined && site.remainingSeconds <= 0);
+      const isBlocked = isRuleBlocked(site);
       const statusText = isBlocked ? "BLOQUEADO" : formatTime(site.remainingSeconds);
       const statusClass = isBlocked ? "blocked" : "active";
 
@@ -1119,9 +1132,6 @@ document.addEventListener("DOMContentLoaded", () => {
     if (Array.isArray(payload.sites)) {
       localSites = payload.sites;
     }
-    if (payload.serverUrl) {
-      updateServerUrl(payload.serverUrl);
-    }
     const isConnected = !!payload.isConnected;
     renderConnectionBadge(isConnected, authRequiredState);
     renderSites(localSites, isConnected);
@@ -1159,9 +1169,6 @@ document.addEventListener("DOMContentLoaded", () => {
           renderAllLauncherLists();
         }
       }
-      if (response && response.serverUrl) {
-        updateServerUrl(response.serverUrl);
-      }
       if (response && response.focusFilters) {
         updateFilterCheckboxes(response.focusFilters);
       }
@@ -1169,19 +1176,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!isConnected || sites.length === 0) {
         try {
           const headers = currentApiToken ? { Authorization: `Bearer ${currentApiToken}` } : {};
-          const candidates = [
-            activeServerUrl,
-            ...SERVER_CANDIDATES.filter((c) => c !== activeServerUrl),
-          ];
-          let res = null;
-          for (const candidate of candidates) {
-            try {
-              res = await fetch(`${candidate}/api/status`, { headers });
-              updateServerUrl(candidate);
-              break;
-            } catch (_) {}
-          }
-          if (res && res.status === 401) {
+          const res = await fetch(`${SERVER_URL}/api/status`, { headers });
+          if (res.status === 401) {
             authRequiredState = true;
             isConnected = false;
           } else if (res.ok) {

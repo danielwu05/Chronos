@@ -292,11 +292,47 @@ fn seed_case_db(
     seed_db_with(db_path, home_dir, vault_dir, || seed_json_case(adult, rules));
 }
 
+struct EnvVarRestoreGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    reset_db: bool,
+    prev_dev: Option<bool>,
+}
+
+impl EnvVarRestoreGuard {
+    fn capture(keys: &[&'static str], reset_db: bool, capture_dev: bool) -> Self {
+        let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
+        Self {
+            saved,
+            reset_db,
+            prev_dev: capture_dev.then(profile::is_dev),
+        }
+    }
+}
+
+impl Drop for EnvVarRestoreGuard {
+    fn drop(&mut self) {
+        if self.reset_db {
+            let _ = db::init_db(":memory:");
+        }
+        if let Some(prev) = self.prev_dev {
+            profile::set_dev(prev);
+        }
+        for (k, val) in self.saved.drain(..) {
+            match val {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
+
 fn seed_db_with<F: FnOnce()>(db_path: &Path, home_dir: &Path, vault_dir: &Path, f: F) {
     let _db_guard = HARNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let prev_profile = std::env::var_os("CHRONOS_PROFILE");
-    let prev_home = std::env::var_os("HOME");
-    let prev_vault = std::env::var_os("CHRONOS_VAULT_DIR");
+    let _env_guard = EnvVarRestoreGuard::capture(
+        &["CHRONOS_PROFILE", "HOME", "CHRONOS_VAULT_DIR"],
+        true,
+        false,
+    );
 
     std::env::set_var("CHRONOS_PROFILE", "dev");
     std::env::set_var("HOME", home_dir);
@@ -309,19 +345,6 @@ fn seed_db_with<F: FnOnce()>(db_path: &Path, home_dir: &Path, vault_dir: &Path, 
     {
         let conn = db::get_conn().lock();
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-    }
-
-    match prev_profile {
-        Some(v) => std::env::set_var("CHRONOS_PROFILE", v),
-        None => std::env::remove_var("CHRONOS_PROFILE"),
-    }
-    match prev_home {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
-    match prev_vault {
-        Some(v) => std::env::set_var("CHRONOS_VAULT_DIR", v),
-        None => std::env::remove_var("CHRONOS_VAULT_DIR"),
     }
 }
 
@@ -1249,7 +1272,37 @@ fn port_fix_a_release_binary_ignores_env() {
 
 #[test]
 fn port_fix_b_ab_active_in_vault_ignores_env_even_with_dev_profile() {
+    if std::env::var("CHRONOS_PORT_FIX_B_CHILD").as_deref() != Ok("1") {
+        let exe = std::env::current_exe().expect("current_exe");
+        let output = Command::new(exe)
+            .arg("--exact")
+            .arg("port_fix_b_ab_active_in_vault_ignores_env_even_with_dev_profile")
+            .arg("--nocapture")
+            .env("CHRONOS_PORT_FIX_B_CHILD", "1")
+            .output()
+            .expect("spawn port_fix_b child");
+        assert!(
+            output.status.success(),
+            "port_fix_b child failed (status={:?}):\nstdout={}\nstderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
     let _guard = HARNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _env_guard = EnvVarRestoreGuard::capture(
+        &[
+            "CHRONOS_VAULT_DIR",
+            "CHRONOS_PROFILE",
+            "CHRONOS_API_BIND",
+            "CHRONOS_PROXY_BIND",
+            "CHRONOS_SYNC_PORT",
+        ],
+        false,
+        true,
+    );
     let tmp = std::env::temp_dir().join(format!(
         "chronos_port_ab_{}_{}",
         std::process::id(),
@@ -1274,13 +1327,6 @@ fn port_fix_b_ab_active_in_vault_ignores_env_even_with_dev_profile() {
     )
     .expect("write state.json");
 
-    let prev_dev = profile::is_dev();
-    let prev_vault = std::env::var_os("CHRONOS_VAULT_DIR");
-    let prev_profile = std::env::var_os("CHRONOS_PROFILE");
-    let prev_api = std::env::var_os("CHRONOS_API_BIND");
-    let prev_proxy = std::env::var_os("CHRONOS_PROXY_BIND");
-    let prev_sync = std::env::var_os("CHRONOS_SYNC_PORT");
-
     std::env::set_var("CHRONOS_VAULT_DIR", &tmp);
     std::env::set_var("CHRONOS_PROFILE", "dev");
     std::env::set_var("CHRONOS_API_BIND", "127.0.0.1:19991");
@@ -1303,28 +1349,7 @@ fn port_fix_b_ab_active_in_vault_ignores_env_even_with_dev_profile() {
     assert_eq!(profile::proxy_bind_addr(), "127.0.0.1:4546");
     assert_eq!(profile::sync_port(), 4548);
 
-    profile::set_dev(prev_dev);
-
-    match prev_vault {
-        Some(v) => std::env::set_var("CHRONOS_VAULT_DIR", v),
-        None => std::env::remove_var("CHRONOS_VAULT_DIR"),
-    }
-    match prev_profile {
-        Some(v) => std::env::set_var("CHRONOS_PROFILE", v),
-        None => std::env::remove_var("CHRONOS_PROFILE"),
-    }
-    match prev_api {
-        Some(v) => std::env::set_var("CHRONOS_API_BIND", v),
-        None => std::env::remove_var("CHRONOS_API_BIND"),
-    }
-    match prev_proxy {
-        Some(v) => std::env::set_var("CHRONOS_PROXY_BIND", v),
-        None => std::env::remove_var("CHRONOS_PROXY_BIND"),
-    }
-    match prev_sync {
-        Some(v) => std::env::set_var("CHRONOS_SYNC_PORT", v),
-        None => std::env::remove_var("CHRONOS_SYNC_PORT"),
-    }
+    drop(_env_guard);
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -1901,22 +1926,41 @@ fn v_sched_outside() {
     });
 }
 
+fn build_inside_allow_schedule(cur_h: i32, cur_m: i32, iso_day: i32) -> String {
+    let cur_mins = cur_h * 60 + cur_m;
+    let start = cur_mins - 60;
+    let end = cur_mins + 60;
+    let prev_iso_day = if iso_day == 1 { 7 } else { iso_day - 1 };
+    let days = if start < 0 {
+        vec![prev_iso_day, iso_day]
+    } else {
+        vec![iso_day]
+    };
+    serde_json::json!({
+        "days": days,
+        "time_window_enabled": true,
+        "time_window_start": fmt_hhmm(start),
+        "time_window_end": fmt_hhmm(end),
+        "time_window_mode": "ALLOW_INSIDE"
+    })
+    .to_string()
+}
+
 #[test]
 fn v_sched_inside() {
+    for (h, m) in [(0, 1), (0, 59), (12, 0), (23, 59)] {
+        let sched = build_inside_allow_schedule(h, m, 1);
+        assert_eq!(
+            engine::evaluate_schedule_window(Some(&sched), h, m, 1),
+            (true, false),
+            "simulated {h:02}:{m:02} must be inside ALLOW_INSIDE window: {sched}"
+        );
+    }
+
     rt().block_on(async {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         let (_, cur_h, cur_m, iso_day) = day_start_and_hm_in_tz("UTC", now);
-        let cur_mins = cur_h * 60 + cur_m;
-        let start = cur_mins - 60;
-        let end = cur_mins + 60;
-        let sched = serde_json::json!({
-            "days": [iso_day],
-            "time_window_enabled": true,
-            "time_window_start": fmt_hhmm(start),
-            "time_window_end": fmt_hhmm(end),
-            "time_window_mode": "ALLOW_INSIDE"
-        })
-        .to_string();
+        let sched = build_inside_allow_schedule(cur_h, cur_m, iso_day);
 
         let harness = ProxyHarness::start_with(&["schedin.local"], &[("TZ", "UTC")], || {
             seed_adult_disabled();
@@ -2037,31 +2081,47 @@ fn v_sched_overnight() {
     });
 }
 
+/// Janelas de ±60 min em volta da hora de cada fuso, todos os dias: o teste vale em qualquer horário, até
+/// na virada de minuto, hora ou dia. Os fusos ficam a 12 h um do outro, então uma nunca encosta na outra.
+fn tz_sched_windows(lk: (i32, i32, i32), os: (i32, i32)) -> (String, String) {
+    let build = |h: i32, m: i32| {
+        serde_json::json!({
+            "days": [1, 2, 3, 4, 5, 6, 7],
+            "time_window_enabled": true,
+            "time_window_start": fmt_hhmm(h * 60 + m - 60),
+            "time_window_end": fmt_hhmm(h * 60 + m + 60),
+            "time_window_mode": "ALLOW_INSIDE"
+        })
+        .to_string()
+    };
+    (build(lk.0, lk.1), build(os.0, os.1))
+}
+
+#[test]
+fn v_tz_sched_windows_hold_at_any_minute() {
+    // Montadas em `t`, as janelas valem até 5 min depois (a subida do serviço cabe aí com folga).
+    for t in 0..24 * 60 {
+        let at = |m: i32| (m.rem_euclid(1440) / 60, m.rem_euclid(1440) % 60);
+        let ((h, m), os) = (at(t), at(t + 720));
+        let (allow, os_only) = tz_sched_windows((h, m, 1), os);
+        for later in 0..=5 {
+            let (h2, m2) = at(t + later);
+            let dow = if t + later >= 1440 { 2 } else { 1 };
+            assert_eq!(engine::evaluate_schedule_window(Some(&allow), h2, m2, dow), (true, false), "{h}:{m} +{later} min");
+            assert_eq!(engine::evaluate_schedule_window(Some(&os_only), h2, m2, dow), (true, true), "{h}:{m} +{later} min");
+        }
+    }
+}
+
 #[test]
 fn v_tz_sched_locked() {
     rt().block_on(async {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         let locked = "America/Sao_Paulo";
         let os_tz = "Asia/Tokyo"; // 12h ahead of BRT
-        let (_, lk_h, _, lk_day) = day_start_and_hm_in_tz(locked, now);
-        let (_, os_h, _, _) = day_start_and_hm_in_tz(os_tz, now);
-
-        let sched_locked_allow = serde_json::json!({
-            "days": [lk_day],
-            "time_window_enabled": true,
-            "time_window_start": format!("{lk_h:02}:00"),
-            "time_window_end": format!("{lk_h:02}:59"),
-            "time_window_mode": "ALLOW_INSIDE"
-        })
-        .to_string();
-        let sched_os_only = serde_json::json!({
-            "days": [lk_day],
-            "time_window_enabled": true,
-            "time_window_start": format!("{os_h:02}:00"),
-            "time_window_end": format!("{os_h:02}:59"),
-            "time_window_mode": "ALLOW_INSIDE"
-        })
-        .to_string();
+        let (_, lk_h, lk_m, lk_day) = day_start_and_hm_in_tz(locked, now);
+        let (_, os_h, os_m, _) = day_start_and_hm_in_tz(os_tz, now);
+        let (sched_locked_allow, sched_os_only) = tz_sched_windows((lk_h, lk_m, lk_day), (os_h, os_m));
 
         let harness = ProxyHarness::start_with(
             &["tzallow.local", "tzblock.local"],
@@ -3928,6 +3988,23 @@ fn c_attempt_dedup_rapid() {
     });
 }
 
+async fn fetch_crx_raw(api_port: u16) -> (String, Vec<u8>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", api_port)).await.unwrap();
+    let req = format!(
+        "GET /extension/chronos.crx HTTP/1.1\r\nHost: 127.0.0.1:{api_port}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut raw))
+        .await
+        .unwrap()
+        .unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let body = raw[split + 4..].to_vec();
+    (head, body)
+}
+
 #[test]
 fn c_ext_update_routes() {
     rt().block_on(async {
@@ -3936,17 +4013,50 @@ fn c_ext_update_routes() {
         })
         .await;
 
-        // Sem CRX e sem Origin -> 404
-        let xml_404 = harness
-            .api_request("GET", "/extension/update.xml", &[], None)
-            .await
-            .unwrap();
-        assert_eq!(xml_404.status, 404);
-        let crx_404 = harness
-            .api_request("GET", "/extension/chronos.crx", &[], None)
-            .await
-            .unwrap();
-        assert_eq!(crx_404.status, 404);
+        // Sem CRX no data_dir: aceita os dois estados da maquina (/usr/local/share/chronos/chronos.crx)
+        let system_crx = std::path::Path::new("/usr/local/share/chronos/chronos.crx");
+        if system_crx.is_file() {
+            let expected_bytes = std::fs::read(system_crx).unwrap();
+            let xml_200 = harness
+                .api_request("GET", "/extension/update.xml", &[], None)
+                .await
+                .unwrap();
+            assert_eq!(xml_200.status, 200);
+            assert!(xml_200.body.contains("<gupdate"), "{}", xml_200.body);
+            assert!(
+                xml_200
+                    .body
+                    .contains("appid='jmbcpjljbgjabggbblfajojeahficjgi'"),
+                "{}",
+                xml_200.body
+            );
+            assert!(
+                xml_200.body.contains(&format!(
+                    "codebase='http://127.0.0.1:{}/extension/chronos.crx'",
+                    harness.api_port
+                )),
+                "{}",
+                xml_200.body
+            );
+
+            let (head, body) = fetch_crx_raw(harness.api_port).await;
+            assert!(head.contains("200 OK"), "{head}");
+            assert!(head.contains("application/x-chrome-extension"), "{head}");
+            assert!(body.starts_with(b"Cr24"), "CRX must start with Cr24");
+            assert_eq!(body.len(), expected_bytes.len());
+            assert_eq!(body, expected_bytes);
+        } else {
+            let xml_404 = harness
+                .api_request("GET", "/extension/update.xml", &[], None)
+                .await
+                .unwrap();
+            assert_eq!(xml_404.status, 404);
+            let crx_404 = harness
+                .api_request("GET", "/extension/chronos.crx", &[], None)
+                .await
+                .unwrap();
+            assert_eq!(crx_404.status, 404);
+        }
 
         // Com CRX presente em data_dir
         let data_dir = harness.home_dir.join(".local/share/chronos-dev");
@@ -3978,26 +4088,11 @@ fn c_ext_update_routes() {
         );
 
         // Le bytes crus do CRX (sem perda UTF-8)
-        let mut stream = TcpStream::connect(("127.0.0.1", harness.api_port))
-            .await
-            .unwrap();
-        let req = format!(
-            "GET /extension/chronos.crx HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-            harness.api_port
-        );
-        stream.write_all(req.as_bytes()).await.unwrap();
-        let mut raw = Vec::new();
-        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut raw))
-            .await
-            .unwrap()
-            .unwrap();
-        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-        let head = String::from_utf8_lossy(&raw[..split]);
-        let body = &raw[split + 4..];
+        let (head, body) = fetch_crx_raw(harness.api_port).await;
         assert!(head.contains("200 OK"), "{head}");
         assert!(head.contains("application/x-chrome-extension"), "{head}");
         assert!(body.starts_with(b"Cr24"), "CRX must start with Cr24");
-        assert_eq!(body, crx_bytes.as_slice());
+        assert_eq!(body, crx_bytes);
     });
 }
 
@@ -4579,7 +4674,7 @@ fn r_db_corrupt_start_ab_on() {
 #[test]
 fn r_db_locked_op() {
     rt().block_on(async {
-        // 1. Lock na partida (BEGIN EXCLUSIVE > 500ms) -> daemon nao trava e recupera ao soltar o lock
+        // 1. Lock na partida (BEGIN EXCLUSIVE > 5s) -> daemon nao trava e recupera ao soltar o lock
         let tmp = make_temp_test_dir("chronos_db_locked_start");
         let db = tmp.join("chronos.db");
         let ca = tmp.join("ca");
@@ -4672,7 +4767,7 @@ fn r_db_locked_op() {
                 .execute_batch("BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('op_lock', '1', 1);")
                 .unwrap();
 
-            // Escrita concorrente (/api/attempt) bate no busy_timeout de 500ms sem travar o daemon
+            // Escrita concorrente (/api/attempt) espera no maximo ~100ms e enfileira sem travar o daemon
             let attempt_res = tokio::time::timeout(
                 Duration::from_secs(3),
                 h.api_json_post(
@@ -5388,5 +5483,475 @@ fn r_api_port_occupied_proxy_stays_alive_and_logs_tamper() {
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(&tmp);
+    });
+}
+
+#[test]
+fn r_db_locked_attempt_ping_check_and_recovery() {
+    rt().block_on(async {
+        for ab_mode in ["OFF", "CHALLENGE"] {
+            let h = ProxyHarness::start_with(&[], &[], || {
+                seed_adult_disabled();
+                db::set_config("anti_cheat_mode", ab_mode).unwrap();
+                seed_site_rule(
+                    "r_lock_api",
+                    "LockApi",
+                    "SITE",
+                    "lockapi.local",
+                    1800,
+                    true,
+                    0,
+                    None,
+                );
+            })
+            .await;
+
+            // Confirma /api/check antes do lock e 7. Banco livre -> gravado antes da resposta
+            let pre_chk = h.api_json_get("/api/check?url=https%3A%2F%2Flockapi.local%2F").await;
+            assert_eq!(pre_chk["blocked"], true);
+            let t_free = std::time::Instant::now();
+            let (st_free, body_free) = h
+                .api_json_post(
+                    "/api/attempt",
+                    Some(OFFICIAL_CHROME_ORIGIN),
+                    r#"{"entityId":"r_lock_api","entity":"free.local","kind":"blocked"}"#,
+                )
+                .await;
+            assert_eq!(st_free, 200);
+            assert_eq!(body_free["recorded"], true, "mode={ab_mode} free={body_free}");
+            assert!(t_free.elapsed() < Duration::from_millis(500));
+            let free_conn = rusqlite::Connection::open(&h.db_path).unwrap();
+            let free_cnt: i64 = free_conn
+                .query_row(
+                    "SELECT COUNT(*) FROM open_attempts WHERE entity = 'free.local'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(free_cnt, 1, "free attempt must be persisted before HTTP response");
+            drop(free_conn);
+
+            // Trava escrita no mesmo SQLite por outro processo
+            let op_conn = rusqlite::Connection::open(&h.db_path).unwrap();
+            op_conn
+                .execute_batch(
+                    "BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('op_lock', '1', 1);",
+                )
+                .unwrap();
+
+            // 2. Escrita travada: attempt < 500ms, ping < 200ms, check < 500ms com bloqueio certo (concorrente)
+            let api_port = h.api_port;
+            let f_attempt = tokio::spawn(async move {
+                let t0 = std::time::Instant::now();
+                let r = raw_http_request(
+                    api_port,
+                    "POST",
+                    "/api/attempt",
+                    &[("Origin", OFFICIAL_CHROME_ORIGIN)],
+                    Some(r#"{"entityId":"r_lock_api","entity":"ord1.local","kind":"blocked"}"#),
+                )
+                .await;
+                (t0.elapsed(), r)
+            });
+            let f_ping = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let t0 = std::time::Instant::now();
+                let r = raw_http_request(api_port, "GET", "/api/ping", &[], None).await;
+                (t0.elapsed(), r)
+            });
+            let f_check = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let t0 = std::time::Instant::now();
+                let r = raw_http_request(
+                    api_port,
+                    "GET",
+                    "/api/check?url=https%3A%2F%2Flockapi.local%2F",
+                    &[],
+                    None,
+                )
+                .await;
+                (t0.elapsed(), r)
+            });
+            let (att_elapsed, att_res) = f_attempt.await.unwrap();
+            let (ping_elapsed, ping_res) = f_ping.await.unwrap();
+            let (chk_elapsed, chk_res) = f_check.await.unwrap();
+            eprintln!(
+                "[db-lock-measure] mode={ab_mode} attempt={att_elapsed:?} ({att_ok}) ping={ping_elapsed:?} ({ping_ok}) check={chk_elapsed:?} ({chk_ok})",
+                att_ok = att_res.is_ok(),
+                ping_ok = ping_res.is_ok(),
+                chk_ok = chk_res.is_ok(),
+            );
+            let att_resp = att_res.expect("POST /api/attempt must not timeout");
+            assert_eq!(att_resp.status, 200);
+            let att_json: serde_json::Value = serde_json::from_str(&att_resp.body).unwrap();
+            assert_eq!(att_json["recorded"], true, "mode={ab_mode} ord1={att_json}");
+            assert!(
+                att_elapsed < Duration::from_millis(500),
+                "mode={ab_mode} locked POST /api/attempt took {att_elapsed:?}"
+            );
+            let ping_resp = ping_res.expect("GET /api/ping must not timeout");
+            assert_eq!(ping_resp.status, 200);
+            let ping_json: serde_json::Value = serde_json::from_str(&ping_resp.body).unwrap();
+            assert_eq!(ping_json["pong"], true);
+            assert!(
+                ping_elapsed < Duration::from_millis(200),
+                "mode={ab_mode} locked GET /api/ping took {ping_elapsed:?}"
+            );
+            let chk_resp = chk_res.expect("GET /api/check must not timeout");
+            assert_eq!(chk_resp.status, 200);
+            let chk_json: serde_json::Value = serde_json::from_str(&chk_resp.body).unwrap();
+            assert_eq!(chk_json["blocked"], true);
+            assert_eq!(chk_json["entityId"], "r_lock_api");
+            assert!(
+                chk_elapsed < Duration::from_millis(500),
+                "mode={ab_mode} locked GET /api/check took {chk_elapsed:?}"
+            );
+
+            // 4. Mesma entidade 2x em 1 s com banco travado -> 1 registro, 2a resposta false
+            let (st_d1, d1) = h
+                .api_json_post(
+                    "/api/attempt",
+                    Some(OFFICIAL_CHROME_ORIGIN),
+                    r#"{"entityId":"r_lock_api","entity":"dup.local","kind":"blocked"}"#,
+                )
+                .await;
+            assert_eq!(st_d1, 200);
+            assert_eq!(d1["recorded"], true);
+            let (st_d2, d2) = h
+                .api_json_post(
+                    "/api/attempt",
+                    Some(OFFICIAL_CHROME_ORIGIN),
+                    r#"{"entityId":"r_lock_api","entity":"dup.local","kind":"blocked"}"#,
+                )
+                .await;
+            assert_eq!(st_d2, 200);
+            assert_eq!(d2["recorded"], false, "mode={ab_mode} 2nd dup within 1s must return false");
+
+            // Avança 1.2s ainda travado e manda ord2, espera mais 1.2s antes de destravar
+            // para provar ts_utc original (< hora do destravamento).
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let (st_o2, o2) = h
+                .api_json_post(
+                    "/api/attempt",
+                    Some(OFFICIAL_CHROME_ORIGIN),
+                    r#"{"entityId":"r_lock_api","entity":"ord2.local","kind":"gave_up"}"#,
+                )
+                .await;
+            assert_eq!(st_o2, 200);
+            assert_eq!(o2["recorded"], true);
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let unlock_epoch = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+
+            // 3. Destravou -> tudo gravado em <= 3s, com a hora original e em ordem
+            op_conn.execute_batch("COMMIT;").unwrap();
+            drop(op_conn);
+
+            let read_conn = rusqlite::Connection::open(&h.db_path).unwrap();
+            let dl = std::time::Instant::now() + Duration::from_secs(3);
+            let mut rows: Vec<(String, String, i64)> = Vec::new();
+            while std::time::Instant::now() < dl {
+                let mut stmt = read_conn
+                    .prepare(
+                        "SELECT entity, kind, ts_utc FROM open_attempts
+                         WHERE entity IN ('ord1.local', 'dup.local', 'ord2.local')
+                         ORDER BY rowid ASC",
+                    )
+                    .unwrap();
+                rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .unwrap()
+                    .flatten()
+                    .collect();
+                if rows.len() == 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(rows.len(), 3, "mode={ab_mode} expected 3 queued rows flushed <= 3s, got {rows:?}");
+            assert_eq!(rows[0].0, "ord1.local");
+            assert_eq!(rows[1].0, "dup.local");
+            assert_eq!(rows[2].0, "ord2.local");
+            assert_eq!(rows[2].1, "gave_up");
+            assert!(
+                rows[0].2 < rows[2].2,
+                "mode={ab_mode} ord1 ts ({}) must precede ord2 ts ({})",
+                rows[0].2,
+                rows[2].2
+            );
+            assert!(
+                rows[2].2 <= unlock_epoch - 1,
+                "mode={ab_mode} ord2 ts ({}) must reflect original request time before unlock ({unlock_epoch})",
+                rows[2].2
+            );
+        }
+    });
+}
+
+#[test]
+fn r_db_locked_20_concurrent_attempts_and_ping_under_blocking_writes() {
+    rt().block_on(async {
+        let h = ProxyHarness::start_with(&[], &[], || {
+            seed_adult_disabled();
+            seed_site_rule(
+                "r_conc",
+                "ConcRule",
+                "SITE",
+                "conc.local",
+                1800,
+                true,
+                1,
+                None,
+            );
+        })
+        .await;
+
+        let op_conn = rusqlite::Connection::open(&h.db_path).unwrap();
+        op_conn
+            .execute_batch(
+                "BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('op_lock', '1', 1);",
+            )
+            .unwrap();
+
+        // 6. 20 pedidos simultâneos travados -> todos < 1 s, nenhum perdido
+        let mut futs = Vec::new();
+        for i in 0..20 {
+            let port = h.api_port;
+            futs.push(tokio::spawn(async move {
+                let body = format!(r#"{{"entityId":"r_conc","entity":"conc_{i}.local","kind":"blocked"}}"#);
+                let t0 = std::time::Instant::now();
+                let resp = raw_http_request(
+                    port,
+                    "POST",
+                    "/api/attempt",
+                    &[("Origin", OFFICIAL_CHROME_ORIGIN)],
+                    Some(&body),
+                )
+                .await
+                .unwrap();
+                (i, t0.elapsed(), resp)
+            }));
+        }
+        let mut results = Vec::new();
+        for f in futs {
+            results.push(f.await.unwrap());
+        }
+        for (i, elapsed, resp) in results {
+            assert_eq!(resp.status, 200, "req {i} failed: {}", resp.body);
+            let j: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            assert_eq!(j["recorded"], true, "req {i} recorded=false: {}", resp.body);
+            assert!(
+                elapsed < Duration::from_secs(1),
+                "concurrent req {i} took {:?} >= 1s",
+                elapsed
+            );
+        }
+
+        // 5 (Passo 1). Mesmo com outra rota gravando e saturando DB_CONN + leituras concorrentes,
+        // /api/ping responde < 200 ms.
+        let mut blockers = Vec::new();
+        for _ in 0..2 {
+            let port = h.api_port;
+            blockers.push(tokio::spawn(async move {
+                let _ = raw_http_request(
+                    port,
+                    "POST",
+                    "/api/emergency-token",
+                    &[("Origin", OFFICIAL_CHROME_ORIGIN)],
+                    Some(r#"{"entityId":"r_conc"}"#),
+                )
+                .await;
+            }));
+        }
+        for _ in 0..4 {
+            let port = h.api_port;
+            blockers.push(tokio::spawn(async move {
+                let _ = raw_http_request(
+                    port,
+                    "GET",
+                    "/api/check?url=https%3A%2F%2Fconc.local%2F",
+                    &[],
+                    None,
+                )
+                .await;
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let t_ping = std::time::Instant::now();
+        let ping_resp = raw_http_request(h.api_port, "GET", "/api/ping", &[], None)
+            .await
+            .expect("/api/ping must succeed under DB contention");
+        let ping_elapsed = t_ping.elapsed();
+        assert_eq!(ping_resp.status, 200);
+        assert!(
+            ping_elapsed < Duration::from_millis(200),
+            "/api/ping took {:?} under DB contention",
+            ping_elapsed
+        );
+
+        op_conn.execute_batch("COMMIT;").unwrap();
+        drop(op_conn);
+        for b in blockers {
+            let _ = b.await;
+        }
+
+        let read_conn = rusqlite::Connection::open(&h.db_path).unwrap();
+        let dl = std::time::Instant::now() + Duration::from_secs(3);
+        let mut count = 0i64;
+        while std::time::Instant::now() < dl {
+            count = read_conn
+                .query_row(
+                    "SELECT COUNT(*) FROM open_attempts WHERE entity LIKE 'conc\\_%' ESCAPE '\\'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if count == 20 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(count, 20, "all 20 concurrent locked attempts must be persisted");
+    });
+}
+
+/// Outro processo segura a escrita: respiro, ficha e status não podem atrasar a decisão de bloqueio,
+/// e ninguém recebe "sucesso" sem ter gravado.
+#[test]
+fn r_db_locked_breath_token_and_status_do_not_delay_check() {
+    rt().block_on(async {
+        for ab_mode in ["OFF", "CHALLENGE"] {
+            let h = ProxyHarness::start_with(&[], &[], || {
+                seed_adult_disabled();
+                seed_site_rule("r_blk", "Blk", "SITE", "blk.local", 1800, true, 0, None);
+                seed_site_rule("r_br", "Br", "SITE", "br.local", 1800, false, 5, None);
+                seed_site_rule("r_new", "New", "SITE", "new.local", 1800, false, 5, None);
+                seed_site_rule("r_tok", "Tok", "SITE", "tok.local", 1800, false, 0, None);
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+                db::get_conn()
+                    .lock()
+                    .execute("INSERT INTO breath_starts (entity_id, started_at_utc) VALUES ('r_br', ?1)", [now - 10])
+                    .unwrap();
+                db::set_config("anti_cheat_mode", ab_mode).unwrap();
+            })
+            .await;
+            let blk = "/api/check?url=https%3A%2F%2Fblk.local%2F";
+            assert_eq!(h.api_json_get(blk).await["blocked"], true);
+
+            let op_conn = rusqlite::Connection::open(&h.db_path).unwrap();
+            op_conn
+                .execute_batch("BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('op_lock', '1', 1);")
+                .unwrap();
+
+            let api_port = h.api_port;
+            let mut slow = Vec::new();
+            for (method, path, body) in [
+                ("GET", "/api/status?browser=chrome&ver=1.0&reporter=chrome", None),
+                ("POST", "/api/breath/start", Some(r#"{"entityId":"r_new"}"#)),
+                ("POST", "/api/breath/complete", Some(r#"{"entityId":"r_br","entity":"br.local"}"#)),
+                ("POST", "/api/emergency-token", Some(r#"{"entityId":"r_tok"}"#)),
+            ] {
+                let writer = tokio::spawn(async move {
+                    let origin = [("Origin", OFFICIAL_CHROME_ORIGIN)];
+                    raw_http_request(api_port, method, path, &origin, body).await
+                });
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                for _ in 0..3 {
+                    let t0 = std::time::Instant::now();
+                    let chk = raw_http_request(api_port, "GET", blk, &[], None).await;
+                    let took = t0.elapsed();
+                    eprintln!("[db-lock-measure] mode={ab_mode} {path} -> check={took:?} ok={}", chk.is_ok());
+                    let blocked = chk.is_ok_and(|r| r.body.contains(r#""blocked":true"#));
+                    if took >= Duration::from_millis(500) || !blocked {
+                        slow.push(format!("{path}: {took:?} blocked={blocked}"));
+                    }
+                }
+                let resp = writer.await.unwrap();
+                if path != "/api/status?browser=chrome&ver=1.0&reporter=chrome" {
+                    if let Ok(r) = resp {
+                        let j: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+                        assert_eq!(j["success"], false, "mode={ab_mode} {path}: sucesso sem gravar: {j}");
+                    }
+                }
+            }
+            assert!(slow.is_empty(), "mode={ab_mode} check lento ou errado: {slow:?}");
+
+            op_conn.execute_batch("ROLLBACK;").unwrap();
+            drop(op_conn);
+            for (path, body) in [
+                ("/api/breath/complete", r#"{"entityId":"r_br","entity":"br.local"}"#),
+                ("/api/emergency-token", r#"{"entityId":"r_tok"}"#),
+            ] {
+                let (_, j) = h.api_json_post(path, Some(OFFICIAL_CHROME_ORIGIN), body).await;
+                assert_eq!(j["success"], true, "mode={ab_mode} {path} depois da trava: {j}");
+                let (_, j) = h.api_json_post(path, Some(OFFICIAL_CHROME_ORIGIN), body).await;
+                assert_eq!(j["success"], false, "mode={ab_mode} {path} não pode valer 2x: {j}");
+            }
+        }
+    });
+}
+
+/// Duas regras no mesmo site: vale a mais restritiva em /api/check, no proxy, no heartbeat e em /blocked,
+/// qualquer que seja a ordem dos nomes.
+#[test]
+fn v_two_rules_same_site_strictest_wins_everywhere() {
+    rt().block_on(async {
+        let h = ProxyHarness::start_with(&["dupblk.local", "dupbr.local", "duptitle.local"], &[], || {
+            seed_adult_disabled();
+            seed_site_rule("r_a_free", "A Livre", "SITE", "dupblk.local", 1800, false, 0, None);
+            seed_site_rule("r_z_blk", "Z Bloqueada", "SITE", "dupblk2.local", 1800, true, 0, None);
+            seed_site_rule("r_a_plain", "A Simples", "SITE", "dupbr.local", 600, false, 0, None);
+            seed_site_rule("r_z_br", "Z Respiro", "SITE", "dupbr2.local", 1800, false, 10, None);
+            // Salvar o repetido é recusado; ele chega por sincronização, regra do responsável ou dado antigo.
+            db::get_conn()
+                .lock()
+                .execute_batch(
+                    "UPDATE rules SET pattern = 'dupblk.local' WHERE entity_id = 'r_z_blk';
+                     UPDATE rules SET pattern = 'dupbr.local' WHERE entity_id = 'r_z_br';",
+                )
+                .unwrap();
+            seed_site_rule("r_a_title", "A Titulo", "SITE", "duptitle.local", 1800, false, 0, None);
+            seed_site_rule("r_z_kw", "Z Palavra", "KEYWORD", "palavraproibida", 1800, true, 0, None);
+        })
+        .await;
+
+        let j = h.api_json_get("/api/check?url=https%3A%2F%2Fdupblk.local%2F").await;
+        assert_eq!((&j["blocked"], &j["entityId"]), (&true.into(), &"r_z_blk".into()), "{j}");
+        assert_eq!(h.proxy_https_get("dupblk.local", "/").await.unwrap().status, 302);
+        let page = h.api_request("GET", "/blocked?url=https%3A%2F%2Fdupblk.local%2F", &[], None).await.unwrap().body;
+        assert!(page.contains("Z Bloqueada"), "/blocked tem de citar a regra que bloqueia");
+        // Com `entity` na URL vale a regra indicada.
+        let page = h
+            .api_request("GET", "/blocked?entity=r_a_free&url=https%3A%2F%2Fdupblk.local%2F", &[], None)
+            .await
+            .unwrap()
+            .body;
+        assert!(page.contains("A Livre") && !page.contains("Z Bloqueada"));
+
+        let j = h.api_json_get("/api/check?url=https%3A%2F%2Fdupbr.local%2F").await;
+        assert_eq!((&j["requiresBreath"], &j["entityId"]), (&true.into(), &"r_z_br".into()), "{j}");
+        let p = h.proxy_https_get("dupbr.local", "/").await.unwrap();
+        assert_eq!(p.status, 302);
+        assert!(p.header("location").unwrap_or("").contains("/breath?entity=r_z_br"));
+
+        let j = h
+            .api_json_get("/api/check?url=https%3A%2F%2Fduptitle.local%2F&title=tem%20palavraproibida%20aqui")
+            .await;
+        assert_eq!((&j["blocked"], &j["entityId"]), (&true.into(), &"r_z_kw".into()), "{j}");
+
+        // Página já aberta pelo proxy: o título muda e o heartbeat tem de mandar para /blocked.
+        let mut tls = h.proxy_https_connect_tunnel("duptitle.local", true, true).await.unwrap();
+        let body = r#"{"url":"https://duptitle.local/","title":"tem palavraproibida aqui"}"#;
+        let req = format!(
+            "POST /__chronos_api__/heartbeat HTTP/1.1\r\nHost: duptitle.local\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        tls.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), tls.read_to_end(&mut raw)).await.unwrap().unwrap();
+        let j: serde_json::Value = serde_json::from_str(&parse_http_response(&raw).unwrap().body).unwrap();
+        assert_eq!((&j["blocked"], &j["entityId"]), (&true.into(), &"r_z_kw".into()), "{j}");
     });
 }

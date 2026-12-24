@@ -31,11 +31,13 @@ class UnknownBrowserDetector(
     private val cache = ConcurrentHashMap<String, CacheEntry>()
 
     fun isUnknownBrowser(packageName: String?): Boolean {
-        val pkg = packageName?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        val realPkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val pkg = realPkg.lowercase()
         if (pkg == ownPackageName.trim().lowercase()) return false
         if (BrowserUrlExtractor.isBrowserPackage(pkg)) return false
 
-        val versionCode = gateway.getPackageVersionCode(pkg)
+        // PackageManager is case-sensitive (UC Browser is `com.UCMobile.intl`).
+        val versionCode = gateway.getPackageVersionCode(realPkg) ?: gateway.getPackageVersionCode(pkg)
         if (versionCode == null) {
             cache.remove(pkg)
             return false
@@ -187,10 +189,11 @@ object UnknownBrowserPolicy {
         detector: UnknownBrowserDetector
     ): Boolean {
         if (!antiCheatActive && !parentalModeActive) return false
-        val pkg = packageName?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        val realPkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val pkg = realPkg.lowercase()
         if (pkg == ownPackageName.trim().lowercase()) return false
         if (BrowserUrlExtractor.isBrowserPackage(pkg)) return false
         if (allowedPackages.any { it.trim().lowercase() == pkg }) return false
-        return detector.isUnknownBrowser(pkg)
+        return detector.isUnknownBrowser(realPkg)
     }
 }

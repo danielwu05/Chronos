@@ -6,7 +6,11 @@ import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import java.io.FileInputStream
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -14,6 +18,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Local DNS-only VpnService that intercepts only queries directed to its virtual DNS
@@ -24,6 +29,7 @@ import java.util.concurrent.Executors
 class ChronosDnsVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
+    private var packetSource: VpnPacketSource? = null
     private var readerThread: Thread? = null
     private var queryExecutor: ExecutorService? = null
     private val writeLock = Any()
@@ -93,6 +99,8 @@ class ChronosDnsVpnService : VpnService() {
         }
 
         tunInterface = pfd
+        val source = OsTunPacketSource(pfd.fileDescriptor)
+        packetSource = source
         active = true
         isRunning = true
 
@@ -100,7 +108,7 @@ class ChronosDnsVpnService : VpnService() {
         queryExecutor = executor
 
         val thread = Thread({
-            runPacketLoop(pfd, executor)
+            runPacketLoop(pfd, source, executor)
         }, "ChronosDnsVpnLoop")
         thread.isDaemon = true
         readerThread = thread
@@ -111,16 +119,33 @@ class ChronosDnsVpnService : VpnService() {
     private fun stopVpn() {
         active = false
         isRunning = false
+        val sourceToClose = packetSource
+        packetSource = null
+        try {
+            sourceToClose?.wakeUp()
+        } catch (_: Throwable) {
+        }
         try {
             tunInterface?.close()
         } catch (_: Throwable) {
         }
         tunInterface = null
+        val threadToJoin = readerThread
+        readerThread = null
         try {
-            readerThread?.interrupt()
+            threadToJoin?.interrupt()
         } catch (_: Throwable) {
         }
-        readerThread = null
+        if (threadToJoin != null && threadToJoin !== Thread.currentThread()) {
+            try {
+                threadToJoin.join(1500)
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            sourceToClose?.close()
+        } catch (_: Throwable) {
+        }
         try {
             queryExecutor?.shutdownNow()
         } catch (_: Throwable) {
@@ -128,27 +153,147 @@ class ChronosDnsVpnService : VpnService() {
         queryExecutor = null
     }
 
-    private fun runPacketLoop(pfd: ParcelFileDescriptor, executor: ExecutorService) {
-        val input = FileInputStream(pfd.fileDescriptor)
+    private fun runPacketLoop(
+        pfd: ParcelFileDescriptor,
+        source: VpnPacketSource,
+        executor: ExecutorService,
+    ) {
         val output = FileOutputStream(pfd.fileDescriptor)
-        val buffer = ByteArray(MAX_PACKET_SIZE)
-
-        while (active && !Thread.currentThread().isInterrupted) {
-            val length = try {
-                input.read(buffer)
-            } catch (_: Throwable) {
-                break
-            }
-            if (length < 0) break
-            if (length == 0) continue
-
-            val udpPacket = DnsPacketFilter.parseUdpIpv4Packet(buffer, length) ?: continue
-            try {
-                executor.execute {
+        try {
+            DnsVpnPacketLoop.run(
+                source = source,
+                isActive = { active },
+                executor = executor,
+                onPacket = { udpPacket ->
                     handleDnsQuery(udpPacket, output)
+                },
+                onUnexpectedStop = {
+                    if (active) {
+                        stopVpn()
+                        stopSelf()
+                    }
+                },
+            )
+        } finally {
+            try {
+                source.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private class OsTunPacketSource(
+        private val tunFd: FileDescriptor,
+    ) : VpnPacketSource {
+        private val wakeReadFd: FileDescriptor?
+        private val wakeWriteFd: FileDescriptor?
+        private val closed = AtomicBoolean(false)
+
+        init {
+            val pipe = try {
+                Os.pipe()
+            } catch (_: Throwable) {
+                null
+            }
+            wakeReadFd = pipe?.getOrNull(0)
+            wakeWriteFd = pipe?.getOrNull(1)
+        }
+
+        override fun poll(timeoutMs: Int): ReadPollStatus {
+            if (closed.get()) return ReadPollStatus.FATAL_ERROR
+            val pollFds = if (wakeReadFd != null) {
+                arrayOf(
+                    StructPollfd().apply {
+                        fd = tunFd
+                        events = OsConstants.POLLIN.toShort()
+                    },
+                    StructPollfd().apply {
+                        fd = wakeReadFd
+                        events = OsConstants.POLLIN.toShort()
+                    },
+                )
+            } else {
+                arrayOf(
+                    StructPollfd().apply {
+                        fd = tunFd
+                        events = OsConstants.POLLIN.toShort()
+                    },
+                )
+            }
+
+            val readyCount = try {
+                Os.poll(pollFds, timeoutMs)
+            } catch (e: ErrnoException) {
+                return if (e.errno == OsConstants.EINTR || e.errno == OsConstants.EAGAIN) {
+                    ReadPollStatus.TRANSIENT_ERROR
+                } else {
+                    ReadPollStatus.FATAL_ERROR
                 }
             } catch (_: Throwable) {
-                if (!active) break
+                return ReadPollStatus.FATAL_ERROR
+            }
+
+            if (readyCount == 0) return ReadPollStatus.TIMEOUT
+
+            if (pollFds.size > 1 && (pollFds[1].revents.toInt() and OsConstants.POLLIN) != 0) {
+                return ReadPollStatus.TIMEOUT
+            }
+
+            val revents = pollFds[0].revents.toInt()
+            if ((revents and OsConstants.POLLNVAL) != 0) {
+                return ReadPollStatus.FATAL_ERROR
+            }
+            if ((revents and OsConstants.POLLIN) != 0) {
+                return ReadPollStatus.READY
+            }
+            if ((revents and (OsConstants.POLLERR or OsConstants.POLLHUP)) != 0) {
+                return ReadPollStatus.FATAL_ERROR
+            }
+            return ReadPollStatus.TIMEOUT
+        }
+
+        override fun read(buffer: ByteArray): ReadResult {
+            if (closed.get()) return ReadResult.FatalError(OsConstants.EBADF)
+            return try {
+                val n = Os.read(tunFd, buffer, 0, buffer.size)
+                when {
+                    n > 0 -> ReadResult.Data(n)
+                    n == 0 -> ReadResult.Empty
+                    else -> ReadResult.Eof
+                }
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EINTR || e.errno == OsConstants.EAGAIN) {
+                    ReadResult.TransientError
+                } else {
+                    ReadResult.FatalError(e.errno, e)
+                }
+            } catch (t: Throwable) {
+                ReadResult.FatalError(null, t)
+            }
+        }
+
+        override fun wakeUp() {
+            val fd = wakeWriteFd ?: return
+            if (closed.get()) return
+            try {
+                Os.write(fd, byteArrayOf(1), 0, 1)
+            } catch (_: Throwable) {
+            }
+        }
+
+        override fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            wakeReadFd?.let {
+                try {
+                    Os.close(it)
+                } catch (_: Throwable) {
+                }
+            }
+            wakeWriteFd?.let {
+                try {
+                    Os.close(it)
+                } catch (_: Throwable) {
+                }
             }
         }
     }

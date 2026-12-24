@@ -1893,13 +1893,43 @@ pub fn complete_breath(entity_id: &str, entity: Option<&str>) -> Result<i64, Str
     complete_breath_at(entity_id, entity, crate::trusted_time::now_secs())
 }
 
+fn clear_breath_start_checked(entity_id: &str) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        let conn_mutex = crate::db::try_get_conn()
+            .ok_or_else(|| "Banco de dados não inicializado.".to_string())?;
+        let outcome = {
+            let Some(conn) = conn_mutex.try_lock_for(Duration::from_millis(50)) else {
+                if Instant::now() >= deadline {
+                    return Err(crate::attempts::DB_BUSY_MESSAGE.to_string());
+                }
+                std::thread::sleep(crate::attempts::BUSY_RETRY_SLEEP);
+                continue;
+            };
+            let _bt = crate::attempts::BusyTimeoutGuard::new(&conn, 0);
+            conn.execute(
+                "DELETE FROM breath_starts WHERE LOWER(entity_id) = LOWER(?1)",
+                [entity_id],
+            )
+        };
+        match outcome {
+            Ok(_) => return Ok(()),
+            Err(e) if !crate::attempts::is_sqlite_busy(&e) => return Err(e.to_string()),
+            Err(_) if Instant::now() >= deadline => {
+                return Err(crate::attempts::DB_BUSY_MESSAGE.to_string());
+            }
+            Err(_) => std::thread::sleep(crate::attempts::BUSY_RETRY_SLEEP),
+        }
+    }
+}
+
 pub fn give_up_breath(entity_id: &str, entity: Option<&str>, address: &str) -> Result<(), String> {
     let clean_rule = entity_id.trim();
     if clean_rule.is_empty() {
         return Err("Entidade inválida.".to_string());
     }
     let clean_entity = entity.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(clean_rule);
-    crate::attempts::clear_breath_start(clean_rule);
+    clear_breath_start_checked(clean_rule)?;
     crate::engine::close_breath_target(clean_rule, address);
     let _ = crate::attempts::record_attempt(clean_entity, clean_rule, crate::attempts::ATTEMPT_KIND_GAVE_UP);
     clear_breath_prompt_cooldown(clean_rule);
@@ -5481,5 +5511,79 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn db_lock_give_up_breath_fails_fast_and_never_leaves_breath_valid() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Banco nao inicializado: falha rapida e clara.
+        {
+            let _absent = crate::db::DbAbsentGuard::new();
+            let t0 = Instant::now();
+            let res = give_up_breath("r_gu", None, "");
+            assert!(res.is_err(), "sem banco nao pode dar ok");
+            assert!(t0.elapsed() < Duration::from_millis(100));
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db_file = std::env::temp_dir().join(format!("chronos_giveup_lock_{nanos}.db"));
+        let _ = std::fs::remove_file(&db_file);
+        crate::db::init_db(db_file.to_str().unwrap()).unwrap();
+
+        crate::engine::save_rule("r_gu", "Respiro", 1800, "SELF_CONTROL", "SITE", "breath.example", None, None).unwrap();
+        crate::engine::set_rule_breath_seconds("r_gu", 5).unwrap();
+        let t0 = 1_750_000_000;
+        crate::attempts::record_breath_start_at("r_gu", t0).unwrap();
+
+        let ext = rusqlite::Connection::open(&db_file).unwrap();
+        ext.execute_batch(
+            "BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('ext_lock', '1', 1);",
+        )
+        .unwrap();
+
+        let (hold, (elapsed, res)) = crate::attempts::lock_probe::max_conn_wait_while(|| {
+            let s = Instant::now();
+            let r = give_up_breath("r_gu", None, "");
+            (s.elapsed(), r)
+        });
+        assert!(hold < Duration::from_millis(500), "segurou conexao por {hold:?}");
+        assert!(elapsed < Duration::from_millis(500), "give_up_breath demorou {elapsed:?}");
+        assert_eq!(res, Err(crate::attempts::DB_BUSY_MESSAGE.to_string()));
+        crate::attempts::lock_probe::assert_busy_timeout_restored();
+
+        // Solta apos 6 s e confirma que desistir agora limpa o inicio e registra uma vez.
+        std::thread::sleep(Duration::from_secs(6));
+        ext.execute_batch("ROLLBACK;").unwrap();
+        drop(ext);
+
+        give_up_breath("r_gu", None, "").unwrap();
+        let starts: i64 = crate::db::get_conn()
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM breath_starts WHERE LOWER(entity_id) = 'r_gu'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(starts, 0, "desistir nao pode deixar inicio de respiro valendo");
+        assert!(
+            crate::attempts::complete_breath_at("r_gu", t0 + 6).is_err(),
+            "respiro desistido nao pode concluir depois"
+        );
+        let gave_up_rows: i64 = crate::db::get_conn()
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM open_attempts WHERE rule_id = 'r_gu' AND kind = 'gave_up'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gave_up_rows, 1);
+        crate::attempts::lock_probe::assert_busy_timeout_restored();
+        let _ = std::fs::remove_file(db_file);
     }
 }

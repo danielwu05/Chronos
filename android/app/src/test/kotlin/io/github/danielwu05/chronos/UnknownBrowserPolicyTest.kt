@@ -327,4 +327,41 @@ class UnknownBrowserPolicyTest {
             )
         )
     }
+
+    /** O PackageManager diferencia maiúsculas: o UC Browser real é `com.UCMobile.intl`. */
+    @Test
+    fun `browser whose real package has uppercase letters is blocked`() {
+        val gateway = FakePackageGateway().apply {
+            versionCodes["com.UCMobile.intl"] = 5L
+            versionCodes["com.Example.Browser"] = 5L
+            // O gateway real devolve os nomes em minúsculas.
+            browsableHttpPackages.add("com.example.browser")
+            appBrowserCategoryPackages.add("com.example.browser")
+        }
+        val detector = newDetector(gateway)
+        for (pkg in listOf("com.UCMobile.intl", "com.Example.Browser")) {
+            assertTrue(
+                pkg,
+                UnknownBrowserPolicy.shouldBlockUnknownBrowser(
+                    packageName = pkg,
+                    antiCheatActive = true,
+                    parentalModeActive = false,
+                    allowedPackages = emptySet(),
+                    ownPackageName = "io.github.danielwu05.chronos",
+                    detector = detector
+                )
+            )
+        }
+        // Liberado pelo usuário: segue liberado, sem depender de maiúsculas.
+        assertFalse(
+            UnknownBrowserPolicy.shouldBlockUnknownBrowser(
+                packageName = "com.UCMobile.intl",
+                antiCheatActive = true,
+                parentalModeActive = false,
+                allowedPackages = setOf("com.ucmobile.intl"),
+                ownPackageName = "io.github.danielwu05.chronos",
+                detector = detector
+            )
+        )
+    }
 }

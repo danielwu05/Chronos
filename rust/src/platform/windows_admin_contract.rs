@@ -58,6 +58,9 @@ pub const BUILTIN_GUEST_RID: u32 = 501;
 pub const BUILTIN_DEFAULT_ACCOUNT_RID: u32 = 503;
 pub const BUILTIN_WDAG_RID: u32 = 504;
 
+pub const SID_SYSTEM: &str = "S-1-5-18";
+pub const SID_ADMINISTRATORS: &str = "S-1-5-32-544";
+
 pub const SILENT_UPDATE_ARGS: &[&str] = &[
     "/VERYSILENT",
     "/SUPPRESSMSGBOXES",
@@ -187,6 +190,22 @@ pub trait WinAdminSystem: Send + Sync {
 
     fn enforce_system_only_file_acl(&self, _path: &Path) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Gives `path` to Administrators and closes it to SYSTEM/Administrators (owner first: whoever created a folder can
+    /// always change its permissions back). For a folder, also what is created inside.
+    fn secure_system_path(&self, _path: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Creates `path` already closed, so nobody can open it before `secure_system_path`.
+    fn create_system_dir(&self, path: &Path) -> std::io::Result<()> {
+        std::fs::create_dir(path)
+    }
+
+    /// SID of the owner of an open file.
+    fn file_owner_sid(&self, _path: &Path, _file: &std::fs::File) -> Result<String, String> {
+        Ok(SID_SYSTEM.to_string())
     }
 
     fn is_parental_child_mode(&self) -> bool {
@@ -355,10 +374,88 @@ fn uac_state_path(store_dir: &Path) -> PathBuf {
     contract_system_dir(store_dir).join("uac.json")
 }
 
-fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("falha ao criar diretório {}: {e}", parent.display()))?;
+// Contract files decide who becomes administrator, and users can create files under %ProgramData%. So the folders belong
+// to the system, and a file only counts when SYSTEM/Administrators own it (nobody else can give a file to them).
+
+fn is_trusted_owner(sid: &str) -> bool {
+    sid == SID_SYSTEM || sid == SID_ADMINISTRATORS
+}
+
+/// Moves something the service did not write out of the way (kept as evidence) and records it once.
+fn quarantine(sys: &dyn WinAdminSystem, path: &Path) {
+    static LOGGED: parking_lot::Mutex<BTreeSet<PathBuf>> = parking_lot::Mutex::new(BTreeSet::new());
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let target = (0..1000)
+        .map(|n| path.with_file_name(if n == 0 { format!("{name}.untrusted") } else { format!("{name}.untrusted{n}") }))
+        .find(|t| t.symlink_metadata().is_err());
+    let moved = target.is_some_and(|t| std::fs::rename(path, t).is_ok());
+    if moved || LOGGED.lock().insert(path.to_path_buf()) {
+        crate::vault::log_tamper_to(
+            &contract_tamper_log_path(&sys.store_dir()),
+            sys.trusted_now_secs(""),
+            "contract_state_untrusted",
+            &format!("path={} moved={moved}", path.display()),
+        );
+    }
+}
+
+/// Text of a contract file, or `None` when it does not exist or is not trusted. A passing error (file in use) is `Err`,
+/// never "no contract": that would give admin back.
+fn read_trusted(sys: &dyn WinAdminSystem, path: &Path) -> Result<Option<String>, String> {
+    use std::io::{ErrorKind, Read};
+    let fail = |e: String| format!("falha ao ler {}: {e}", path.display());
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(fail(e.to_string())),
+        Ok(meta) if !meta.is_file() => {
+            quarantine(sys, path);
+            return Ok(None);
+        }
+        Ok(_) => {}
+    }
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        // The service never writes a file that it cannot open itself.
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            quarantine(sys, path);
+            return Ok(None);
+        }
+        Err(e) => return Err(fail(e.to_string())),
+    };
+    if !is_trusted_owner(&sys.file_owner_sid(path, &file).map_err(fail)?) {
+        drop(file);
+        quarantine(sys, path);
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| fail(e.to_string()))?;
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Takes over one contract folder. Links and files in its place are moved away, not followed.
+fn secure_state_dir(sys: &dyn WinAdminSystem, dir: &Path, create: bool) -> Result<(), String> {
+    match dir.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => quarantine(sys, dir),
+        Err(_) if !create => return Ok(()),
+        Err(_) => {}
+    }
+    if create {
+        std::fs::create_dir_all(dir).map_err(|e| format!("falha ao criar diretório {}: {e}", dir.display()))?;
+    }
+    if dir.is_dir() {
+        sys.secure_system_path(dir)?;
+    }
+    Ok(())
+}
+
+fn write_state<T: Serialize>(sys: &dyn WinAdminSystem, path: &Path, value: &T) -> Result<(), String> {
+    use std::io::Write;
+    let root = contract_dir(&sys.store_dir());
+    secure_state_dir(sys, &root, true)?;
+    if let Some(parent) = path.parent().filter(|p| *p != root) {
+        secure_state_dir(sys, parent, true)?;
     }
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| format!("falha ao serializar {}: {e}", path.display()))?;
@@ -367,13 +464,22 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String>
         .and_then(|n| n.to_str())
         .unwrap_or("state.json");
     let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, &bytes)
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(&bytes))
         .map_err(|e| format!("falha ao gravar arquivo temporário {}: {e}", tmp.display()))?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    // An elevated administrator (CLI) would own the file personally, and the service would refuse it later.
+    let done = sys.secure_system_path(&tmp).and_then(|()| {
+        read_trusted(sys, path)?; // moves a planted file away instead of overwriting it
+        std::fs::rename(&tmp, path).map_err(|e| format!("falha ao mover para {}: {e}", path.display()))
+    });
+    if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("falha ao mover para {}: {e}", path.display()));
     }
-    Ok(())
+    done
 }
 
 fn leaf_username(account: &str) -> &str {
@@ -462,11 +568,15 @@ pub(crate) fn resolve_contract_user(
     }
 }
 
+/// Local accounts are judged by RID, which nobody can choose. Names only decide for members that are not local accounts
+/// (domain groups): otherwise a human admin called "Administrator" or "Convidado" would escape the contract.
+fn local_user<'a>(member: &str, users: &'a [WinLocalUser]) -> Option<&'a WinLocalUser> {
+    users.iter().find(|u| accounts_match(member, &u.username))
+}
+
 fn is_builtin_admin_name(member: &str, users: &[WinLocalUser]) -> bool {
-    if let Some(builtin) = users.iter().find(|u| u.rid == BUILTIN_ADMIN_RID) {
-        if accounts_match(member, &builtin.username) {
-            return true;
-        }
+    if let Some(user) = local_user(member, users) {
+        return user.rid == BUILTIN_ADMIN_RID;
     }
     let leaf = leaf_username(member);
     leaf.eq_ignore_ascii_case("Administrator") || leaf.eq_ignore_ascii_case("Administrador")
@@ -476,28 +586,18 @@ fn is_non_human_builtin_user(user: &WinLocalUser) -> bool {
     matches!(
         user.rid,
         BUILTIN_ADMIN_RID | BUILTIN_GUEST_RID | BUILTIN_DEFAULT_ACCOUNT_RID | BUILTIN_WDAG_RID
-    ) || user.username.eq_ignore_ascii_case("Guest")
-        || user.username.eq_ignore_ascii_case("Convidado")
-        || user.username.eq_ignore_ascii_case("DefaultAccount")
-        || user.username.eq_ignore_ascii_case("WDAGUtilityAccount")
+    )
 }
 
 fn is_non_human_group_member(member: &str, users: &[WinLocalUser]) -> bool {
-    if is_builtin_admin_name(member, users) {
-        return true;
+    if let Some(user) = local_user(member, users) {
+        return is_non_human_builtin_user(user);
     }
     let leaf = leaf_username(member);
-    if leaf.eq_ignore_ascii_case("Domain Admins")
+    is_builtin_admin_name(member, users)
+        || leaf.eq_ignore_ascii_case("Domain Admins")
         || leaf.eq_ignore_ascii_case("Enterprise Admins")
         || leaf.eq_ignore_ascii_case("SYSTEM")
-        || leaf.eq_ignore_ascii_case("Administrator")
-        || leaf.eq_ignore_ascii_case("Administrador")
-    {
-        return true;
-    }
-    users
-        .iter()
-        .any(|u| is_non_human_builtin_user(u) && accounts_match(member, &u.username))
 }
 
 fn matching_admin_members(members: &[String], account: &str) -> Vec<String> {
@@ -510,65 +610,67 @@ fn matching_admin_members(members: &[String], account: &str) -> Vec<String> {
     out
 }
 
-fn read_all_contract_states(store_dir: &Path) -> Vec<(PathBuf, WinContractState)> {
-    let dir = contract_users_dir(store_dir);
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+/// Trusted `*suffix` files of a contract folder that parse as `T`.
+fn read_state_files<T: serde::de::DeserializeOwned>(
+    sys: &dyn WinAdminSystem,
+    dir: &Path,
+    prefix: &str,
+    suffix: &str,
+) -> Result<Vec<(PathBuf, T)>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("falha ao ler {}: {e}", dir.display())),
     };
     let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_state = path
+    for entry in entries {
+        let path = entry.map_err(|e| format!("falha ao ler {}: {e}", dir.display()))?.path();
+        let ours = path
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(".state.json") && !n.starts_with('.'));
-        if !is_state {
+            .is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix) && !n.starts_with('.'));
+        if !ours {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(state) = serde_json::from_str::<WinContractState>(&text) {
-                out.push((path, state));
-            }
+        if let Some(value) = read_trusted(sys, &path)?.and_then(|text| serde_json::from_str(&text).ok()) {
+            out.push((path, value));
         }
     }
+    Ok(out)
+}
+
+fn read_all_contract_states(
+    sys: &dyn WinAdminSystem,
+    store_dir: &Path,
+) -> Result<Vec<(PathBuf, WinContractState)>, String> {
+    let mut out: Vec<(PathBuf, WinContractState)> =
+        read_state_files(sys, &contract_users_dir(store_dir), "", ".state.json")?;
     out.sort_by(|a, b| a.1.user.cmp(&b.1.user));
-    out
+    Ok(out)
 }
 
-fn read_user_contract_state(store_dir: &Path, user: &str) -> Option<(PathBuf, WinContractState)> {
+fn read_user_contract_state(
+    sys: &dyn WinAdminSystem,
+    store_dir: &Path,
+    user: &str,
+) -> Result<Option<(PathBuf, WinContractState)>, String> {
     let exact = user_state_path(store_dir, user);
-    if let Ok(text) = std::fs::read_to_string(&exact) {
-        if let Ok(st) = serde_json::from_str::<WinContractState>(&text) {
-            return Some((exact, st));
-        }
+    if let Some(st) = read_trusted(sys, &exact)?.and_then(|text| serde_json::from_str(&text).ok()) {
+        return Ok(Some((exact, st)));
     }
-    read_all_contract_states(store_dir)
+    Ok(read_all_contract_states(sys, store_dir)?
         .into_iter()
-        .find(|(_, st)| accounts_match(&st.user, user))
+        .find(|(_, st)| accounts_match(&st.user, user)))
 }
 
-fn read_saved_system_accounts(store_dir: &Path) -> Vec<(PathBuf, SavedSystemAccount)> {
-    let dir = contract_system_dir(store_dir);
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !name.starts_with("acc_") || !name.ends_with(".json") {
-            continue;
-        }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(acc) = serde_json::from_str::<SavedSystemAccount>(&text) {
-                out.push((path, acc));
-            }
-        }
-    }
+fn read_saved_system_accounts(
+    sys: &dyn WinAdminSystem,
+    store_dir: &Path,
+) -> Result<Vec<(PathBuf, SavedSystemAccount)>, String> {
+    let mut out: Vec<(PathBuf, SavedSystemAccount)> =
+        read_state_files(sys, &contract_system_dir(store_dir), "acc_", ".json")?;
     out.sort_by(|a, b| a.1.key.cmp(&b.1.key));
-    out
+    Ok(out)
 }
 
 fn parse_contract_mode(raw: &str) -> Option<ContractMode> {
@@ -579,12 +681,16 @@ fn parse_contract_mode(raw: &str) -> Option<ContractMode> {
     }
 }
 
-fn any_self_control_active(store_dir: &Path, skip_user: Option<&str>) -> bool {
-    read_all_contract_states(store_dir).into_iter().any(|(_, st)| {
+fn any_self_control_active(
+    sys: &dyn WinAdminSystem,
+    store_dir: &Path,
+    skip_user: Option<&str>,
+) -> Result<bool, String> {
+    Ok(read_all_contract_states(sys, store_dir)?.into_iter().any(|(_, st)| {
         let is_sc = parse_contract_mode(&st.mode) == Some(ContractMode::SelfControl);
         let skipped = skip_user.is_some_and(|u| accounts_match(&st.user, u));
         is_sc && !skipped
-    })
+    }))
 }
 
 fn has_other_admin_account(sys: &dyn WinAdminSystem, skip_user: &str) -> Result<bool, String> {
@@ -607,8 +713,8 @@ fn collect_other_human_admin_targets(
 ) -> Result<Vec<(String, Vec<String>)>, String> {
     let users = sys.list_local_users()?;
     let members = sys.list_administrators_members()?;
-    let active_states = read_all_contract_states(store_dir);
-    let existing_saved = read_saved_system_accounts(store_dir);
+    let active_states = read_all_contract_states(sys, store_dir)?;
+    let existing_saved = read_saved_system_accounts(sys, store_dir)?;
 
     let mut keys: Vec<String> = Vec::new();
     let mut push_key = |candidate: &str| {
@@ -683,7 +789,7 @@ fn enforce_system_wide(
 ) -> Result<(Vec<(String, Vec<String>)>, Vec<String>), String> {
     let users = sys.list_local_users()?;
     let members = sys.list_administrators_members()?;
-    let active_states = read_all_contract_states(store_dir);
+    let active_states = read_all_contract_states(sys, store_dir)?;
     let mut newly_removed_users = Vec::new();
     let mut saved_list = Vec::new();
 
@@ -716,7 +822,7 @@ fn enforce_system_wide(
         push_key(m);
     }
 
-    let existing_saved = read_saved_system_accounts(store_dir);
+    let existing_saved = read_saved_system_accounts(sys, store_dir)?;
     let mut prepared_targets = Vec::with_capacity(candidate_keys.len());
     for key in candidate_keys {
         let acc_path = existing_saved
@@ -731,9 +837,9 @@ fn enforce_system_wide(
 
     // 1. Save & disable built-in Administrator (RID 500) BEFORE changing.
     let builtin_path = builtin_admin_state_path(store_dir);
-    if !builtin_path.is_file() {
+    if read_trusted(sys, &builtin_path)?.is_none() {
         let was_disabled = sys.is_builtin_admin_disabled()?;
-        atomic_write_json(&builtin_path, &SavedBuiltinAdminState { was_disabled })?;
+        write_state(sys, &builtin_path, &SavedBuiltinAdminState { was_disabled })?;
     }
     if !sys.is_builtin_admin_disabled()? {
         sys.set_builtin_admin_disabled(true)?;
@@ -741,9 +847,10 @@ fn enforce_system_wide(
 
     // 2. Save & enforce UAC ConsentPromptBehaviorUser = 0 BEFORE changing.
     let uac_path = uac_state_path(store_dir);
-    if !uac_path.is_file() {
+    if read_trusted(sys, &uac_path)?.is_none() {
         let prev = sys.reg_get_dword(UAC_POLICY_SUBKEY, UAC_CONSENT_PROMPT_BEHAVIOR_USER)?;
-        atomic_write_json(
+        write_state(
+            sys,
             &uac_path,
             &SavedUacState {
                 previous_consent_prompt_behavior_user: prev,
@@ -757,9 +864,7 @@ fn enforce_system_wide(
     // 3. Save & remove every other local human account (including Microsoft accounts) from Administrators.
     for (key, acc_path, current_matches, added_to_users) in prepared_targets {
         // Save original membership BEFORE mutating; never overwrite if already saved!
-        let saved_acc = if acc_path.is_file() {
-            let txt = std::fs::read_to_string(&acc_path)
-                .map_err(|e| format!("falha ao ler {}: {e}", acc_path.display()))?;
+        let saved_acc = if let Some(txt) = read_trusted(sys, &acc_path)? {
             serde_json::from_str::<SavedSystemAccount>(&txt)
                 .map_err(|e| format!("estado corrompido em {}: {e}", acc_path.display()))?
         } else {
@@ -768,7 +873,7 @@ fn enforce_system_wide(
                 member_names: current_matches.clone(),
                 added_to_users_members: added_to_users,
             };
-            atomic_write_json(&acc_path, &rec)?;
+            write_state(sys, &acc_path, &rec)?;
             rec
         };
 
@@ -790,7 +895,7 @@ fn restore_system_wide(sys: &dyn WinAdminSystem, store_dir: &Path) -> Result<(),
 
     // 1. Restore saved human accounts to Administrators first, then undo Users additions
     // only for accounts the contract itself added; delete each file ONLY AFTER restoring.
-    for (path, acc) in read_saved_system_accounts(store_dir) {
+    for (path, acc) in read_saved_system_accounts(sys, store_dir)? {
         for member in &acc.member_names {
             sys.add_to_administrators(member)?;
         }
@@ -803,9 +908,7 @@ fn restore_system_wide(sys: &dyn WinAdminSystem, store_dir: &Path) -> Result<(),
 
     // 2. Restore built-in Administrator (RID 500) enabled/disabled state; delete file ONLY AFTER.
     let builtin_path = builtin_admin_state_path(store_dir);
-    if builtin_path.is_file() {
-        let text = std::fs::read_to_string(&builtin_path)
-            .map_err(|e| format!("falha ao ler {}: {e}", builtin_path.display()))?;
+    if let Some(text) = read_trusted(sys, &builtin_path)? {
         let saved: SavedBuiltinAdminState = serde_json::from_str(&text)
             .map_err(|e| format!("estado corrompido em {}: {e}", builtin_path.display()))?;
         sys.set_builtin_admin_disabled(saved.was_disabled)?;
@@ -815,9 +918,7 @@ fn restore_system_wide(sys: &dyn WinAdminSystem, store_dir: &Path) -> Result<(),
 
     // 3. Restore UAC ConsentPromptBehaviorUser; delete file ONLY AFTER.
     let uac_path = uac_state_path(store_dir);
-    if uac_path.is_file() {
-        let text = std::fs::read_to_string(&uac_path)
-            .map_err(|e| format!("falha ao ler {}: {e}", uac_path.display()))?;
+    if let Some(text) = read_trusted(sys, &uac_path)? {
         let saved: SavedUacState = serde_json::from_str(&text)
             .map_err(|e| format!("estado corrompido em {}: {e}", uac_path.display()))?;
         match saved.previous_consent_prompt_behavior_user {
@@ -887,9 +988,16 @@ fn schedule_affected_sessions_logoff(
     let pending = PendingLogoff {
         scheduled_at_utc: now_utc,
         logoff_at_utc: logoff_at,
-        sessions: targets.clone(),
+        // A contract applied less than 60 s ago may still be waiting for its own sessions.
+        sessions: read_pending_logoff(sys, store_dir)
+            .map(|p| p.sessions)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|old| !targets.iter().any(|t| t.session_id == old.session_id))
+            .chain(targets.iter().cloned())
+            .collect(),
     };
-    atomic_write_json(&pending_logoff_path(store_dir), &pending)?;
+    write_state(sys, &pending_logoff_path(store_dir), &pending)?;
 
     let mut warned = 0usize;
     let body = format!(
@@ -942,7 +1050,7 @@ pub fn execute_contract_apply(
     let current_matches = matching_admin_members(&members, &user);
 
     // Preserve original state if re-applying while an active state exists.
-    let existing = read_user_contract_state(&store_dir, &user);
+    let existing = read_user_contract_state(sys, &store_dir, &user)?;
     if let Some((_, ref prev)) = existing {
         if parse_contract_mode(&prev.mode) == Some(ContractMode::Parental)
             && mode != ContractMode::Parental
@@ -950,6 +1058,17 @@ pub fn execute_contract_apply(
             return Err("contrato parental ativo só pode ser encerrado pelo responsável".into());
         }
     }
+
+    // Re-applying SELF_CONTROL never brings the end closer: any process can ask for it, and the deadline alone gives
+    // admin back. A contract without deadline keeps none (it ends with Anti-Burla itself).
+    let clean_until = match &existing {
+        Some((_, prev)) if parse_contract_mode(&prev.mode) == Some(ContractMode::SelfControl)
+            && mode == ContractMode::SelfControl =>
+        {
+            clean_until.and_then(|new| prev.until_utc.map(|old| old.max(new)))
+        }
+        _ => clean_until,
+    };
 
     let was_existing = existing.is_some();
     let (
@@ -1014,7 +1133,7 @@ pub fn execute_contract_apply(
 
     // Absorb any saved system-wide record if this account was previously restricted by another user's SELF_CONTROL.
     let mut absorbed_sys_path: Option<PathBuf> = None;
-    for (p, sa) in read_saved_system_accounts(&store_dir) {
+    for (p, sa) in read_saved_system_accounts(sys, &store_dir)? {
         if accounts_match(&sa.key, &user) {
             for m in sa.member_names {
                 if !original_members.iter().any(|x| x.eq_ignore_ascii_case(&m)) {
@@ -1046,7 +1165,7 @@ pub fn execute_contract_apply(
     };
 
     // Save BEFORE mutating Administrators/builtin/UAC!
-    atomic_write_json(&state_path, &state)?;
+    write_state(sys, &state_path, &state)?;
 
     let mut affected_for_logoff = Vec::new();
     let system_accounts = match mode {
@@ -1064,7 +1183,7 @@ pub fn execute_contract_apply(
         },
         ContractMode::Parental => {
             // If no SELF_CONTROL contract is active, ensure any leftover system-wide state is restored.
-            if !any_self_control_active(&store_dir, None) {
+            if !any_self_control_active(sys, &store_dir, None)? {
                 restore_system_wide(sys, &store_dir)?;
             }
             Vec::new()
@@ -1098,9 +1217,9 @@ pub fn execute_contract_status(
     let store_dir = sys.store_dir();
     let user = validate_windows_username(raw_user)?;
     let now = sys.trusted_now_secs(&user);
-    let pending_logoff = read_pending_logoff_remaining(&store_dir, now);
+    let pending_logoff = read_pending_logoff_remaining(sys, &store_dir, now);
 
-    let Some((_, state)) = read_user_contract_state(&store_dir, &user) else {
+    let Some((_, state)) = read_user_contract_state(sys, &store_dir, &user)? else {
         return Ok((
             ContractStatus {
                 active: false,
@@ -1179,7 +1298,7 @@ fn perform_user_restore(
     std::fs::remove_file(state_path)
         .map_err(|e| format!("falha ao remover {}: {e}", state_path.display()))?;
 
-    if !any_self_control_active(store_dir, None) {
+    if !any_self_control_active(sys, store_dir, None)? {
         restore_system_wide(sys, store_dir)?;
     }
     Ok(())
@@ -1225,7 +1344,7 @@ pub fn execute_contract_release(
 ) -> Result<ContractReleasePlan, String> {
     let user = validate_windows_username(raw_user)?;
     let store_dir = sys.store_dir();
-    let (state_path, mut state) = read_user_contract_state(&store_dir, &user)
+    let (state_path, mut state) = read_user_contract_state(sys, &store_dir, &user)?
         .ok_or_else(|| format!("nenhum contrato ativo para {user}"))?;
     let mode = parse_contract_mode(&state.mode)
         .ok_or_else(|| format!("modo de contrato inválido no estado salvo: {}", state.mode))?;
@@ -1251,7 +1370,7 @@ pub fn execute_contract_release(
                 if state.failed_release_attempts >= PARENTAL_MAX_FREE_ATTEMPTS {
                     let backoff = compute_parental_backoff_secs(state.failed_release_attempts);
                     state.release_locked_until_utc = Some(now + backoff);
-                    atomic_write_json(&state_path, &state)?;
+                    write_state(sys, &state_path, &state)?;
                     crate::vault::log_tamper_to(
                         &contract_tamper_log_path(&store_dir),
                         now,
@@ -1265,7 +1384,7 @@ pub fn execute_contract_release(
                         "liberação recusada: token do responsável inválido; aguarde {backoff}s"
                     ));
                 }
-                atomic_write_json(&state_path, &state)?;
+                write_state(sys, &state_path, &state)?;
                 return Err("liberação recusada: token do responsável inválido".into());
             }
         }
@@ -1301,30 +1420,30 @@ pub fn execute_contract_release(
     }
 
     let ends_system_wide =
-        mode == ContractMode::SelfControl && !any_self_control_active(&store_dir, Some(&state.user));
+        mode == ContractMode::SelfControl && !any_self_control_active(sys, &store_dir, Some(&state.user))?;
     let saved_system = if ends_system_wide {
-        read_saved_system_accounts(&store_dir)
+        read_saved_system_accounts(sys, &store_dir)?
     } else {
         Vec::new()
     };
     let unlock_root = ends_system_wide
-        && (builtin_admin_state_path(&store_dir).is_file() || uac_state_path(&store_dir).is_file());
+        && (read_trusted(sys, &builtin_admin_state_path(&store_dir))?.is_some() || read_trusted(sys, &uac_state_path(&store_dir))?.is_some());
 
     let mut files_to_remove = vec![state_path.clone()];
     for (p, _) in &saved_system {
         files_to_remove.push(p.clone());
     }
     if ends_system_wide {
-        if builtin_admin_state_path(&store_dir).is_file() {
+        if read_trusted(sys, &builtin_admin_state_path(&store_dir))?.is_some() {
             files_to_remove.push(builtin_admin_state_path(&store_dir));
         }
-        if uac_state_path(&store_dir).is_file() {
+        if read_trusted(sys, &uac_state_path(&store_dir))?.is_some() {
             files_to_remove.push(uac_state_path(&store_dir));
         }
     }
 
     perform_user_restore(sys, &store_dir, &state_path, &state)?;
-    if !any_self_control_active(&store_dir, None) {
+    if !any_self_control_active(sys, &store_dir, None)? {
         let _ = std::fs::remove_file(pending_logoff_path(&store_dir));
     }
     ensure_at_least_one_admin_remains(sys)?;
@@ -1356,7 +1475,7 @@ pub(crate) fn release_self_control_contracts_on_ab_off(
     sys: &dyn WinAdminSystem,
 ) -> Result<(), String> {
     let store_dir = sys.store_dir();
-    let states = read_all_contract_states(&store_dir);
+    let states = read_all_contract_states(sys, &store_dir)?;
     for (path, state) in states {
         if parse_contract_mode(&state.mode) != Some(ContractMode::SelfControl) {
             continue;
@@ -1378,7 +1497,11 @@ pub(crate) fn release_self_control_contracts_on_ab_off(
 /// - Completes any interrupted system-wide restoration idempotently if no `SELF_CONTROL` contract remains.
 pub fn execute_contract_tick(sys: &dyn WinAdminSystem) -> Result<(), String> {
     let store_dir = sys.store_dir();
-    let states = read_all_contract_states(&store_dir);
+    // Also closes the folders left open by earlier versions. If it fails, each file is still judged by its owner.
+    for dir in [contract_dir(&store_dir), contract_users_dir(&store_dir), contract_system_dir(&store_dir)] {
+        let _ = secure_state_dir(sys, &dir, false);
+    }
+    let states = read_all_contract_states(sys, &store_dir)?;
 
     for (path, state) in states {
         let now = sys.trusted_now_secs(&state.user);
@@ -1406,7 +1529,7 @@ pub fn execute_contract_tick(sys: &dyn WinAdminSystem) -> Result<(), String> {
         }
     }
 
-    if any_self_control_active(&store_dir, None) {
+    if any_self_control_active(sys, &store_dir, None)? {
         let _ = enforce_system_wide(sys, &store_dir, None)?;
     } else {
         restore_system_wide(sys, &store_dir)?;
@@ -1415,11 +1538,12 @@ pub fn execute_contract_tick(sys: &dyn WinAdminSystem) -> Result<(), String> {
     Ok(())
 }
 
-fn read_pending_logoff_remaining(store_dir: &Path, now_utc: i64) -> Option<i64> {
-    let path = pending_logoff_path(store_dir);
-    let text = std::fs::read_to_string(&path).ok()?;
-    let pending: PendingLogoff = serde_json::from_str(&text).ok()?;
-    Some((pending.logoff_at_utc - now_utc).max(0))
+fn read_pending_logoff(sys: &dyn WinAdminSystem, store_dir: &Path) -> Option<PendingLogoff> {
+    serde_json::from_str(&read_trusted(sys, &pending_logoff_path(store_dir)).ok()??).ok()
+}
+
+fn read_pending_logoff_remaining(sys: &dyn WinAdminSystem, store_dir: &Path, now_utc: i64) -> Option<i64> {
+    Some((read_pending_logoff(sys, store_dir)?.logoff_at_utc - now_utc).max(0))
 }
 
 /// Processes any scheduled 60-second contract activation logoffs.
@@ -1427,11 +1551,9 @@ fn read_pending_logoff_remaining(store_dir: &Path, now_utc: i64) -> Option<i64> 
 pub fn process_pending_logoffs(sys: &dyn WinAdminSystem) -> Result<Option<i64>, String> {
     let store_dir = sys.store_dir();
     let path = pending_logoff_path(&store_dir);
-    if !path.is_file() {
+    let Some(text) = read_trusted(sys, &path)? else {
         return Ok(None);
-    }
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("falha ao ler {}: {e}", path.display()))?;
+    };
     let pending: PendingLogoff = serde_json::from_str(&text)
         .map_err(|e| format!("pending_logoff inválido: {e}"))?;
 
@@ -1442,9 +1564,9 @@ pub fn process_pending_logoffs(sys: &dyn WinAdminSystem) -> Result<Option<i64>, 
 
     let current_sessions = sys.list_sessions()?;
     for target in &pending.sessions {
+        // Disconnected ("switch user") counts too: it still holds the old admin token.
         let still_same_session = current_sessions.iter().any(|cur| {
             cur.session_id == target.session_id
-                && cur.is_active
                 && accounts_match(&cur.username, &target.username)
                 && (target.logon_time == 0 || cur.logon_time == target.logon_time)
         });
@@ -1617,6 +1739,7 @@ pub fn execute_run_update(
         installer_path,
         manifest_json,
         signature_b64,
+        crate::sync::versions::local_app_version(),
         |json_bytes, sig| verify_release_manifest(json_bytes.to_vec(), sig.to_string()),
     )
 }
@@ -1626,12 +1749,21 @@ fn execute_run_update_with_verifier<V>(
     installer_path: &str,
     manifest_json: &str,
     signature_b64: &str,
+    installed: &str,
     verify: V,
 ) -> Result<String, String>
 where
     V: FnOnce(&[u8], &str) -> Result<crate::api::updater::ReleaseManifestDto, String>,
 {
     let manifest = verify(manifest_json.as_bytes(), signature_b64)?;
+    // UPD-5: an older signed package must not replace the installed one. Unreadable on either side = refuse.
+    let parse = |v: &str| crate::sync::versions::parse_version(v, true);
+    if !matches!((parse(&manifest.version), parse(installed)), (Some(new), Some(cur)) if new > cur) {
+        return Err(format!(
+            "atualização recusada: a versão {} não é mais nova que a instalada ({installed})",
+            manifest.version
+        ));
+    }
     let asset = manifest
         .assets
         .iter()
@@ -1664,8 +1796,23 @@ where
 
     // Stage into %ProgramData%\Chronos\update\ before spawning so the user cannot swap the binary (TOCTOU).
     let update_dir = sys.store_dir().join("update");
-    std::fs::create_dir_all(&update_dir)
+    // Always a new folder, closed to SYSTEM/admins: the Setup runs as SYSTEM and loads DLLs from its own folder, and
+    // users can create files under %ProgramData%.
+    match std::fs::remove_dir_all(&update_dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("falha ao limpar diretório de atualização: {e}"));
+        }
+        _ => {}
+    }
+    std::fs::create_dir_all(sys.store_dir())
+        .and_then(|()| sys.create_system_dir(&update_dir))
         .map_err(|e| format!("falha ao criar diretório de atualização: {e}"))?;
+    sys.secure_system_path(&update_dir)?;
+    // Checked only once closed: whatever is here was planted, and Windows loads DLLs lying next to the Setup.
+    let mut left = std::fs::read_dir(&update_dir).map_err(|e| format!("falha ao ler diretório de atualização: {e}"))?;
+    if left.next().is_some() {
+        return Err("atualização recusada: arquivo estranho na pasta de atualização".into());
+    }
     let staged = update_dir.join(&asset.name);
     let tmp = update_dir.join(format!(".{}.tmp", asset.name));
     std::fs::copy(src, &tmp).map_err(|e| format!("falha ao copiar instalador: {e}"))?;
@@ -1745,7 +1892,7 @@ impl AdminContract for WindowsAdminContract {
 
         let members = sys.list_administrators_members()?;
         let current_matches = matching_admin_members(&members, &user);
-        let original_members = match read_user_contract_state(&store_dir, &user) {
+        let original_members = match read_user_contract_state(sys, &store_dir, &user)? {
             Some((_, st)) => st.original_member_names,
             None => current_matches,
         };
@@ -1815,7 +1962,7 @@ impl AdminContract for WindowsAdminContract {
         let sys = self.sys()?;
         let user = resolve_contract_user(sys, None)?;
         let store_dir = sys.store_dir();
-        let (state_path, state) = read_user_contract_state(&store_dir, &user)
+        let (state_path, state) = read_user_contract_state(sys, &store_dir, &user)?
             .ok_or_else(|| format!("nenhum contrato ativo para {user}"))?;
         let mode = parse_contract_mode(&state.mode)
             .ok_or_else(|| format!("modo inválido: {}", state.mode))?;
@@ -1857,24 +2004,24 @@ impl AdminContract for WindowsAdminContract {
         };
 
         let ends_system_wide =
-            mode == ContractMode::SelfControl && !any_self_control_active(&store_dir, Some(&state.user));
+            mode == ContractMode::SelfControl && !any_self_control_active(sys, &store_dir, Some(&state.user))?;
         let saved_sys = if ends_system_wide {
-            read_saved_system_accounts(&store_dir)
+            read_saved_system_accounts(sys, &store_dir)?
         } else {
             Vec::new()
         };
         let unlock_root = ends_system_wide
-            && (builtin_admin_state_path(&store_dir).is_file()
-                || uac_state_path(&store_dir).is_file());
+            && (read_trusted(sys, &builtin_admin_state_path(&store_dir))?.is_some()
+                || read_trusted(sys, &uac_state_path(&store_dir))?.is_some());
         let mut files_to_remove = vec![state_path];
         for (p, _) in &saved_sys {
             files_to_remove.push(p.clone());
         }
         if ends_system_wide {
-            if builtin_admin_state_path(&store_dir).is_file() {
+            if read_trusted(sys, &builtin_admin_state_path(&store_dir))?.is_some() {
                 files_to_remove.push(builtin_admin_state_path(&store_dir));
             }
-            if uac_state_path(&store_dir).is_file() {
+            if read_trusted(sys, &uac_state_path(&store_dir))?.is_some() {
                 files_to_remove.push(uac_state_path(&store_dir));
             }
         }
@@ -2102,6 +2249,57 @@ impl RealWinAdminSystem {
             return Ok(u.username);
         }
         Ok("Administrator".to_string())
+    }
+
+    /// Makes Administrators the owner of `path`, whoever owns it now and whatever its permissions say.
+    fn give_to_administrators(path: &Path) -> Result<(), String> {
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LUID, PSID};
+        use windows::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+        use windows::Win32::Security::{
+            AdjustTokenPrivileges, CreateWellKnownSid, LookupPrivilegeValueW, WinBuiltinAdministratorsSid,
+            LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION, SE_PRIVILEGE_ENABLED,
+            SE_TAKE_OWNERSHIP_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        // LocalSystem has the privilege, but switched off. Without it the call below still works on our own files.
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token).is_ok() {
+                let mut luid = LUID::default();
+                if LookupPrivilegeValueW(None, SE_TAKE_OWNERSHIP_NAME, &mut luid).is_ok() {
+                    let wanted = TOKEN_PRIVILEGES {
+                        PrivilegeCount: 1,
+                        Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
+                    };
+                    let _ = AdjustTokenPrivileges(token, false, Some(&wanted), 0, None, None);
+                }
+                let _ = CloseHandle(token);
+            }
+        }
+
+        let mut sid = [0u32; 17]; // SECURITY_MAX_SID_SIZE (68 bytes), aligned
+        let mut len = core::mem::size_of_val(&sid) as u32;
+        let psid = PSID(sid.as_mut_ptr() as _);
+        unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, None, psid, &mut len) }
+            .map_err(|e| format!("CreateWellKnownSid failed: {e}"))?;
+        let mut path_w = Self::to_wide_nul(&path.to_string_lossy());
+        let rc = unsafe {
+            SetNamedSecurityInfoW(
+                PWSTR(path_w.as_mut_ptr()),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                psid,
+                None,
+                None,
+                None,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return Err(format!("SetNamedSecurityInfoW(owner, {}) failed: {rc:?}", path.display()));
+        }
+        Ok(())
     }
 
     pub(crate) fn apply_file_acl_sddl(path: &Path, sddl: &str) -> Result<(), String> {
@@ -2652,7 +2850,7 @@ impl WinAdminSystem for RealWinAdminSystem {
     fn list_sessions(&self) -> Result<Vec<WinSessionInfo>, String> {
         use windows::core::PWSTR;
         use windows::Win32::System::RemoteDesktop::{
-            WTSActive, WTSConnected, WTSDomainName, WTSEnumerateSessionsW, WTSFreeMemory,
+            WTSActive, WTSConnected, WTSDisconnected, WTSDomainName, WTSEnumerateSessionsW, WTSFreeMemory,
             WTSQuerySessionInformationW, WTSSessionInfo, WTSUserName, WTSINFOW,
             WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW,
         };
@@ -2667,7 +2865,7 @@ impl WinAdminSystem for RealWinAdminSystem {
             let slice = unsafe { core::slice::from_raw_parts(sess_ptr, count as usize) };
             for s in slice {
                 let is_active = s.State == WTSActive || s.State == WTSConnected;
-                if s.SessionId == 0 || !is_active {
+                if s.SessionId == 0 || !(is_active || s.State == WTSDisconnected) {
                     continue;
                 }
                 let mut user_ptr = PWSTR::null();
@@ -2807,6 +3005,78 @@ impl WinAdminSystem for RealWinAdminSystem {
         Self::apply_file_acl_sddl(path, crate::sync::cloud::guard_ipc::SERVICE_ACL_SDDL)
     }
 
+    fn create_system_dir(&self, path: &Path) -> std::io::Result<()> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{LocalFree, BOOL, HLOCAL};
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows::Win32::Storage::FileSystem::CreateDirectoryW;
+
+        let sddl_w = Self::to_wide_nul("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+        let path_w = Self::to_wide_nul(&path.to_string_lossy());
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl_w.as_ptr()), SDDL_REVISION_1, &mut sd, None)
+        }
+        .map_err(std::io::Error::other)?;
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: core::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: BOOL(0),
+        };
+        let created = unsafe { CreateDirectoryW(PCWSTR(path_w.as_ptr()), Some(&sa)) };
+        unsafe {
+            let _ = LocalFree(HLOCAL(sd.0));
+        }
+        created.map_err(std::io::Error::other)
+    }
+
+    fn secure_system_path(&self, path: &Path) -> Result<(), String> {
+        Self::give_to_administrators(path)?;
+        // Inheritable on folders: files already inside (saved by earlier versions) must stay readable by the service.
+        let flags = if path.is_dir() { "OICI" } else { "" };
+        Self::apply_file_acl_sddl(path, &format!("D:P(A;{flags};FA;;;SY)(A;{flags};FA;;;BA)"))
+    }
+
+    fn file_owner_sid(&self, path: &Path, file: &std::fs::File) -> Result<String, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL, PSID};
+        use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT};
+        use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+        let mut owner = PSID::default();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let rc = unsafe {
+            GetSecurityInfo(
+                HANDLE(file.as_raw_handle() as _),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(&mut owner),
+                None,
+                None,
+                None,
+                Some(&mut sd),
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return Err(format!("GetSecurityInfo({}) failed: {rc:?}", path.display()));
+        }
+        let mut text = PWSTR::null();
+        let sid = unsafe { ConvertSidToStringSidW(owner, &mut text) }
+            .map_err(|e| format!("ConvertSidToStringSidW failed: {e}"))
+            .and_then(|()| unsafe { text.to_string() }.map_err(|e| e.to_string()));
+        unsafe {
+            if !text.is_null() {
+                let _ = LocalFree(HLOCAL(text.0 as _));
+            }
+            let _ = LocalFree(HLOCAL(sd.0));
+        }
+        sid
+    }
+
     fn is_parental_child_mode(&self) -> bool {
         use rusqlite::{Connection, OpenFlags};
         for db_path in super::guard::candidate_db_paths_from_store(&self.store_dir()) {
@@ -2918,6 +3188,11 @@ pub(crate) mod tests {
     pub(crate) struct FakeWinAdminSystem {
         store: PathBuf,
         state: Mutex<FakeState>,
+        /// Folders/files given to the system by `secure_system_path`.
+        secured: Mutex<Vec<PathBuf>>,
+        /// Written the moment its folder is secured: someone who won the race.
+        plant_on_secure: Mutex<Option<PathBuf>>,
+        fail_owner_read: std::sync::atomic::AtomicBool,
     }
 
     impl FakeWinAdminSystem {
@@ -2925,6 +3200,9 @@ pub(crate) mod tests {
             Self {
                 store,
                 state: Mutex::new(state),
+                secured: Mutex::default(),
+                plant_on_secure: Mutex::default(),
+                fail_owner_read: Default::default(),
             }
         }
 
@@ -3090,13 +3368,28 @@ pub(crate) mod tests {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(if path.is_dir() { 0o700 } else { 0o600 }));
             }
             self.state.lock().system_only_acls.push((
                 path.to_path_buf(),
                 crate::sync::cloud::guard_ipc::SERVICE_ACL_SDDL.to_string(),
             ));
             Ok(())
+        }
+        fn secure_system_path(&self, path: &Path) -> Result<(), String> {
+            self.secured.lock().push(path.to_path_buf());
+            if self.plant_on_secure.lock().as_ref().is_some_and(|f| f.parent() == Some(path)) {
+                std::fs::write(self.plant_on_secure.lock().take().unwrap(), b"evil").unwrap();
+            }
+            Ok(())
+        }
+        /// Files with the `planted` mark belong to the user; the service writes as Administrators, like the real one.
+        fn file_owner_sid(&self, path: &Path, _file: &std::fs::File) -> Result<String, String> {
+            if self.fail_owner_read.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("sharing violation".into());
+            }
+            let planted = std::fs::read_to_string(path).is_ok_and(|t| t.contains("\"planted\""));
+            Ok(if planted { "S-1-5-21-1-2-3-1003" } else { SID_ADMINISTRATORS }.to_string())
         }
         fn is_parental_child_mode(&self) -> bool {
             self.state.lock().is_parental_child
@@ -3221,7 +3514,7 @@ pub(crate) mod tests {
         assert!(user_state_path(tmp.path(), "alice").is_file());
         assert!(builtin_admin_state_path(tmp.path()).is_file());
         assert!(uac_state_path(tmp.path()).is_file());
-        assert!(!read_saved_system_accounts(tmp.path()).is_empty());
+        assert!(!read_saved_system_accounts(&sys, tmp.path()).unwrap().is_empty());
 
         // Verify exact enforcement: all human/Microsoft admins removed from Administrators;
         // built-in Administrator disabled (NOT removed from group); UAC = 0.
@@ -3326,7 +3619,7 @@ pub(crate) mod tests {
         }
         assert!(!builtin_admin_state_path(tmp.path()).exists());
         assert!(!uac_state_path(tmp.path()).exists());
-        assert!(read_saved_system_accounts(tmp.path()).is_empty());
+        assert!(read_saved_system_accounts(&sys, tmp.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -3661,6 +3954,7 @@ pub(crate) mod tests {
             &evil.to_string_lossy(),
             &manifest_json,
             &sig_b64,
+            "1.3.1",
             verify_with_test_key,
         )
         .is_err());
@@ -3670,6 +3964,7 @@ pub(crate) mod tests {
             &installer.to_string_lossy(),
             &manifest_json,
             &sig_b64,
+            "1.3.1",
             verify_with_test_key,
         )
         .unwrap();
@@ -3684,6 +3979,325 @@ pub(crate) mod tests {
             spawned[0].1,
             SILENT_UPDATE_ARGS.iter().map(|s| s.to_string()).collect::<Vec<_>>()
         );
+    }
+
+    /// Runs the update with an already verified manifest of `version`, over `installed`.
+    fn run_update(sys: &FakeWinAdminSystem, dir: &Path, version: &str, installed: &str) -> Result<String, String> {
+        let name = "Chronos-Setup-x.exe";
+        let src = dir.join(name);
+        std::fs::write(&src, b"MZ-setup").unwrap();
+        let sha256 = sha256_file(src.to_string_lossy().into_owned()).unwrap();
+        execute_run_update_with_verifier(sys, &src.to_string_lossy(), "{}", "", installed, |_, _| {
+            Ok(crate::api::updater::ReleaseManifestDto {
+                version: version.to_string(),
+                published_at: String::new(),
+                notes: String::new(),
+                guard_sha256: String::new(),
+                assets: vec![crate::api::updater::ReleaseAssetDto {
+                    platform: "windows-x64".to_string(),
+                    name: name.to_string(),
+                    sha256,
+                    size: 8,
+                }],
+            })
+        })
+    }
+
+    #[test]
+    fn upd5_service_update_only_moves_forward() {
+        let tmp = TempDirGuard::new("chronos_win_upd5");
+        let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), base_fake_state());
+        for (new, installed) in [
+            ("1.3.0", "1.3.1"),
+            ("1.3.1", "1.3.1"),
+            ("v1.3.1", "1.3.1+7"),
+            ("1.3.1-rc.1", "1.3.1-rc.1"),
+            ("1.3.1-rc.1", "1.3.1-rc.2"),
+            ("1.3.1-rc.2", "1.3.1-rc.10"),
+            ("1.3.1-rc.2", "1.3.1"),
+            ("1.9.9", "1.10.0"),
+            // Unreadable on either side: refuse.
+            ("1.4.0-beta", "1.3.1"),
+            ("abc", "1.3.1"),
+            ("", "1.3.1"),
+            ("1.4.0", ""),
+            ("1.4.0", "abc"),
+        ] {
+            assert!(run_update(&sys, tmp.path(), new, installed).is_err(), "{new:?} over {installed:?}");
+        }
+        assert!(sys.state.lock().spawned_installers.is_empty());
+        assert!(!tmp.path().join("update").exists(), "nothing staged for a refused version");
+        for (n, (new, installed)) in [
+            ("1.3.1-rc.2", "1.3.1-rc.1"),
+            ("1.3.1", "1.3.1-rc.2"),
+            ("1.3.1-rc.10", "1.3.1-rc.9"),
+            ("1.10.0", "1.9.9"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            run_update(&sys, tmp.path(), new, installed).unwrap_or_else(|e| panic!("{new} over {installed}: {e}"));
+            assert_eq!(sys.state.lock().spawned_installers.len(), n + 1);
+        }
+    }
+
+    #[test]
+    fn update_staging_dir_never_keeps_files_planted_by_the_user() {
+        let tmp = TempDirGuard::new("chronos_win_update_plant");
+        let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), base_fake_state());
+        let dir = tmp.path().join("update");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("version.dll"), b"evil").unwrap(); // loaded by the Setup, which runs as SYSTEM
+        run_update(&sys, tmp.path(), "1.4.0", "1.3.1").unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+        assert_eq!(left, vec![std::ffi::OsString::from("Chronos-Setup-x.exe")]);
+        assert!(sys.secured.lock().contains(&dir), "folder closed to SYSTEM/admins");
+    }
+
+    #[test]
+    fn reapplying_self_control_never_shortens_the_contract() {
+        let is_admin = |sys: &FakeWinAdminSystem| sys.state.lock().admin_members.iter().any(|m| accounts_match(m, "alice"));
+        // (first deadline, second deadline) with Anti-Burla on the whole time.
+        for (first, second) in [(Some(10_000), Some(1_001)), (None, Some(1_001))] {
+            let tmp = TempDirGuard::new("chronos_win_shorten");
+            let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), base_fake_state());
+            execute_contract_apply(&sys, "alice", ContractMode::SelfControl, first, None).unwrap();
+            let again = execute_contract_apply(&sys, "alice", ContractMode::SelfControl, second, None).unwrap();
+            assert_eq!(again.state.until_utc, first);
+            sys.state.lock().now_utc = 1_500;
+            execute_contract_tick(&sys).unwrap();
+            assert!(!is_admin(&sys), "{first:?} -> {second:?} gave admin back with Anti-Burla on");
+        }
+        // Extending still works, and a contract already past its deadline does not hold the new one.
+        let tmp = TempDirGuard::new("chronos_win_extend");
+        let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), base_fake_state());
+        execute_contract_apply(&sys, "alice", ContractMode::SelfControl, Some(2_000), None).unwrap();
+        let ext = execute_contract_apply(&sys, "alice", ContractMode::SelfControl, Some(3_000), None).unwrap();
+        assert_eq!(ext.state.until_utc, Some(3_000));
+        sys.state.lock().now_utc = 3_500;
+        let new = execute_contract_apply(&sys, "alice", ContractMode::SelfControl, Some(4_000), None).unwrap();
+        assert_eq!(new.state.until_utc, Some(4_000));
+    }
+
+    #[test]
+    fn pending_logoff_reaches_disconnected_sessions_and_survives_a_second_contract() {
+        // "Switch user" just before the 60 s: the session is disconnected but keeps its admin token.
+        let tmp = TempDirGuard::new("chronos_win_logoff_disc");
+        let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), base_fake_state());
+        execute_contract_apply(&sys, "alice", ContractMode::SelfControl, Some(9_000), None).unwrap();
+        {
+            let mut st = sys.state.lock();
+            st.sessions[0].is_active = false;
+            st.now_utc = 1_060;
+        }
+        process_pending_logoffs(&sys).unwrap();
+        assert_eq!(sys.state.lock().logged_off_sessions, vec![1, 2]);
+
+        // A second contract inside the 60 s must not forget the sessions of the first one.
+        let tmp = TempDirGuard::new("chronos_win_logoff_merge");
+        let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), base_fake_state());
+        execute_contract_apply(&sys, "alice", ContractMode::Parental, None, Some("tok")).unwrap();
+        sys.state.lock().now_utc = 1_030;
+        execute_contract_apply(&sys, "bob", ContractMode::Parental, None, Some("tok")).unwrap();
+        sys.state.lock().now_utc = 1_090;
+        process_pending_logoffs(&sys).unwrap();
+        assert_eq!(sys.state.lock().logged_off_sessions, vec![1, 2]);
+    }
+
+    #[test]
+    fn human_admin_named_like_a_builtin_account_does_not_escape_the_contract() {
+        let tmp = TempDirGuard::new("chronos_win_fake_builtin");
+        let mut init = base_fake_state(); // the real RID 500 here is "Administrador"
+        for (i, name) in ["Administrator", "Convidado", "Domain Admins"].into_iter().enumerate() {
+            init.users.push(WinLocalUser { username: name.into(), rid: 1010 + i as u32, disabled: false, sid: None });
+            init.admin_members.push(format!("WINPC\\{name}"));
+        }
+        let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), init);
+        execute_contract_apply(&sys, "alice", ContractMode::SelfControl, Some(2_000), None).unwrap();
+        assert_eq!(sys.state.lock().admin_members, vec!["WINPC\\Administrador".to_string()]);
+        sys.state.lock().now_utc = 2_000;
+        execute_contract_tick(&sys).unwrap();
+        assert!(sys.state.lock().admin_members.iter().any(|m| m == "WINPC\\Convidado"), "restored at the end");
+    }
+
+    #[test]
+    fn update_is_refused_when_something_is_planted_before_the_folder_is_closed() {
+        let tmp = TempDirGuard::new("chronos_win_update_race");
+        let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), base_fake_state());
+        let dir = tmp.path().join("update");
+        *sys.plant_on_secure.lock() = Some(dir.join("version.dll"));
+        assert!(run_update(&sys, tmp.path(), "1.4.0", "1.3.1").is_err());
+        assert!(sys.secured.lock().contains(&dir));
+        assert!(!dir.join("Chronos-Setup-x.exe").exists(), "Setup not even copied");
+        assert!(sys.state.lock().spawned_installers.is_empty());
+        run_update(&sys, tmp.path(), "1.4.0", "1.3.1").expect("next try starts from an empty folder");
+    }
+
+    const PLANTED_STATE: &str = r#"{"user":"carol","mode":"SELF_CONTROL","until_utc":1,"applied_at_utc":0,
+        "was_admin_member":true,"original_member_names":["WINPC\\carol"],"planted":true}"#;
+
+    fn write_at(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    fn untrusted(path: &Path) -> PathBuf {
+        path.with_file_name(format!("{}.untrusted", path.file_name().unwrap().to_str().unwrap()))
+    }
+    fn tamper_count(dir: &Path) -> usize {
+        crate::vault::read_tamper_events_from(&contract_tamper_log_path(dir), 50)
+            .iter()
+            .filter(|e| e.kind == "contract_state_untrusted")
+            .count()
+    }
+
+    #[test]
+    fn planted_contract_files_never_give_admin() {
+        let tmp = TempDirGuard::new("chronos_win_planted");
+        let dir = tmp.path();
+        let mut init = base_fake_state();
+        init.builtin_admin_disabled = true;
+        let admins = init.admin_members.clone();
+        let sys = FakeWinAdminSystem::new(dir.to_path_buf(), init);
+        let files = [
+            (user_state_path(dir, "carol"), PLANTED_STATE.to_string()),
+            (contract_users_dir(dir).join("zzz.state.json"), PLANTED_STATE.to_string()),
+            (
+                system_account_path(dir, "carol"),
+                r#"{"key":"carol","member_names":["WINPC\\carol"],"planted":true}"#.to_string(),
+            ),
+            (builtin_admin_state_path(dir), r#"{"was_disabled":false,"planted":true}"#.to_string()),
+            (uac_state_path(dir), r#"{"previous_consent_prompt_behavior_user":5,"planted":true}"#.to_string()),
+        ];
+        for (path, text) in &files {
+            write_at(path, text);
+        }
+        for _ in 0..3 {
+            execute_contract_tick(&sys).unwrap();
+            release_self_control_contracts_on_ab_off(&sys).unwrap();
+            assert!(execute_contract_release(&sys, "carol", &ContractAuthorization::Expired).is_err());
+            assert!(!execute_contract_status(&sys, "carol").unwrap().0.active);
+        }
+        {
+            let st = sys.state.lock();
+            assert_eq!(st.admin_members, admins);
+            assert!(st.builtin_admin_disabled, "built-in Administrator stays off");
+        }
+        assert_eq!(sys.reg_get_dword(UAC_POLICY_SUBKEY, UAC_CONSENT_PROMPT_BEHAVIOR_USER).unwrap(), Some(3));
+        for (path, text) in &files {
+            assert_eq!(&std::fs::read_to_string(untrusted(path)).unwrap(), text, "kept as evidence");
+        }
+        assert_eq!(tamper_count(dir), files.len(), "one line per file, not one per tick");
+        for d in [contract_dir(dir), contract_users_dir(dir), contract_system_dir(dir)] {
+            assert!(sys.secured.lock().contains(&d), "{} taken over", d.display());
+        }
+    }
+
+    #[test]
+    fn planted_files_in_the_real_slots_do_not_change_what_the_contract_restores() {
+        let tmp = TempDirGuard::new("chronos_win_planted_slot");
+        let dir = tmp.path();
+        let sys = FakeWinAdminSystem::new(dir.to_path_buf(), base_fake_state());
+        let mut before = sys.state.lock().admin_members.clone();
+        write_at(&user_state_path(dir, "alice"), &PLANTED_STATE.replace("\"user\":\"carol\"", "\"user\":\"alice\""));
+        write_at(&system_account_path(dir, "carol"), r#"{"key":"carol","member_names":["WINPC\\carol"],"planted":true}"#);
+        write_at(&builtin_admin_state_path(dir), r#"{"was_disabled":true,"planted":true}"#);
+        write_at(&uac_state_path(dir), r#"{"previous_consent_prompt_behavior_user":5,"planted":true}"#);
+        write_at(&pending_logoff_path(dir), r#"{"scheduled_at_utc":0,"logoff_at_utc":1,"planted":true,
+            "sessions":[{"session_id":3,"username":"carol","logon_time":300}]}"#);
+
+        assert_eq!(process_pending_logoffs(&sys).unwrap(), None);
+        execute_contract_apply(&sys, "alice", ContractMode::SelfControl, Some(2_000), None).unwrap();
+        assert!(sys.secured.lock().contains(&contract_users_dir(dir)));
+        sys.state.lock().now_utc = 1_060;
+        process_pending_logoffs(&sys).unwrap();
+        sys.state.lock().now_utc = 2_000;
+        execute_contract_tick(&sys).unwrap();
+
+        let st = sys.state.lock();
+        let mut after = st.admin_members.clone();
+        before.sort();
+        after.sort();
+        assert_eq!(after, before);
+        assert!(!st.builtin_admin_disabled);
+        assert!(!st.logged_off_sessions.contains(&3));
+        let uac = (UAC_POLICY_SUBKEY.to_ascii_lowercase(), UAC_CONSENT_PROMPT_BEHAVIOR_USER.to_ascii_lowercase());
+        assert_eq!(st.dword_reg.get(&uac), Some(&3));
+    }
+
+    /// Exact files written by v1.3.1-rc.1, whose service runs as LocalSystem: owner SYSTEM or Administrators.
+    #[test]
+    fn contract_saved_by_rc1_keeps_holding_and_gives_admin_back_at_the_end() {
+        let tmp = TempDirGuard::new("chronos_win_rc1_contract");
+        let dir = tmp.path();
+        let mut init = base_fake_state();
+        init.admin_members = vec!["WINPC\\Administrador".into(), "WINPC\\bob".into()]; // bob put back by hand
+        init.builtin_admin_disabled = true;
+        let sys = FakeWinAdminSystem::new(dir.to_path_buf(), init);
+        sys.reg_set_dword(UAC_POLICY_SUBKEY, UAC_CONSENT_PROMPT_BEHAVIOR_USER, 0).unwrap();
+        write_at(
+            &user_state_path(dir, "alice"),
+            r#"{"user":"alice","mode":"SELF_CONTROL","until_utc":2000,"applied_at_utc":900,"was_admin_member":true,
+                "original_member_names":["WINPC\\alice"],"added_to_users_members":[],"failed_release_attempts":0}"#,
+        );
+        write_at(
+            &system_account_path(dir, "bob"),
+            r#"{"key":"bob","member_names":["WINPC\\bob"],"added_to_users_members":[]}"#,
+        );
+        write_at(&builtin_admin_state_path(dir), r#"{"was_disabled":false}"#);
+        write_at(&uac_state_path(dir), r#"{"previous_consent_prompt_behavior_user":3}"#);
+
+        execute_contract_tick(&sys).unwrap();
+        assert_eq!(sys.state.lock().admin_members, vec!["WINPC\\Administrador".to_string()], "still enforced");
+        assert!(execute_contract_status(&sys, "alice").unwrap().0.active);
+
+        sys.state.lock().now_utc = 2_000;
+        execute_contract_tick(&sys).unwrap();
+        let st = sys.state.lock();
+        for who in ["WINPC\\alice", "WINPC\\bob"] {
+            assert!(st.admin_members.iter().any(|m| m == who), "{who} admin again");
+        }
+        assert!(!st.builtin_admin_disabled);
+        assert_eq!(tamper_count(dir), 0);
+    }
+
+    #[test]
+    fn a_contract_that_cannot_be_read_right_now_gives_nobody_admin() {
+        let tmp = TempDirGuard::new("chronos_win_unreadable");
+        let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), base_fake_state());
+        execute_contract_apply(&sys, "alice", ContractMode::SelfControl, Some(9_000), None).unwrap();
+        let held = sys.state.lock().admin_members.clone();
+        sys.fail_owner_read.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(execute_contract_tick(&sys).is_err());
+        assert_eq!(sys.state.lock().admin_members, held);
+        assert!(sys.is_builtin_admin_disabled().unwrap());
+        assert_eq!(tamper_count(tmp.path()), 0, "a passing error is not tampering");
+        sys.fail_owner_read.store(false, std::sync::atomic::Ordering::Relaxed);
+        sys.state.lock().now_utc = 9_000;
+        execute_contract_tick(&sys).unwrap();
+        assert!(sys.state.lock().admin_members.iter().any(|m| m == "WINPC\\alice"));
+    }
+
+    #[test]
+    fn only_system_and_administrators_are_trusted_owners() {
+        assert!(is_trusted_owner("S-1-5-18"));
+        assert!(is_trusted_owner("S-1-5-32-544"));
+        for sid in ["", "S-1-5-32-545", "S-1-5-21-1-2-3-500", "S-1-5-21-1-2-3-1001", "S-1-5-19", "S-1-5-180"] {
+            assert!(!is_trusted_owner(sid), "{sid}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn contract_folder_replaced_by_a_link_is_not_followed() {
+        let tmp = TempDirGuard::new("chronos_win_link");
+        let target = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, contract_dir(tmp.path())).unwrap();
+        let sys = FakeWinAdminSystem::new(tmp.path().to_path_buf(), base_fake_state());
+        execute_contract_apply(&sys, "alice", ContractMode::SelfControl, Some(2_000), None).unwrap();
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+        assert!(!contract_dir(tmp.path()).symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(user_state_path(tmp.path(), "alice").is_file());
     }
 
     #[test]

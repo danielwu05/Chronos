@@ -126,6 +126,10 @@ fn itch_base() -> String {
         .to_string()
 }
 
+/// `source` que só existe na ponte com o Dart: o provedor falhou e não há tags conhecidas.
+/// O servidor Dart (Windows/Android) compara este texto; mudar aqui exige mudar lá.
+pub const LOOKUP_FAILED_SOURCE: &str = "lookup_failed";
+
 /// Maps internal metadata source identifiers to human-readable UI/block labels.
 pub fn source_display_label(source: &str) -> &'static str {
     let s = source.trim().to_ascii_lowercase();
@@ -137,6 +141,8 @@ pub fn source_display_label(source: &str) -> &'static str {
         "Itch.io"
     } else if s == "dom_learned" {
         "Página"
+    } else if s == LOOKUP_FAILED_SOURCE {
+        LOOKUP_FAILED_SOURCE
     } else {
         "Steam API"
     }
@@ -2854,12 +2860,29 @@ pub fn is_dom_learned_only(meta: &GameMetadata) -> bool {
     meta.source == "dom_learned"
 }
 
+/// Tags confiáveis o bastante para liberar um jogo mesmo com um provedor fora do ar.
+fn has_trusted_tags(meta: &GameMetadata) -> bool {
+    !meta.tags.is_empty() || (!meta.genres.is_empty() && meta.source != "steam_appdetails")
+}
+
+/// Busca usada pela ponte com o Dart. Falha de rede sem tags confiáveis volta como
+/// [`LOOKUP_FAILED_SOURCE`] (sem AppID, com os gêneros parciais), para o Dart bloquear por
+/// segurança como [`decide_app_block`]; `None` continua sendo "não encontrado".
 pub fn resolve_game_metadata_blocking(
     app_id: Option<i64>,
     title_hint: &str,
 ) -> Option<GameMetadata> {
     let hint = title_hint.to_string();
-    run_async_blocking(async move { resolve_game_metadata_async(app_id, &hint).await })
+    let res =
+        run_async_blocking(async move { resolve_game_metadata_with_status_async(app_id, &hint).await });
+    if res.transient_error && !res.metadata.as_ref().is_some_and(has_trusted_tags) {
+        return Some(GameMetadata {
+            app_id: None,
+            source: LOOKUP_FAILED_SOURCE.to_string(),
+            ..res.metadata.unwrap_or_default()
+        });
+    }
+    res.metadata
 }
 
 pub fn lookup_cached_only(app_id: Option<i64>, title_hint: &str) -> Option<GameMetadata> {
@@ -3496,9 +3519,7 @@ pub fn decide_app_block(
     }
 
     let has_known_tags = !site_tags.is_empty()
-        || resolution.metadata.as_ref().is_some_and(|m| {
-            !m.tags.is_empty() || (!m.genres.is_empty() && m.source != "steam_appdetails")
-        });
+        || resolution.metadata.as_ref().is_some_and(has_trusted_tags);
 
     if !has_known_tags && resolution.transient_error && has_active_tag_rules(filters) {
         return AppBlockDecision {
@@ -4061,6 +4082,16 @@ mod tests {
             assert!(dec_fail.blocked, "unknown tags + network error must fail closed");
             assert_eq!(dec_fail.match_type.as_deref(), Some("FAIL_CLOSED"));
             assert!(lookup_cached_only(Some(777001), "Portal 2").is_none(), "must never cache empty/failed entry");
+
+            // J-09: a ponte do Dart recebe a falha (marcador), nunca "sem tags".
+            let bridge = tokio::task::spawn_blocking(|| {
+                resolve_game_metadata_blocking(Some(777001), "Portal 2")
+            })
+            .await
+            .unwrap()
+            .expect("failure must be visible to the Dart server");
+            assert_eq!(source_display_label(&bridge.source), "lookup_failed");
+            assert!(bridge.app_id.is_none() && bridge.tags.is_empty());
 
             // 3. Once network recovers, retry immediately succeeds (not poisoned by miss cache) and allows safe app
             fail_mode.store(false, std::sync::atomic::Ordering::Relaxed);

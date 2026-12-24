@@ -49,6 +49,9 @@ pub enum SyncError {
     PairingExpired(String),
     PairingLockedOut { retry_after_secs: i64 },
     Unauthorized(String),
+    /// Refused by the app's own rules; the text goes to the user as is.
+    Refused(String),
+    ProviderUnavailable(String),
     Network(String),
 }
 
@@ -89,10 +92,12 @@ impl fmt::Display for SyncError {
             }
             SyncError::PairingInvalidCode(msg) => write!(f, "{msg}"),
             SyncError::PairingExpired(msg) => write!(f, "{msg}"),
+            SyncError::Refused(msg) => write!(f, "{msg}"),
             SyncError::PairingLockedOut { retry_after_secs } => {
                 write!(f, "pareamento bloqueado por {} s após 5 erros", retry_after_secs)
             }
             SyncError::Unauthorized(msg) => write!(f, "{msg}"),
+            SyncError::ProviderUnavailable(msg) => write!(f, "{msg}"),
             SyncError::Network(msg) => write!(f, "{msg}"),
         }
     }
@@ -136,3 +141,5 @@ mod tests_version_compat;
 mod tests_keys_regen;
 #[cfg(test)]
 mod adversarial_sync_tests;
+#[cfg(test)]
+mod tests_auto_fisicos;

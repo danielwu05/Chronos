@@ -81,6 +81,8 @@ pub enum JoinOutcome {
     AlreadyJoined,
     /// Já está no controle parental de OUTRO pai: só um pareamento próprio troca.
     OtherParent,
+    /// Anti-Cheat on here: see `pairing::child_mode_refused`. The invite is tried again on the next rounds.
+    AntiCheatActive,
     /// Quem assina o convite não é um aparelho conhecido e ativo do grupo deste.
     UnknownInviter,
 }
@@ -215,6 +217,9 @@ pub fn try_join_from_invite(
             && get_paired_device(conn, &invite.parent_device_id)?
                 .is_some_and(|p| !p.revoked && p.role.eq_ignore_ascii_case("PARENT"));
         return Ok(if same_parent { JoinOutcome::AlreadyJoined } else { JoinOutcome::OtherParent });
+    }
+    if super::pairing::child_mode_refused(conn, now_utc) {
+        return Ok(JoinOutcome::AntiCheatActive);
     }
     if !invite.guardian_password_hash.starts_with("pbkdf2-sha256:") {
         return Err(SyncError::InvalidPacket("senha do responsável inválida no convite".into()));
@@ -489,6 +494,18 @@ mod tests {
         }
         old_group().save_at(&c2.gk()).unwrap();
         (p, c1, c2, c3)
+    }
+
+    #[test]
+    fn ab_pair_sibling_invite_waits_while_anti_cheat_is_on() {
+        let (p, c1, c2, _c3) = family();
+        let blob = seal_invite(&old_group(), &c1.keys, &invite_from(&c1, &p)).unwrap();
+        let join = |t| try_join_from_invite(&c2.conn, &c2.gk(), &old_group(), "C1", &blob, t).unwrap();
+        set_cfg(&c2.conn, "anti_cheat_mode", "CHALLENGE", T).unwrap();
+        assert_eq!(join(T + 10), JoinOutcome::AntiCheatActive);
+        assert_eq!(c2.cfg("app_mode"), "SELF_CONTROL");
+        set_cfg(&c2.conn, "anti_cheat_mode", "OFF", T).unwrap();
+        assert_eq!(join(T + 20), JoinOutcome::Joined);
     }
 
     #[test]

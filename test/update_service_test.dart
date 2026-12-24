@@ -29,14 +29,14 @@ class _FakeGithub {
     });
   }
 
-  void publish({required String tag, required String archiveName, bool prerelease = false}) {
+  void publish({required String tag, required List<String> packages, bool prerelease = false}) {
     release = {
       'tag_name': tag,
       'draft': false,
       'prerelease': prerelease,
       'body': 'notas',
       'assets': [
-        for (final name in [archiveName, 'latest.json', 'latest.json.sig'])
+        for (final name in [...packages, 'latest.json', 'latest.json.sig'])
           {'name': name, 'browser_download_url': '$base/dl/$name'},
       ],
     };
@@ -96,6 +96,7 @@ void main() {
     String current = '1.0.0',
     bool signatureValid = true,
     String manifestVersion = '1.1.0',
+    String os = 'linux',
   }) {
     return UpdateService(
       apiBase: gh.base,
@@ -103,36 +104,49 @@ void main() {
       currentVersionOverride: current,
       installRootOverride: '${tmp.path}/app',
       guardBinaryPath: '${tmp.path}/no-guard',
+      osOverride: os,
       comparer: _cmp,
       hasher: (p) async => p.endsWith('.tar.gz') ? sha : 'x',
       verifier: (bytes, sig) async {
         if (!signatureValid || sig != 'SIG') throw 'Assinatura da atualização inválida';
         final m = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-        final a = (m['assets'] as Map)['linux-x64'] as Map;
         return ReleaseManifestDto(
           version: m['version'] as String,
           publishedAt: '',
           notes: 'Novidades',
           guardSha256: '',
           assets: [
-            ReleaseAssetDto(platform: 'linux-x64', name: a['name'] as String, sha256: a['sha256'] as String, size: a['size'] as int),
+            for (final MapEntry(key: platform, value: a) in (m['assets'] as Map<String, dynamic>).entries)
+              ReleaseAssetDto(platform: platform, name: a['name'] as String, sha256: a['sha256'] as String, size: a['size'] as int),
           ],
         );
       },
     )..toString();
   }
 
-  void serveRelease(List<int> archive, {String version = '1.1.0', String sha = 'abc', bool prerelease = false}) {
+  void serveRelease(
+    List<int> archive, {
+    String version = '1.1.0',
+    String sha = 'abc',
+    bool prerelease = false,
+    Set<String> platforms = const {'linux-x64'},
+  }) {
     final name = 'chronos-linux-x64-$version.tar.gz';
     gh.files['/dl/$name'] = archive;
     gh.files['/dl/latest.json'] = utf8.encode(jsonEncode({
       'version': version,
       'assets': {
-        'linux-x64': {'name': name, 'sha256': sha, 'size': archive.length},
+        if (platforms.contains('linux-x64')) 'linux-x64': {'name': name, 'sha256': sha, 'size': archive.length},
+        if (platforms.contains('windows-x64'))
+          'windows-x64': {'name': 'Chronos-Setup-$version.exe', 'sha256': 'f00d', 'size': 7},
       },
     }));
     gh.files['/dl/latest.json.sig'] = utf8.encode('SIG\n');
-    gh.publish(tag: 'v$version', archiveName: name, prerelease: prerelease);
+    gh.publish(
+      tag: 'v$version',
+      packages: [name, if (platforms.contains('windows-x64')) 'Chronos-Setup-$version.exe'],
+      prerelease: prerelease,
+    );
   }
 
   test('detects a newer signed release and installs it atomically', () async {
@@ -152,6 +166,66 @@ void main() {
     expect(File('${tmp.path}/app/current/chronos_proxy').existsSync(), isTrue);
     expect(stages, containsAllInOrder([UpdateStage.downloading, UpdateStage.verifying, UpdateStage.installing]));
     expect(Directory('${tmp.path}/app/.download').listSync(), isEmpty);
+  });
+
+  // UPD-1: the package on offer must belong to the running platform.
+  test('each platform reads its own manifest key', () {
+    expect(UpdateService.platformKeyFor('linux'), 'linux-x64');
+    expect(UpdateService.platformKeyFor('windows'), 'windows-x64');
+    for (final os in ['android', 'ios', 'macos', 'fuchsia', '']) {
+      expect(UpdateService.platformKeyFor(os), isNull, reason: os);
+    }
+  });
+
+  test('each platform is only told about its own package', () async {
+    final archive = await buildArchive();
+    for (final platforms in [{'linux-x64'}, {'linux-x64', 'windows-x64'}]) {
+      serveRelease(archive, platforms: platforms);
+      expect((await makeService(sha: 'abc').checkForUpdate())?.archiveName, 'chronos-linux-x64-1.1.0.tar.gz');
+      final win = await makeService(sha: 'abc', os: 'windows').check();
+      final has = platforms.contains('windows-x64');
+      expect(win.info?.version, has ? '1.1.0' : null, reason: '$platforms');
+      expect(win.info?.pageUrl, has ? 'https://github.com/o/r/releases/tag/v1.1.0' : null);
+      expect(win.upToDate, isFalse, reason: 'there is a newer one, with or without a package');
+      for (final os in ['android', 'macos', '']) {
+        expect(await makeService(sha: 'abc', os: os).checkForUpdate(), isNull, reason: '$os $platforms');
+      }
+    }
+    // A Windows-only manifest offers nothing to Linux either.
+    serveRelease(archive, platforms: {'windows-x64'});
+    expect(await makeService(sha: 'abc').checkForUpdate(), isNull);
+  });
+
+  test('the Linux installer refuses to run on another platform', () async {
+    serveRelease(await buildArchive());
+    final info = (await makeService(sha: 'abc').checkForUpdate())!;
+    for (final os in ['windows', 'android']) {
+      await expectLater(makeService(sha: 'abc', os: os).downloadAndInstall(info, (_, _) {}), throwsUnsupportedError);
+    }
+    expect(Directory('${tmp.path}/app').existsSync(), isFalse, reason: 'nothing downloaded');
+  });
+
+  test('only a signed manifest can say that Windows is up to date', () async {
+    final archive = await buildArchive();
+    const both = {'linux-x64', 'windows-x64'};
+    Future<UpdateCheck> check({String current = '1.1.0', bool valid = true}) =>
+        makeService(sha: 'abc', os: 'windows', current: current, signatureValid: valid).check();
+    serveRelease(archive, platforms: both);
+    expect(await check(), (info: null, upToDate: true));
+    expect(await check(current: '1.2.0'), (info: null, upToDate: true));
+    expect(await check(valid: false), (info: null, upToDate: false));
+    expect(await check(current: '1.0.0', valid: false), (info: null, upToDate: false));
+    serveRelease(archive, platforms: both, prerelease: true);
+    expect(await check(), (info: null, upToDate: false));
+    gh.release = {'message': 'API rate limit exceeded'};
+    expect(await check(), (info: null, upToDate: false));
+    // Setup listed in the manifest but missing from the release: nothing to download there.
+    serveRelease(archive, platforms: both);
+    gh.release['assets'] = [
+      for (final a in gh.release['assets'] as List)
+        if (!(a['name'] as String).endsWith('.exe')) a,
+    ];
+    expect(await check(current: '1.0.0'), (info: null, upToDate: false));
   });
 
   test('no update when same version, pre-release, or bad signature', () async {

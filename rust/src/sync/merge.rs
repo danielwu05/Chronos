@@ -1522,6 +1522,23 @@ fn apply_entry_payload(
                     false
                 };
 
+                // Quem já tinha visto a versão daqui editou depois dela, diga o que disser o relógio: sem isso uma regra
+                // gravada com data no futuro ignoraria toda edição até lá. Anti-Burla e catraca são conferidos antes da data.
+                let mut incoming_ts = effective_rule.updated_at_utc;
+                if let Some(p) = prev.as_ref() {
+                    if !causally_stale
+                        && !is_concurrent
+                        && sender_saw_rule_edits_tx(
+                            &tx,
+                            &effective_rule.entity_id,
+                            &entry.device_id,
+                            &effective_rule.scope_seen,
+                        )?
+                    {
+                        incoming_ts = incoming_ts.max(p.updated_at_utc);
+                    }
+                }
+
                 let decision = if causally_stale {
                     Ok(RuleDecision::IgnoreStale)
                 } else if sender_is_parent && local_is_child {
@@ -1530,7 +1547,7 @@ fn apply_entry_payload(
                             effective_rule = merge_concurrent_rules(p, &effective_rule);
                             Ok(RuleDecision::Apply)
                         }
-                        Some(p) if effective_rule.updated_at_utc < p.updated_at_utc => {
+                        Some(p) if incoming_ts < p.updated_at_utc => {
                             Ok(RuleDecision::IgnoreStale)
                         }
                         _ => Ok(RuleDecision::Apply),
@@ -1557,21 +1574,35 @@ fn apply_entry_payload(
                         _ => validate_rule_change(
                             prev.as_ref(),
                             Some(&effective_rule),
-                            effective_rule.updated_at_utc,
+                            incoming_ts,
                             entry.anti_cheat_active,
                             local_ac,
                             now_utc,
                         ),
                     }
                 } else {
-                    let base = validate_rule_change(
-                        prev.as_ref(),
-                        Some(&effective_rule),
-                        effective_rule.updated_at_utc,
-                        entry.anti_cheat_active,
-                        local_ac,
-                        now_utc,
-                    );
+                    // Regra sem lista vale em todos; uma lista sem este aparelho a tira daqui = afrouxar.
+                    let scoped_out_here = prev.as_ref().filter(|p| {
+                        p.device_scope.is_none()
+                            && !rule_applies_to_device(effective_rule.device_scope.as_deref(), &local_id)
+                            && (entry.anti_cheat_active
+                                || local_ac
+                                || p.ratchet_locked_until_utc.unwrap_or(0) > now_utc)
+                    });
+                    let base = match scoped_out_here {
+                        Some(p) => Err(SyncError::LooseningRejected {
+                            entity_id: p.entity_id.clone(),
+                            reason: "outro aparelho tentou tirar deste uma regra protegida".into(),
+                        }),
+                        None => validate_rule_change(
+                            prev.as_ref(),
+                            Some(&effective_rule),
+                            incoming_ts,
+                            entry.anti_cheat_active,
+                            local_ac,
+                            now_utc,
+                        ),
+                    };
                     match (base, prev.as_ref()) {
                         (Err(e), _) => Err(e),
                         (Ok(_), Some(p)) if is_concurrent => {
@@ -2314,7 +2345,7 @@ fn capture_local_outbox_in(
                 anti_cheat,
                 JournalPayload::RuleDelete {
                     entity_id: deleted_eid.clone(),
-                    deleted_at_utc: now_utc,
+                    deleted_at_utc: rule_delete_ts(conn, &deleted_eid, now_utc),
                 },
             )?;
             conn.execute(
@@ -3148,6 +3179,37 @@ fn is_concurrent_rule_edit_tx(
         }
     }
     Ok(false)
+}
+
+/// `true` só com prova: há edições registradas desta regra e o remetente viu todas. Sem registro (par antigo) = `false`.
+fn sender_saw_rule_edits_tx(
+    conn: &Connection,
+    entity_id: &str,
+    sender_id: &str,
+    scope_seen: &BTreeMap<String, u64>,
+) -> Result<bool, SyncError> {
+    if !table_exists(conn, "sync_rule_scope_seen") {
+        return Ok(false);
+    }
+    let known: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sync_rule_scope_seen WHERE entity_id = ?1 AND max_seq > 0",
+        [entity_id],
+        |r| r.get(0),
+    )?;
+    Ok(known > 0 && !is_concurrent_rule_edit_tx(conn, entity_id, sender_id, scope_seen)?)
+}
+
+/// Data da exclusão a anunciar: nunca antes da última versão conhecida da regra (que pode ter data no futuro).
+fn rule_delete_ts(conn: &Connection, entity_id: &str, now_utc: i64) -> i64 {
+    let max = |sql: &str| {
+        conn.query_row(sql, [entity_id], |r| r.get::<_, Option<i64>>(0)).ok().flatten().unwrap_or(0)
+    };
+    now_utc
+        .max(max("SELECT MAX(updated_at_utc) FROM sync_remote_rules WHERE entity_id = ?1 AND deleted = 0"))
+        .max(max(
+            "SELECT MAX(json_extract(payload_json, '$.rule.updated_at_utc')) FROM sync_journal_local
+             WHERE payload_type = 'rule_upsert' AND json_extract(payload_json, '$.rule.entity_id') = ?1",
+        ))
 }
 
 /// Mescla duas edições concorrentes de uma mesma regra de forma comutativa (mesmo resultado em

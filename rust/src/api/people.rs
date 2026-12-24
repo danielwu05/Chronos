@@ -414,6 +414,7 @@ pub fn leave_family_as_guardian() -> ActionFeedback {
             return ActionFeedback { success: false, message: msg };
         }
     };
+    sync::service::publish_guardian_leave();
     let uploaded = || {
         db::try_get_conn().is_some_and(|m| sync::family_sync::leave_uploaded_to_cloud(&m.lock(), seq))
     };

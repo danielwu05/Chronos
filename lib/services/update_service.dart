@@ -9,7 +9,7 @@ import 'app_profile.dart';
 import 'app_version.dart';
 import 'chronos_guard_service.dart';
 
-/// A newer, signature-verified release that can be installed.
+/// A newer, signature-verified release with a package for this platform.
 class UpdateInfo {
   final String version;
   final String notes;
@@ -21,6 +21,9 @@ class UpdateInfo {
   final List<int>? manifestBytes;
   final String? signatureB64;
 
+  /// Page of this release on GitHub, for platforms where the app does not install it.
+  final String pageUrl;
+
   const UpdateInfo({
     required this.version,
     required this.notes,
@@ -31,8 +34,12 @@ class UpdateInfo {
     required this.guardSha256,
     this.manifestBytes,
     this.signatureB64,
+    this.pageUrl = '',
   });
 }
+
+/// [upToDate] is only true when a signed manifest said so: no [info] alone also means offline, invalid or no package.
+typedef UpdateCheck = ({UpdateInfo? info, bool upToDate});
 
 enum UpdateStage { downloading, verifying, installing, guard, restarting }
 
@@ -46,7 +53,12 @@ typedef PkexecRunner = Future<ProcessResult> Function(String exe, List<String> a
 /// `~/.local/share/chronos/app/versions/X.Y.Z`, switching the `current` symlink atomically
 /// (or `/usr/local/lib/chronos/bundle` via `pkexec chronos-guard update-app` when Guard is installed).
 class UpdateService {
-  static const String platformKey = 'linux-x64';
+  /// Key of this platform's package in the signed manifest; `null` = no release package (Android updates by APK).
+  static String? platformKeyFor(String os) => switch (os) {
+        'linux' => 'linux-x64',
+        'windows' => 'windows-x64',
+        _ => null,
+      };
   static const String manifestAssetName = 'latest.json';
   static const String signatureAssetName = 'latest.json.sig';
   static const int keepVersions = 2;
@@ -63,6 +75,11 @@ class UpdateService {
   final VersionComparer compare;
   final PkexecRunner? pkexecRunner;
   final Duration timeout;
+  final String? platformKey;
+
+  /// Everything below installs the Linux tarball. UPD-3: on Windows the service has to run the Setup; until that
+  /// exists the app only tells that there is a new version and opens its page.
+  bool get canInstall => platformKey == 'linux-x64';
 
   UpdateService({
     this.apiBase = 'https://api.github.com',
@@ -72,6 +89,7 @@ class UpdateService {
     this.guardBinaryPath = ChronosGuardService.guardBinary,
     this.guardInstalledOverride,
     this.isDevOverride,
+    String? osOverride,
     ManifestVerifier? verifier,
     FileHasher? hasher,
     VersionComparer? comparer,
@@ -79,6 +97,7 @@ class UpdateService {
     this.timeout = const Duration(seconds: 8),
   })  : currentVersion = currentVersionOverride ?? appVersion,
         installRoot = installRootOverride ?? installRootFor(),
+        platformKey = platformKeyFor(osOverride ?? Platform.operatingSystem),
         verifyManifest = verifier ??
             ((m, s) => verifyReleaseManifest(manifestJson: m, signatureB64: s)),
         hashFile = hasher ?? ((p) => sha256File(path: p)),
@@ -115,15 +134,19 @@ class UpdateService {
   }
 
   /// Returns the newest stable, signature-verified release when it is newer than
-  /// [currentVersion]; `null` when up to date, offline, or the release is invalid.
-  Future<UpdateInfo?> checkForUpdate() async {
+  /// [currentVersion]; `null` when up to date, offline, the release is invalid, or it has no package for this platform.
+  Future<UpdateInfo?> checkForUpdate() async => (await check()).info;
+
+  Future<UpdateCheck> check() async {
+    const unknown = (info: null, upToDate: false);
+    if (platformKey == null) return unknown;
     try {
       final body = await _getBytes(
         '$apiBase/repos/$repository/releases/latest',
         headers: {'Accept': 'application/vnd.github+json'},
       );
       final release = jsonDecode(utf8.decode(body));
-      if (release is! Map || release['draft'] == true || release['prerelease'] == true) return null;
+      if (release is! Map || release['draft'] == true || release['prerelease'] == true) return unknown;
 
       final assets = (release['assets'] as List? ?? const [])
           .whereType<Map>()
@@ -132,22 +155,22 @@ class UpdateService {
       final urls = Map<String, String>.fromEntries(assets);
       final manifestUrl = urls[manifestAssetName];
       final sigUrl = urls[signatureAssetName];
-      if (manifestUrl == null || sigUrl == null) return null;
+      if (manifestUrl == null || sigUrl == null) return unknown;
 
       final manifestBytes = await _getBytes(manifestUrl);
       final signature = utf8.decode(await _getBytes(sigUrl)).trim();
       final manifest = await verifyManifest(manifestBytes, signature);
 
       final tag = (release['tag_name']?.toString() ?? '').replaceFirst(RegExp(r'^v'), '');
-      if (tag.isNotEmpty && compare(tag, manifest.version) != 0) return null;
-      if (compare(manifest.version, currentVersion) <= 0) return null;
+      if (tag.isNotEmpty && compare(tag, manifest.version) != 0) return unknown;
+      if (compare(manifest.version, currentVersion) <= 0) return (info: null, upToDate: true);
 
       final asset = manifest.assets.where((a) => a.platform == platformKey).firstOrNull;
-      if (asset == null) return null;
+      if (asset == null) return unknown;
       final archiveUrl = urls[asset.name];
-      if (archiveUrl == null) return null;
+      if (archiveUrl == null) return unknown;
 
-      return UpdateInfo(
+      final info = UpdateInfo(
         version: manifest.version,
         notes: manifest.notes.isNotEmpty ? manifest.notes : (release['body']?.toString() ?? ''),
         archiveName: asset.name,
@@ -157,9 +180,12 @@ class UpdateService {
         guardSha256: manifest.guardSha256,
         manifestBytes: manifestBytes,
         signatureB64: signature,
+        // Built here, not taken from the unsigned API answer.
+        pageUrl: 'https://github.com/$repository/releases/tag/v${manifest.version}',
       );
+      return (info: info, upToDate: false);
     } catch (_) {
-      return null;
+      return unknown;
     }
   }
 
@@ -203,6 +229,7 @@ class UpdateService {
   /// symlink only moves after the new version is fully extracted and validated.
   /// Returns the path of the new `chronos_app` executable.
   Future<String> downloadAndInstall(UpdateInfo info, UpdateProgress onProgress) async {
+    if (!canInstall) throw UnsupportedError('Atualização pelo app não existe nesta plataforma ($platformKey)');
     onProgress(UpdateStage.downloading, 0);
     final archive = await _download(info, onProgress);
 

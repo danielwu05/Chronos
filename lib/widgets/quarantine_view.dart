@@ -96,10 +96,25 @@ class _QuarantineViewState extends State<QuarantineView> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final screen = MediaQuery.sizeOf(context);
+    final narrow = screen.width < 600;
+    final scrolls = narrow || screen.height < 500;
+    final scanButton = FilledButton.icon(
+      icon: _scanning
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Icon(Icons.radar, size: 18),
+      label: Text(tr.escanearProcessos),
+      onPressed: _scanning ? null : _scanSystem,
+    );
 
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
+    // Small screens scroll as a whole: with large fonts the header alone may be taller than the screen.
+    Widget fill(Widget w) => scrolls ? w : Expanded(child: w);
+
+    final content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
@@ -121,25 +136,16 @@ class _QuarantineViewState extends State<QuarantineView> {
                   ],
                 ),
               ),
-              FilledButton.icon(
-                icon: _scanning
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(Icons.radar, size: 18),
-                label: Text(tr.escanearProcessos),
-                onPressed: _scanning ? null : _scanSystem,
-              ),
+              if (!narrow) scanButton,
             ],
           ),
+          if (narrow) ...[const SizedBox(height: 12), scanButton],
           const SizedBox(height: 16),
           if (_loading)
-            const Expanded(child: Center(child: CircularProgressIndicator()))
+            fill(const Center(child: CircularProgressIndicator()))
           else if (_items.isEmpty)
-            Expanded(
-              child: Center(
+            fill(
+              Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -153,14 +159,17 @@ class _QuarantineViewState extends State<QuarantineView> {
                     Text(
                       tr.cliqueEmEscanearProcessosParaAuditar,
                       style: TextStyle(color: context.tokens.mutedText),
+                      textAlign: TextAlign.center,
                     ),
                   ],
                 ),
               ),
             )
           else
-            Expanded(
-              child: ListView.separated(
+            fill(
+              ListView.separated(
+                shrinkWrap: scrolls,
+                physics: scrolls ? const NeverScrollableScrollPhysics() : null,
                 itemCount: _items.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 8),
                 itemBuilder: (context, index) {
@@ -240,7 +249,10 @@ class _QuarantineViewState extends State<QuarantineView> {
               ),
             ),
         ],
-      ),
     );
+    const padding = EdgeInsets.all(16);
+    return scrolls
+        ? SingleChildScrollView(padding: padding, child: content)
+        : Padding(padding: padding, child: content);
   }
 }

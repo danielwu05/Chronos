@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::db;
 
+const REMINDER_BUSY_WAIT_MS: u64 = 50;
+
 pub const GLOBAL_REMINDER_CONFIG_KEY: &str = "quota_reminder_config";
 pub const FIRED_REMINDERS_STATE_KEY: &str = "quota_reminders_fired";
 pub const REMINDER_EVENTS_QUEUE_KEY: &str = "quota_reminder_events";
@@ -456,33 +458,50 @@ pub fn evaluate_and_record_at(
         *fired_list = fired_set.into_iter().collect();
     }
 
-    if state_dirty {
-        if let Ok(json) = serde_json::to_string(&state) {
-            let _ = conn.execute(
-                "INSERT INTO app_config (key, value, updated_at_utc)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_utc = excluded.updated_at_utc",
-                rusqlite::params![FIRED_REMINDERS_STATE_KEY, json, now_utc],
-            );
-        }
+    if !new_events.is_empty() && queue.events.len() > 20 {
+        let drain_n = queue.events.len() - 20;
+        queue.events.drain(0..drain_n);
     }
-
-    if !new_events.is_empty() {
-        if queue.events.len() > 20 {
-            let drain_n = queue.events.len() - 20;
-            queue.events.drain(0..drain_n);
-        }
-        if let Ok(json) = serde_json::to_string(&queue) {
-            let _ = conn.execute(
-                "INSERT INTO app_config (key, value, updated_at_utc)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_utc = excluded.updated_at_utc",
-                rusqlite::params![REMINDER_EVENTS_QUEUE_KEY, json, now_utc],
-            );
+    if state_dirty || !new_events.is_empty() {
+        let saved = save_state_and_queue(
+            &conn,
+            state_dirty.then_some(&state),
+            (!new_events.is_empty()).then_some(&queue),
+            now_utc,
+        );
+        // Banco ocupado: nada foi gravado, então nada disparou; a próxima avaliação repete o aviso.
+        if saved.is_err_and(|e| crate::attempts::is_sqlite_busy(&e)) {
+            return Vec::new();
         }
     }
 
     new_events
+}
+
+/// Grava "já avisado" e a fila de avisos juntos (tudo ou nada), sem segurar a conexão se o banco estiver ocupado.
+fn save_state_and_queue(
+    conn: &rusqlite::Connection,
+    state: Option<&FiredRemindersState>,
+    queue: Option<&ReminderEventsQueue>,
+    now_utc: i64,
+) -> rusqlite::Result<()> {
+    let _bt = crate::attempts::BusyTimeoutGuard::new(conn, REMINDER_BUSY_WAIT_MS);
+    let tx = conn.unchecked_transaction()?;
+    let rows = [
+        (FIRED_REMINDERS_STATE_KEY, state.and_then(|s| serde_json::to_string(s).ok())),
+        (REMINDER_EVENTS_QUEUE_KEY, queue.and_then(|q| serde_json::to_string(q).ok())),
+    ];
+    for (key, json) in rows {
+        if let Some(json) = json {
+            tx.execute(
+                "INSERT INTO app_config (key, value, updated_at_utc)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_utc = excluded.updated_at_utc",
+                rusqlite::params![key, json, now_utc],
+            )?;
+        }
+    }
+    tx.commit()
 }
 
 /// Evaluates all currently active rules in SQLite at `now_utc`.
@@ -882,6 +901,39 @@ mod tests {
         assert_eq!(ev_rollover.len(), 1);
         assert_eq!(ev_rollover[0].threshold_key, "pct:50");
 
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn db_lock_reminder_is_short_and_fires_exactly_once_after_release() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = init_temp_db("locked");
+        let now = 1_750_040_000;
+        let rules = [RuleReminderInput {
+            entity_id: "yt".to_string(),
+            display_name: "YouTube".to_string(),
+            daily_quota_seconds: 3600,
+            consumed_seconds: 1800,
+            remaining_seconds: 1800,
+            schedule_json: None,
+        }];
+        let ext = rusqlite::Connection::open(&db_file).unwrap();
+        ext.execute_batch("BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('ext_lock', '1', 1);")
+            .unwrap();
+        let mut fired = 0;
+        for i in 0..2 {
+            let (hold, ev) = crate::attempts::lock_probe::max_conn_wait_while(|| evaluate_and_record_at(&rules, now + i));
+            eprintln!("[hold] reminders={hold:?}");
+            assert!(hold < std::time::Duration::from_millis(300), "lembrete segurou o banco por {hold:?}");
+            fired += ev.len();
+        }
+        crate::attempts::lock_probe::assert_busy_timeout_restored();
+        ext.execute_batch("ROLLBACK;").unwrap();
+        for i in 2..5 {
+            fired += evaluate_and_record_at(&rules, now + i).len();
+        }
+        assert_eq!(fired, 1, "o aviso sai uma vez, sem se perder nem repetir");
+        assert_eq!(events_since(0).len(), 1);
         let _ = std::fs::remove_file(db_file);
     }
 }

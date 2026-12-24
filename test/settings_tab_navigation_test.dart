@@ -93,6 +93,17 @@ void main() {
     return scaffold.selectedIndex;
   }
 
+  Future<void> pumpUntilFound(WidgetTester tester, Finder finder) async {
+    final sw = Stopwatch()..start();
+    while (sw.elapsed < const Duration(seconds: 10)) {
+      if (finder.evaluate().isNotEmpty) return;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
+    final hasSpinner = find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+    fail('Timeout waiting for $finder (CircularProgressIndicator present: $hasSpinner)');
+  }
+
   Future<void> pumpAppAndSettleIo(WidgetTester tester, {Widget? app}) async {
     await tester.runAsync(() async {
       if (app != null) {
@@ -120,6 +131,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(selectedTabIndex(tester), 3, reason: 'Should be on Configurações tab');
     expect(find.byType(GeneralSettingsView), findsOneWidget);
+    await pumpUntilFound(tester, find.text(tr.aparencia));
     expect(find.text(tr.aparencia), findsWidgets, reason: 'GeneralSettingsView should finish loading');
 
     // 1. Appearance starts expanded; change light/dark mode.
@@ -158,6 +170,7 @@ void main() {
 
     // 4. Toggle a focus filter switch (e.g. Global Detox switch).
     final detoxTitle = find.text(tr.detoxGlobalTodosOsSites);
+    await pumpUntilFound(tester, detoxTitle);
     await tester.ensureVisible(detoxTitle);
     await tester.pump(const Duration(milliseconds: 50));
     final detoxRow = find.ancestor(of: detoxTitle, matching: find.byType(Row)).first;
@@ -195,6 +208,7 @@ void main() {
     await tester.tap(find.text(tr.configuracoes).first);
     await tester.pump(const Duration(milliseconds: 100));
     expect(selectedTabIndex(tester), 3);
+    await pumpUntilFound(tester, find.text(tr.aparencia));
 
     // Toggle quick theme from sidebar footer.
     await tester.tap(find.text(tr.modoClaro).first);

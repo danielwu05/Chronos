@@ -372,13 +372,15 @@ class FakeRustLibApi implements RustLibApi {
     if (t != 'SITE' && t != 'KEYWORD' && t != 'SITE_GROUP' && t != 'GROUP') {
       return false;
     }
-    final host = Uri.tryParse(target.contains('://') ? target : 'https://$target')
+    final rawHost = Uri.tryParse(target.contains('://') ? target : 'https://$target')
             ?.host
             .toLowerCase()
             .replaceFirst(RegExp(r'^www\.'), '') ??
         '';
-    final p = (pattern.trim().isEmpty ? entityId : pattern).trim().toLowerCase();
-    return host.isNotEmpty && (host == p || host.endsWith('.$p'));
+    final host = rawHost.endsWith('..') ? '' : rawHost.replaceFirst(RegExp(r'\.$'), '');
+    final rawPat = (pattern.trim().isEmpty ? entityId : pattern).trim().toLowerCase();
+    final p = rawPat.endsWith('..') ? '' : rawPat.replaceFirst(RegExp(r'^www\.'), '').replaceFirst(RegExp(r'\.$'), '');
+    return host.isNotEmpty && p.isNotEmpty && (host == p || host.endsWith('.$p'));
   }
 
   @override

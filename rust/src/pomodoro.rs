@@ -104,13 +104,23 @@ fn cfg_i64(key: &str) -> Option<i64> {
         .and_then(|v| v.trim().parse::<i64>().ok())
 }
 
+fn config_from(read: &dyn Fn(&str) -> Option<i64>) -> PomodoroConfig {
+    PomodoroConfig {
+        focus_secs: read(FOCUS_KEY).unwrap_or(DEFAULT_FOCUS_SECS),
+        break_secs: read(BREAK_KEY).unwrap_or(DEFAULT_BREAK_SECS),
+        cycles: read(CYCLES_KEY).map(|c| c.clamp(1, 12) as u32).unwrap_or(DEFAULT_CYCLES),
+    }
+}
+
 /// Stored parameters (defaults when unset).
 pub fn stored_config() -> PomodoroConfig {
-    PomodoroConfig {
-        focus_secs: cfg_i64(FOCUS_KEY).unwrap_or(DEFAULT_FOCUS_SECS),
-        break_secs: cfg_i64(BREAK_KEY).unwrap_or(DEFAULT_BREAK_SECS),
-        cycles: cfg_i64(CYCLES_KEY).map(|c| c.clamp(1, 12) as u32).unwrap_or(DEFAULT_CYCLES),
-    }
+    config_from(&cfg_i64)
+}
+
+/// [`current_at`] for callers that already hold a connection.
+pub fn current_at_on_conn(conn: &rusqlite::Connection, now: i64) -> PomodoroStatus {
+    let read = |key: &str| db::get_config_on_conn(conn, key).and_then(|v| v.trim().parse::<i64>().ok());
+    status_at(read(STARTED_KEY).unwrap_or(0), now, config_from(&read))
 }
 
 pub fn current_at(now: i64) -> PomodoroStatus {

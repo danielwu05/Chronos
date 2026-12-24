@@ -1,6 +1,7 @@
 package io.github.danielwu05.chronos
 
 import android.accessibilityservice.AccessibilityService
+import android.view.WindowManager
 
 enum class BlockDismissAction {
     GO_HOME,
@@ -14,6 +15,9 @@ data class BlockOverlayBehavior(
 )
 
 object BlockOverlayActionPolicy {
+    /** Focusable and touchable (covers the app); the screen turns off by itself as usual. */
+    const val WINDOW_FLAGS = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+
     fun resolve(isSite: Boolean, goHome: Boolean): BlockOverlayBehavior {
         if (isSite) {
             return BlockOverlayBehavior(

@@ -1,3 +1,4 @@
+use crate::attempts::{is_sqlite_busy, BusyTimeoutGuard};
 use crate::db;
 use crate::detector::ActivityDetector;
 use parking_lot::Mutex;
@@ -1396,17 +1397,45 @@ pub fn find_matching_rule<'a>(
     title: &str,
     site_rules: &'a [SiteStatusItem],
 ) -> Option<&'a SiteStatusItem> {
-    site_rules.iter().find(|rule| {
-        rule.is_active_day
-            && !rule.is_whitelisted
-            && rule_matches_web_target(
-                &rule.entity_id,
-                &rule.target_type,
-                &rule.pattern,
-                target,
-                title,
-            )
+    let mut matching = site_rules
+        .iter()
+        .filter(|rule| {
+            rule.is_active_day
+                && !rule.is_whitelisted
+                && rule_matches_web_target(
+                    &rule.entity_id,
+                    &rule.target_type,
+                    &rule.pattern,
+                    target,
+                    title,
+                )
+        })
+        .peekable();
+    let first = matching.next()?;
+    if first.is_blocked || matching.peek().is_none() {
+        return Some(first);
+    }
+    let now = crate::trusted_time::now_secs();
+    // `min_by_key` devolve a primeira em caso de empate.
+    std::iter::once(first).chain(matching).min_by_key(|rule| {
+        let pending_breath = !rule.is_blocked
+            && rule.breath_seconds > 0
+            && crate::attempts::breath_grace_until_at(&rule.entity_id, now).is_none();
+        rule_strictness_key(rule.is_blocked, pending_breath, rule.remaining_seconds)
     })
+}
+
+/// Várias regras no mesmo alvo: vale a bloqueada; sem bloqueada, a que pede respiro; senão, a de menor
+/// tempo restante. Regra parada (0 s e não bloqueada) só vale sozinha.
+/// O servidor Dart (`_findMatchedSiteRule`, `web_block_server.dart`) usa a mesma ordem.
+fn rule_strictness_key(is_blocked: bool, pending_breath: bool, remaining_seconds: i64) -> (u8, i64) {
+    let rank = match (is_blocked, pending_breath) {
+        (true, _) => 0,
+        _ if remaining_seconds <= 0 => 3,
+        (_, true) => 1,
+        _ => 2,
+    };
+    (rank, remaining_seconds)
 }
 
 pub fn find_blocked_rule<'a>(
@@ -1580,7 +1609,7 @@ pub fn browser_context_has_pending_breath_on_conn(
     {
         return false;
     }
-    let pre = EvalEnvPre::from_conn_isolated(conn);
+    let pre = EvalEnvPre::from_conn_isolated(conn, now);
     let ctx = EvalEnvContext::from_conn(conn, now, pre);
     let rules_data = collect_site_rules_data(conn, ctx.day_start, ctx.day_end);
     browser_context_matches_pending_breath_in_rules(
@@ -2029,8 +2058,21 @@ fn enforce_app_target_block(
 
     let is_webapp = app.is_webapp();
     // Block screen (like the +18 cover) only when the app was really open.
-    let was_open = (!app.is_launcher() && !is_webapp && get_detector().lock().is_process_running(&app.exec))
-        || windows.iter().any(|w| w.matches_app(&app.name, &app.exec));
+    let has_matching_window = if is_webapp {
+        windows.iter().any(|w| {
+            !crate::self_guard::is_chronos_window(&w.class, &w.initial_class)
+                && !crate::self_guard::is_chronos_block_page_title(&w.title)
+                && w.matches_app(&app.name, &app.exec)
+        })
+    } else {
+        windows.iter().any(|w| {
+            crate::detector::classify_window_for_app_block(w, &app.name, &app.exec).is_some()
+        })
+    };
+    let was_open = (!app.is_launcher()
+        && !is_webapp
+        && get_detector().lock().is_process_running(&app.exec))
+        || has_matching_window;
     if was_open {
         let attempt_entity = if app.exec.trim().is_empty() {
             app.name.as_str()
@@ -2046,65 +2088,123 @@ fn enforce_app_target_block(
     }
 
     let _close_dbg = enter_close_debug(reason, "engine::enforce_app_target_block");
-    if app.is_launcher_hosted_game() {
-        let app_id = app.extract_steam_app_id();
-        tick_debug_record_close_action(
-            "kill_steam_appid_processes",
-            &app.name,
-            reason,
-            "engine::enforce_app_target_block",
-        );
-        get_detector()
-            .lock()
-            .kill_steam_appid_processes(app_id.unwrap_or(0), &app.name);
-        ActivityDetector::close_game_window_only(&app.name, app_id);
-    } else if app.is_launcher() {
-        ActivityDetector::close_window_by_title(&app.name);
-        ActivityDetector::close_window_by_title(&app.exec);
-    } else if is_webapp {
-        let aw = crate::platform::current().active_window();
-        for w in windows.iter().filter(|w| w.matches_app(&app.name, &app.exec)) {
-            if !w.address.is_empty() {
-                let _ = close_window_by_address_logged(
-                    aw,
-                    &w.address,
-                    reason,
-                    "engine::enforce_app_target_block",
-                );
-            } else if !w.title.trim().is_empty() {
-                let _ = close_window_by_title_logged(
-                    aw,
-                    w.title.trim(),
-                    reason,
-                    "engine::enforce_app_target_block",
-                );
-            }
-        }
-    } else {
-        tick_debug_record_close_action(
-            "kill_processes",
-            &app.exec,
-            reason,
-            "engine::enforce_app_target_block",
-        );
-        get_detector().lock().kill_processes(&app.exec);
-        // Its windows, whatever process / wrapper owns them (never a browser: web-apps
-        // share the browser's process and are closed by window instead).
-        // Matched by window class only: a terminal titled "discord - nvim" is not Discord.
-        let by_class = |w: &crate::detector::WindowInfo| {
-            crate::detector::WindowInfo { title: String::new(), ..w.clone() }.matches_app(&app.name, &app.exec)
-        };
-        for w in windows.iter().filter(|w| w.pid > 1 && !w.is_browser() && by_class(w)) {
+    let aw = crate::platform::current().active_window();
+    close_app_target_with(
+        app,
+        reason,
+        "engine::enforce_app_target_block",
+        windows,
+        aw,
+        &mut |exec| {
             tick_debug_record_close_action(
-                "kill_pid_tree",
-                &w.pid.to_string(),
+                "kill_processes",
+                exec,
                 reason,
                 "engine::enforce_app_target_block",
             );
-            get_detector().lock().kill_pid_tree(w.pid);
+            get_detector().lock().kill_processes(exec);
+        },
+        &mut |pid| {
+            tick_debug_record_close_action(
+                "kill_pid_tree",
+                &pid.to_string(),
+                reason,
+                "engine::enforce_app_target_block",
+            );
+            get_detector().lock().kill_pid_tree(pid);
+        },
+        &mut |app_id, game_name| {
+            tick_debug_record_close_action(
+                "kill_steam_appid_processes",
+                game_name,
+                reason,
+                "engine::enforce_app_target_block",
+            );
+            get_detector()
+                .lock()
+                .kill_steam_appid_processes(app_id.unwrap_or(0), game_name);
+            ActivityDetector::close_game_window_only(game_name, app_id);
+        },
+    );
+}
+
+fn close_matched_app_windows(
+    app: &AppTarget,
+    reason: &str,
+    caller: &str,
+    windows: &[crate::detector::WindowInfo],
+    aw: &dyn crate::platform::ActiveWindow,
+    mut kill_pid_tree: Option<&mut dyn FnMut(u32)>,
+) {
+    let mut seen_pids = std::collections::HashSet::new();
+    for w in windows {
+        let Some(match_kind) =
+            crate::detector::classify_window_for_app_block(w, &app.name, &app.exec)
+        else {
+            continue;
+        };
+        if !w.address.is_empty() {
+            let _ = close_window_by_address_logged(aw, &w.address, reason, caller);
+        } else if match_kind == crate::detector::AppWindowCloseMatch::DirectProcessOrClass
+            && w.pid > 1
+        {
+            let _ = close_window_by_pid_logged(aw, w.pid, reason, caller);
+        } else if !w.title.trim().is_empty() {
+            let _ = close_window_by_title_logged(aw, w.title.trim(), reason, caller);
         }
-        ActivityDetector::close_window_by_title(&app.name);
-        ActivityDetector::close_window_by_title(&app.exec);
+
+        if match_kind == crate::detector::AppWindowCloseMatch::DirectProcessOrClass
+            && w.pid > 1
+            && seen_pids.insert(w.pid)
+        {
+            if let Some(ref mut kill_fn) = kill_pid_tree {
+                kill_fn(w.pid);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn close_app_target_with(
+    app: &AppTarget,
+    reason: &str,
+    caller: &str,
+    windows: &[crate::detector::WindowInfo],
+    aw: &dyn crate::platform::ActiveWindow,
+    kill_exec: &mut dyn FnMut(&str),
+    kill_pid_tree: &mut dyn FnMut(u32),
+    kill_steam_game: &mut dyn FnMut(Option<i64>, &str),
+) {
+    if crate::self_guard::is_chronos_app_target(&app.exec)
+        || crate::self_guard::is_chronos_app_target(&app.name)
+    {
+        return;
+    }
+    if app.name.trim().is_empty() && app.exec.trim().is_empty() {
+        return;
+    }
+    if app.is_launcher_hosted_game() {
+        let app_id = app.extract_steam_app_id();
+        kill_steam_game(app_id, &app.name);
+    } else if app.is_launcher() {
+        close_matched_app_windows(app, reason, caller, windows, aw, None);
+    } else if app.is_webapp() {
+        for w in windows.iter().filter(|w| {
+            !crate::self_guard::is_chronos_window(&w.class, &w.initial_class)
+                && !crate::self_guard::is_chronos_block_page_title(&w.title)
+                && w.matches_app(&app.name, &app.exec)
+        }) {
+            if !w.address.is_empty() {
+                let _ = close_window_by_address_logged(aw, &w.address, reason, caller);
+            } else if !w.title.trim().is_empty() {
+                let _ = close_window_by_title_logged(aw, w.title.trim(), reason, caller);
+            }
+        }
+    } else {
+        if !app.exec.trim().is_empty() {
+            kill_exec(&app.exec);
+        }
+        close_matched_app_windows(app, reason, caller, windows, aw, Some(kill_pid_tree));
     }
 }
 
@@ -2854,7 +2954,8 @@ impl EvalEnvPre {
         }
     }
 
-    pub(crate) fn from_conn_isolated(conn: &rusqlite::Connection) -> Self {
+    /// Same data as [`Self::load`], read only from `conn` (Windows Guard, or callers already holding the lock).
+    pub(crate) fn from_conn_isolated(conn: &rusqlite::Connection, now: i64) -> Self {
         let penalty_until = conn
             .query_row("SELECT value FROM app_config WHERE key = 'penalty_until'", [], |r| r.get::<_, String>(0))
             .ok()
@@ -2873,15 +2974,11 @@ impl EvalEnvPre {
         Self {
             penalty_until,
             leisure_locked_start,
-            emergency_bonuses: std::collections::BTreeMap::new(),
-            pomodoro_status: crate::pomodoro::PomodoroStatus {
-                phase: crate::pomodoro::Phase::Off,
-                cycle: 0,
-                total_cycles: 0,
-                remaining_secs: 0,
-                phase_ends_utc: 0,
-            },
-            wl_groups: Vec::new(),
+            emergency_bonuses: db::get_config_on_conn(conn, EMERGENCY_DAILY_BONUSES_KEY)
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default(),
+            pomodoro_status: crate::pomodoro::current_at_on_conn(conn, now),
+            wl_groups: db::get_all_whitelist_groups_on_conn(conn),
             device_id,
         }
     }
@@ -2936,7 +3033,11 @@ impl EvalEnvContext {
         let (day_start, day_end, today_date) = (lt.day_start, lt.day_end, lt.today_date);
         let (dow, h, m, s) = (lt.dow, lt.cur_h, lt.cur_m, lt.cur_s);
 
-        let _ = db::ensure_monthly_token_reset_on_conn(conn, now);
+        {
+            // Na virada do mês isto grava, e o `/api/check` passa por aqui: ocupado → fica para a próxima leitura.
+            let _bt = BusyTimeoutGuard::new(conn, MONTH_RESET_BUSY_WAIT_MS);
+            let _ = db::ensure_monthly_token_reset_on_conn(conn, now);
+        }
         let (emergency_tokens, leisure_locked_until): (i64, i64) = conn
             .query_row(
                 "SELECT remaining_tokens, leisure_locked_until_utc FROM emergency_tokens WHERE id = 1",
@@ -4254,19 +4355,40 @@ pub fn use_emergency_token(entity_id: &str) -> QuotaUpdateResult {
         };
     }
     let _ = crate::locked_tz::locked_tz();
-    let now = crate::trusted_time::now_secs();
-    let conn_mutex = db::get_conn();
-    let mut conn = conn_mutex.lock();
-    let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
-        Ok(tx) => tx,
-        Err(e) => {
+    // Banco ocupado: espera SEM segurar a conexão (o `/api/check` precisa dela); só há sucesso com commit.
+    let deadline = std::time::Instant::now() + crate::attempts::USER_WRITE_WAIT;
+    let result = loop {
+        {
+            let conn = db::get_conn().lock();
+            let _bt = BusyTimeoutGuard::new(&conn, 0);
+            let begun =
+                rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate);
+            match begun {
+                Ok(tx) => break use_emergency_token_on_tx(tx, entity_id, crate::trusted_time::now_secs()),
+                Err(e) if !is_sqlite_busy(&e) => {
+                    return QuotaUpdateResult {
+                        success: false,
+                        message: format!("Erro ao iniciar transação de token: {e}"),
+                    };
+                }
+                Err(_) => {}
+            }
+        }
+        if std::time::Instant::now() >= deadline {
             return QuotaUpdateResult {
                 success: false,
-                message: format!("Erro ao iniciar transação de token: {e}"),
+                message: crate::attempts::DB_BUSY_MESSAGE.to_string(),
             };
         }
+        std::thread::sleep(crate::attempts::BUSY_RETRY_SLEEP);
     };
+    if result.success {
+        db::bump_state_revision();
+    }
+    result
+}
 
+fn use_emergency_token_on_tx(tx: rusqlite::Transaction<'_>, entity_id: &str, now: i64) -> QuotaUpdateResult {
     let rule: Option<(i64, i32, Option<i64>)> = tx
         .query_row(
             "SELECT daily_quota_seconds, is_blocked_completely, weekend_quota_seconds FROM rules WHERE entity_id = ?1",
@@ -4398,8 +4520,6 @@ pub fn use_emergency_token(entity_id: &str) -> QuotaUpdateResult {
             message: format!("Erro ao confirmar uso do token: {e}"),
         };
     }
-    drop(conn);
-    db::bump_state_revision();
 
     QuotaUpdateResult {
         success: true,
@@ -4513,20 +4633,13 @@ fn collect_site_rules_data(
 }
 
 pub fn get_all_site_rules_status_on_conn(conn: &rusqlite::Connection, now: i64) -> Vec<SiteStatusItem> {
-    let pre = EvalEnvPre::from_conn_isolated(conn);
+    let pre = EvalEnvPre::from_conn_isolated(conn, now);
     let ctx = EvalEnvContext::from_conn(conn, now, pre);
     let rules_data = collect_site_rules_data(conn, ctx.day_start, ctx.day_end);
     let mut list = Vec::new();
     for (entity_id, display_name, daily_quota_raw, forced_blocked, target_type, pattern, weekend_quota, schedule_json, consumed, breath_seconds) in rules_data {
-        let base_quota = if ctx.is_weekend && weekend_quota.unwrap_or(0) > 0 {
-            weekend_quota.unwrap()
-        } else {
-            daily_quota_raw
-        };
-        let daily_quota = crate::sync::reserve::apply_reserve_cap(
-            base_quota,
-            ctx.reserve_caps.get(&entity_id).copied(),
-        );
+        let daily_quota =
+            resolve_effective_daily_quota_with_ctx_on_conn(conn, &entity_id, daily_quota_raw, weekend_quota, &ctx);
         let outcome = evaluate_rule_block_resolved(
             &entity_id,
             daily_quota,
@@ -4850,7 +4963,7 @@ pub fn evaluate_foreground_on_conn(
     if clean_id.is_empty() || crate::self_guard::is_chronos_target(clean_id) {
         return empty_decision;
     }
-    let pre = EvalEnvPre::from_conn_isolated(conn);
+    let pre = EvalEnvPre::from_conn_isolated(conn, now);
     let ctx = EvalEnvContext::from_conn(conn, now, pre);
     let matching = load_matching_foreground_rules(conn, clean_id, ctx.day_start, ctx.day_end);
     if matching.is_empty() {
@@ -4858,15 +4971,8 @@ pub fn evaluate_foreground_on_conn(
     }
     let mut best_allowed: Option<ForegroundDecision> = None;
     for rule in matching {
-        let base_quota = if ctx.is_weekend && rule.weekend_quota.unwrap_or(0) > 0 {
-            rule.weekend_quota.unwrap()
-        } else {
-            rule.daily_quota_raw
-        };
-        let daily_quota = crate::sync::reserve::apply_reserve_cap(
-            base_quota,
-            ctx.reserve_caps.get(&rule.entity_id).copied(),
-        );
+        let daily_quota =
+            resolve_effective_daily_quota_with_ctx_on_conn(conn, &rule.entity_id, rule.daily_quota_raw, rule.weekend_quota, &ctx);
         let outcome = evaluate_rule_block_resolved(
             &rule.entity_id,
             daily_quota,
@@ -5050,11 +5156,8 @@ pub fn evaluate_foreground(identity: &str, now: i64) -> ForegroundDecision {
                 requires_breath,
                 breath_grace_until_utc: grace_until,
             };
-            let replace = match &best_allowed {
-                None => true,
-                Some(prev) => candidate.remaining_seconds < prev.remaining_seconds,
-            };
-            if replace {
+            let key = |d: &ForegroundDecision| rule_strictness_key(false, d.requires_breath, d.remaining_seconds);
+            if best_allowed.as_ref().map_or(true, |prev| key(&candidate) < key(prev)) {
                 best_allowed = Some(candidate);
             }
         }
@@ -5153,12 +5256,19 @@ pub fn record_usage_interval(identity: &str, start: i64, end: i64) -> bool {
                     )
                     .ok()
                     .flatten();
+                let pending_ended = pending_usage_max_ended(&entity_id, day_start, chunk_end);
+                let max_ended = max_ended.max(pending_ended);
 
                 if max_ended.is_some_and(|ended| ended >= chunk_end) {
                     continue;
                 }
                 let eff_start = cursor.max(max_ended.unwrap_or(cursor));
                 if chunk_end <= eff_start {
+                    continue;
+                }
+                if pending_ended.is_some() {
+                    // A fila ainda não foi gravada: entra atrás dela, senão o mesmo trecho contaria 2x.
+                    add_pending_usage(&entity_id, day_start, eff_start, chunk_end);
                     continue;
                 }
 
@@ -6269,7 +6379,24 @@ fn try_exec_usage_write_once(
             Some("database or disk is full (test)".to_string()),
         ));
     }
-    conn.execute(sql, params)
+    let _bt = BusyTimeoutGuard::new(conn, usage_busy_wait_ms());
+    let result = conn.execute(sql, params);
+    if result.as_ref().is_err_and(is_sqlite_busy) {
+        *LAST_USAGE_BUSY.lock() = Some(std::time::Instant::now());
+    }
+    result
+}
+
+/// Uso que não gravou fica em `PENDING_USAGE` e vai no tick seguinte: não vale segurar a conexão por ele.
+const USAGE_BUSY_WAIT_MS: u64 = 50;
+/// Uma espera por tick, não uma por regra.
+const USAGE_BUSY_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(700);
+const MONTH_RESET_BUSY_WAIT_MS: u64 = 20;
+static LAST_USAGE_BUSY: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+fn usage_busy_wait_ms() -> u64 {
+    let recently_busy = LAST_USAGE_BUSY.lock().is_some_and(|t| t.elapsed() < USAGE_BUSY_COOLDOWN);
+    if recently_busy { 0 } else { USAGE_BUSY_WAIT_MS }
 }
 
 fn exec_usage_write(
@@ -6379,16 +6506,20 @@ fn flush_pending_usage_on_conn(conn: &rusqlite::Connection) -> bool {
                 continue;
             }
             let interval_id = format!("{}_{}_{}", entity_id, device_id, s);
-            if let Ok(changed) = exec_usage_write(
+            match exec_usage_write(
                 conn,
                 "INSERT OR IGNORE INTO usage_intervals (interval_id, entity_id, device_id, started_at_utc, ended_at_utc, synced)
                  VALUES (?1, ?2, ?3, ?4, ?5, 0)",
                 (&interval_id, &entity_id, &device_id, s, e),
             ) {
-                if changed > 0 {
-                    flushed_any = true;
+                Ok(changed) => {
+                    if changed > 0 {
+                        flushed_any = true;
+                    }
+                    remove_pending_span(&entity_id, day_start, (s, e));
                 }
-                remove_pending_span(&entity_id, day_start, (s, e));
+                Err(err) if is_sqlite_busy(&err) => return flushed_any,
+                Err(_) => {}
             }
         }
     }
@@ -6457,7 +6588,10 @@ pub(crate) fn update_usage_for_tick(
     flush_pending_usage_on_conn(conn);
     let (day_start, day_end, _) = db::local_day_bounds_and_date(conn, now);
     let local_id = crate::sync::merge::local_device_id_from_conn(conn);
-    let _ = crate::sync::merge::migrate_today_local_device_intervals(conn, &local_id, now);
+    {
+        let _bt = BusyTimeoutGuard::new(conn, usage_busy_wait_ms());
+        let _ = crate::sync::merge::migrate_today_local_device_intervals(conn, &local_id, now);
+    }
     let consumed = consumed_for_rule_on_conn(conn, entity_id, day_start, day_end);
 
     if !should_count {
@@ -6485,6 +6619,19 @@ pub(crate) fn update_usage_for_tick(
     if effective_max_ended.is_some_and(|ended| ended >= now) {
         tick_debug_record_usage(effective_max_ended, "skipped:max_ended>=now", consumed);
         return Some(consumed);
+    }
+    if pending_ended.is_some() {
+        // A fila ainda não foi gravada: este segundo entra atrás dela (gravar direto contaria 2x o que está
+        // na fila) e emenda atrasos de até 3 s, como `should_extend_interval` faz com o banco livre.
+        let last_nc = LAST_NONCOUNTED.lock().get(entity_id).copied();
+        let started_at = effective_max_ended
+            .filter(|ended| should_extend_interval(*ended, now, last_nc))
+            .unwrap_or(now - 1)
+            .max(day_start);
+        add_pending_usage(entity_id, day_start, started_at, now);
+        let updated_consumed = consumed_for_rule_on_conn(conn, entity_id, day_start, day_end);
+        tick_debug_record_usage(effective_max_ended, "pending", updated_consumed);
+        return Some(updated_consumed);
     }
 
     let mut active_stmt = match conn.prepare(
@@ -6552,6 +6699,12 @@ pub fn is_entity_counting(entity_id: &str) -> bool {
     let Some(conn) = db::try_get_conn() else {
         return crate::rules_snapshot::is_degraded_entity_counting(entity_id, now);
     };
+    let waiting_in_memory = PENDING_USAGE.lock().iter().any(|((id, _), spans)| {
+        id == entity_id && spans.iter().any(|&(s, e)| s <= now + 5 && e >= now - 2)
+    });
+    if waiting_in_memory {
+        return true;
+    }
     let conn = conn.lock();
     conn.query_row(
         "SELECT COALESCE(MAX(ended_at_utc), 0) FROM usage_intervals
@@ -10097,62 +10250,45 @@ pub fn close_breath_target(entity_id: &str, address: &str) {
         return;
     };
     let windows = ActivityDetector::get_all_windows_info();
+    let aw = crate::platform::current().active_window();
     let close_app = |app: &AppTarget| {
-        if app.is_launcher_hosted_game() {
-            let app_id = app.extract_steam_app_id();
-            tick_debug_record_close_action(
-                "kill_steam_appid_processes",
-                &app.name,
-                "respiro_desistiu",
-                "engine::close_breath_target",
-            );
-            get_detector().lock().kill_steam_appid_processes(app_id.unwrap_or(0), &app.name);
-            ActivityDetector::close_game_window_only(&app.name, app_id);
-        } else if app.is_launcher() {
-            ActivityDetector::close_window_by_title(&app.name);
-            ActivityDetector::close_window_by_title(&app.exec);
-        } else if app.is_webapp() {
-            let aw = crate::platform::current().active_window();
-            for w in windows.iter().filter(|w| w.matches_app(&app.name, &app.exec)) {
-                if !w.address.is_empty() {
-                    let _ = close_window_by_address_logged(
-                        aw,
-                        &w.address,
-                        "respiro_desistiu",
-                        "engine::close_breath_target",
-                    );
-                } else if !w.title.trim().is_empty() {
-                    let _ = close_window_by_title_logged(
-                        aw,
-                        w.title.trim(),
-                        "respiro_desistiu",
-                        "engine::close_breath_target",
-                    );
-                }
-            }
-        } else {
-            tick_debug_record_close_action(
-                "kill_processes",
-                &app.exec,
-                "respiro_desistiu",
-                "engine::close_breath_target",
-            );
-            get_detector().lock().kill_processes(&app.exec);
-            let by_class = |w: &crate::detector::WindowInfo| {
-                crate::detector::WindowInfo { title: String::new(), ..w.clone() }.matches_app(&app.name, &app.exec)
-            };
-            for w in windows.iter().filter(|w| w.pid > 1 && !w.is_browser() && by_class(w)) {
+        close_app_target_with(
+            app,
+            "respiro_desistiu",
+            "engine::close_breath_target",
+            &windows,
+            aw,
+            &mut |exec| {
                 tick_debug_record_close_action(
-                    "kill_pid_tree",
-                    &w.pid.to_string(),
+                    "kill_processes",
+                    exec,
                     "respiro_desistiu",
                     "engine::close_breath_target",
                 );
-                get_detector().lock().kill_pid_tree(w.pid);
-            }
-            ActivityDetector::close_window_by_title(&app.name);
-            ActivityDetector::close_window_by_title(&app.exec);
-        }
+                get_detector().lock().kill_processes(exec);
+            },
+            &mut |pid| {
+                tick_debug_record_close_action(
+                    "kill_pid_tree",
+                    &pid.to_string(),
+                    "respiro_desistiu",
+                    "engine::close_breath_target",
+                );
+                get_detector().lock().kill_pid_tree(pid);
+            },
+            &mut |app_id, game_name| {
+                tick_debug_record_close_action(
+                    "kill_steam_appid_processes",
+                    game_name,
+                    "respiro_desistiu",
+                    "engine::close_breath_target",
+                );
+                get_detector()
+                    .lock()
+                    .kill_steam_appid_processes(app_id.unwrap_or(0), game_name);
+                ActivityDetector::close_game_window_only(game_name, app_id);
+            },
+        );
     };
     if target_type == "GROUP" {
         let (apps, _) = parse_group_pattern_rich(&pattern);
@@ -11888,7 +12024,7 @@ mod breath_tests {
         crate::locked_tz::invalidate_cache();
         let ctx = {
             let conn = db::get_conn().lock();
-            let pre = EvalEnvPre::from_conn_isolated(&conn);
+            let pre = EvalEnvPre::from_conn_isolated(&conn, fri_2200_sp);
             EvalEnvContext::from_conn(&conn, fri_2200_sp, pre)
         };
         assert!(!ctx.is_weekend);
@@ -13600,6 +13736,391 @@ mod f6_w_breath_deadlock_tests {
 
         let _ = std::fs::remove_file(&db_file);
     }
+
+    struct App1FakeWindowSystem {
+        windows: Vec<crate::detector::WindowInfo>,
+        closed_addresses: parking_lot::Mutex<Vec<String>>,
+        closed_pids: parking_lot::Mutex<Vec<u32>>,
+        killed_execs: parking_lot::Mutex<Vec<String>>,
+        killed_pid_trees: parking_lot::Mutex<Vec<u32>>,
+    }
+
+    impl App1FakeWindowSystem {
+        fn new(windows: Vec<crate::detector::WindowInfo>) -> Self {
+            Self {
+                windows,
+                closed_addresses: parking_lot::Mutex::new(Vec::new()),
+                closed_pids: parking_lot::Mutex::new(Vec::new()),
+                killed_execs: parking_lot::Mutex::new(Vec::new()),
+                killed_pid_trees: parking_lot::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn run_block(&self, app: &AppTarget) {
+            close_app_target_with(
+                app,
+                "quota_exceeded",
+                "test::app1",
+                &self.windows,
+                self,
+                &mut |exec| self.killed_execs.lock().push(exec.to_string()),
+                &mut |pid| self.killed_pid_trees.lock().push(pid),
+                &mut |_, _| {},
+            );
+        }
+
+        fn closed_addrs(&self) -> Vec<String> {
+            self.closed_addresses.lock().clone()
+        }
+
+        fn closed_pids(&self) -> Vec<u32> {
+            self.closed_pids.lock().clone()
+        }
+
+        fn killed_pids(&self) -> Vec<u32> {
+            self.killed_pid_trees.lock().clone()
+        }
+    }
+
+    impl crate::platform::ActiveWindow for App1FakeWindowSystem {
+        fn is_supported(&self) -> bool { true }
+        fn focused_window(&self) -> Result<Option<crate::platform::WindowRecord>, String> { Ok(None) }
+        fn all_windows(&self) -> Result<Vec<crate::platform::WindowRecord>, String> {
+            Ok(self.windows.iter().map(|w| crate::platform::WindowRecord {
+                address: w.address.clone(),
+                class: w.class.clone(),
+                initial_class: w.initial_class.clone(),
+                title: w.title.clone(),
+                pid: w.pid,
+                geometry: None,
+                fullscreen: false,
+                visibility: None,
+            }).collect())
+        }
+        fn close_window_by_address(&self, address: &str) -> Result<(), String> {
+            self.closed_addresses.lock().push(address.to_string());
+            Ok(())
+        }
+        fn close_window_by_pid(&self, pid: u32) -> Result<(), String> {
+            self.closed_pids.lock().push(pid);
+            for w in &self.windows {
+                if w.pid == pid && !w.address.is_empty() {
+                    self.closed_addresses.lock().push(w.address.clone());
+                }
+            }
+            Ok(())
+        }
+        fn close_window_by_class_pattern(&self, class_pattern: &str) -> Result<(), String> {
+            for w in &self.windows {
+                if crate::self_guard::is_chronos_window(&w.class, &w.initial_class)
+                    || crate::self_guard::is_chronos_block_page_title(&w.title)
+                {
+                    continue;
+                }
+                if crate::platform::windows::windows_class_matches_close_pattern(
+                    &w.class,
+                    &w.initial_class,
+                    class_pattern,
+                ) {
+                    self.closed_addresses.lock().push(w.address.clone());
+                }
+            }
+            Ok(())
+        }
+        fn close_window_by_title(&self, title: &str) -> Result<(), String> {
+            for w in &self.windows {
+                if crate::self_guard::is_chronos_window(&w.class, &w.initial_class)
+                    || crate::self_guard::is_chronos_block_page_title(&w.title)
+                {
+                    continue;
+                }
+                if crate::platform::windows::windows_title_matches_close_pattern(&w.title, title) {
+                    self.closed_addresses.lock().push(w.address.clone());
+                }
+            }
+            Ok(())
+        }
+        fn is_screen_locked(&self) -> Result<bool, String> { Ok(false) }
+    }
+
+    fn fake_win(address: &str, class: &str, title: &str, pid: u32) -> crate::detector::WindowInfo {
+        crate::detector::WindowInfo {
+            address: address.to_string(),
+            class: class.to_string(),
+            initial_class: class.to_string(),
+            title: title.to_string(),
+            pid,
+        }
+    }
+
+    #[test]
+    fn app1_1_microsoft_teams_does_not_close_edge() {
+        let edge = fake_win("0xedge", "msedge", "x - Microsoft Edge", 101);
+        let teams = fake_win("0xteams", "ms-teams", "Microsoft Teams", 102);
+        let sys = App1FakeWindowSystem::new(vec![edge.clone(), teams.clone()]);
+        sys.run_block(&AppTarget {
+            name: "Microsoft Teams".into(),
+            exec: "ms-teams.exe".into(),
+        });
+        assert!(!sys.closed_addrs().contains(&"0xedge".to_string()), "Edge nao pode fechar: {:?}", sys.closed_addrs());
+        assert!(!sys.killed_pids().contains(&101));
+        assert!(sys.closed_addrs().contains(&"0xteams".to_string()));
+
+        // Mesmo sem exec ou com exec igual ao nome composto, nunca reduz para "microsoft" nem fecha Edge.
+        for exec in ["Microsoft Teams", ""] {
+            let sys2 = App1FakeWindowSystem::new(vec![edge.clone(), teams.clone()]);
+            sys2.run_block(&AppTarget {
+                name: "Microsoft Teams".into(),
+                exec: exec.into(),
+            });
+            assert!(!sys2.closed_addrs().contains(&"0xedge".to_string()), "exec={exec:?}: {:?}", sys2.closed_addrs());
+            assert!(!sys2.killed_pids().contains(&101));
+        }
+    }
+
+    #[test]
+    fn app1_2_discord_does_not_close_browser_tab_but_closes_discord() {
+        let chrome = fake_win("0xchrome", "google-chrome", "Discord - Google Chrome", 201);
+        let firefox = fake_win("0xff", "firefox", "Discord | Chat - Mozilla Firefox", 202);
+        let edge = fake_win("0xedge", "msedge", "Discord", 203);
+        let discord = fake_win("0xdisc", "discord", "Discord", 204);
+        let sys = App1FakeWindowSystem::new(vec![chrome, firefox, edge, discord]);
+        sys.run_block(&AppTarget {
+            name: "Discord".into(),
+            exec: "discord.exe".into(),
+        });
+        assert!(!sys.closed_addrs().contains(&"0xchrome".to_string()), "Chrome nao pode fechar: {:?}", sys.closed_addrs());
+        assert!(!sys.closed_addrs().contains(&"0xff".to_string()), "Firefox nao pode fechar: {:?}", sys.closed_addrs());
+        assert!(!sys.closed_addrs().contains(&"0xedge".to_string()), "Edge nao pode fechar: {:?}", sys.closed_addrs());
+        assert!(sys.closed_addrs().contains(&"0xdisc".to_string()), "Discord deve fechar");
+        assert!(sys.killed_pids().contains(&204));
+    }
+
+    #[test]
+    fn app1_3_steam_launcher_does_not_close_chrome_or_explorer_but_closes_steam() {
+        let chrome = fake_win("0xchrome", "google-chrome", "Steam Store - Chrome", 301);
+        let explorer = fake_win("0xexp", "explorer", "Steam", 302);
+        let steam = fake_win("0xsteam", "steam", "Steam", 303);
+        let sys = App1FakeWindowSystem::new(vec![chrome, explorer, steam]);
+        let app = AppTarget { name: "Steam".into(), exec: "steam".into() };
+        assert!(app.is_launcher() && !app.is_launcher_hosted_game());
+        sys.run_block(&app);
+        assert!(!sys.closed_addrs().contains(&"0xchrome".to_string()), "Chrome nao pode fechar: {:?}", sys.closed_addrs());
+        assert!(!sys.closed_addrs().contains(&"0xexp".to_string()), "Explorer nao pode fechar: {:?}", sys.closed_addrs());
+        assert!(sys.closed_addrs().contains(&"0xsteam".to_string()), "Steam deve fechar");
+    }
+
+    #[test]
+    fn app1_4_code_does_not_close_terminal_nvim() {
+        let term = fake_win("0xterm", "alacritty", "code - nvim", 401);
+        let wt = fake_win("0xwt", "windowsterminal", "code - nvim", 402);
+        let vscode = fake_win("0xcode", "code", "main.rs - Visual Studio Code", 403);
+        let sys = App1FakeWindowSystem::new(vec![term, wt, vscode]);
+        sys.run_block(&AppTarget { name: "Code".into(), exec: "code".into() });
+        assert!(!sys.closed_addrs().contains(&"0xterm".to_string()), "terminal nao pode fechar: {:?}", sys.closed_addrs());
+        assert!(!sys.closed_addrs().contains(&"0xwt".to_string()), "Windows Terminal nao pode fechar: {:?}", sys.closed_addrs());
+        assert!(sys.closed_addrs().contains(&"0xcode".to_string()), "VS Code deve fechar");
+    }
+
+    #[test]
+    fn app1_5_common_single_word_name_does_not_close_word_document() {
+        let word = fake_win("0xword", "winword", "Notas da aula - Word", 501);
+        let writer = fake_win("0xlo", "libreoffice-writer", "Notas da aula", 502);
+        let sys = App1FakeWindowSystem::new(vec![word, writer]);
+        sys.run_block(&AppTarget { name: "Notas".into(), exec: "notas".into() });
+        assert!(sys.closed_addrs().is_empty(), "nenhum documento deve fechar: {:?}", sys.closed_addrs());
+        assert!(sys.killed_pids().is_empty());
+    }
+
+    #[test]
+    fn app1_6_store_app_application_frame_host_closes_only_matching_window() {
+        let calc_exact = fake_win("0xcalc1", "applicationframehost", "Calculadora", 600);
+        let calc_dash = fake_win("0xcalc2", "ApplicationFrameHost.exe", "Científica - Calculadora", 600);
+        let calc_endash = fake_win("0xcalc3", "applicationframehost", "Conversor \u{2013} Calculadora", 600);
+        let other_uwp = fake_win("0xfotos", "applicationframehost", "Fotos", 600);
+        let other_sub = fake_win("0xsub", "applicationframehost", "Calculadora Científica Avançada", 600);
+        let sys = App1FakeWindowSystem::new(vec![calc_exact, calc_dash, calc_endash, other_uwp, other_sub]);
+        sys.run_block(&AppTarget { name: "Calculadora".into(), exec: "calculadora".into() });
+        let closed = sys.closed_addrs();
+        assert!(closed.contains(&"0xcalc1".to_string()), "UWP exato deve fechar");
+        assert!(closed.contains(&"0xcalc2".to_string()), "UWP sufixo - deve fechar");
+        assert!(closed.contains(&"0xcalc3".to_string()), "UWP sufixo en-dash deve fechar");
+        assert!(!closed.contains(&"0xfotos".to_string()), "outra UWP nao pode fechar");
+        assert!(!closed.contains(&"0xsub".to_string()), "substring UWP nao pode fechar");
+        assert!(!sys.killed_pids().contains(&600), "nunca matar ApplicationFrameHost");
+        assert!(!sys.closed_pids().contains(&600), "nunca fechar ApplicationFrameHost por PID");
+    }
+
+    #[test]
+    fn app1_7_empty_or_whitespace_name_exec_closes_nothing() {
+        let w1 = fake_win("0x1", "", "", 701);
+        let w2 = fake_win("0x2", "discord", "Discord", 702);
+        let sys = App1FakeWindowSystem::new(vec![w1, w2]);
+        sys.run_block(&AppTarget { name: "".into(), exec: "".into() });
+        sys.run_block(&AppTarget { name: "   ".into(), exec: "   ".into() });
+        assert!(sys.closed_addrs().is_empty());
+        assert!(sys.closed_pids().is_empty());
+        assert!(sys.killed_pids().is_empty());
+    }
+
+    #[test]
+    fn app1_8_accents_and_case_insensitive_match() {
+        let calc = fake_win("0x1", "calculadora", "CALCULADORA", 801);
+        let uwp_calc = fake_win("0x2", "applicationframehost", "CALCULADORA", 802);
+        let uwp_music = fake_win("0x3", "applicationframehost", "MÚSICA", 803);
+        let app_music = fake_win("0x4", "MÚSICA", "Tocando", 804);
+
+        let sys1 = App1FakeWindowSystem::new(vec![calc, uwp_calc]);
+        sys1.run_block(&AppTarget { name: "Calculadora".into(), exec: "CALCULADORA".into() });
+        assert!(sys1.closed_addrs().contains(&"0x1".to_string()));
+        assert!(sys1.closed_addrs().contains(&"0x2".to_string()));
+        assert!(!sys1.killed_pids().contains(&802));
+
+        let sys2 = App1FakeWindowSystem::new(vec![uwp_music, app_music]);
+        sys2.run_block(&AppTarget { name: "Música".into(), exec: "música".into() });
+        assert!(sys2.closed_addrs().contains(&"0x3".to_string()));
+        assert!(sys2.closed_addrs().contains(&"0x4".to_string()));
+        assert!(!sys2.killed_pids().contains(&803));
+    }
+
+    #[test]
+    fn app1_9_multiple_windows_and_child_process_all_close() {
+        let main_w = fake_win("0x1", "discord", "Discord", 900);
+        let popout_w = fake_win("0x2", "discord", "Popout", 900);
+        let child_w = fake_win("0x3", "discord", "Voice", 901);
+        let sys = App1FakeWindowSystem::new(vec![main_w, popout_w, child_w]);
+        sys.run_block(&AppTarget { name: "Discord".into(), exec: "discord.exe".into() });
+        assert_eq!(sys.closed_addrs(), vec!["0x1", "0x2", "0x3"]);
+        assert_eq!(*sys.killed_execs.lock(), vec!["discord.exe"]);
+        assert_eq!(sys.killed_pids(), vec![900, 901]);
+    }
+
+    #[test]
+    fn app1_10_chronos_window_and_block_page_never_close() {
+        let chronos = fake_win("0xchronos", "chronos_app", "Chronos", 1001);
+        let block_edge = fake_win("0xblk1", "msedge", "Site Bloqueado - Chronos - Microsoft Edge", 1002);
+        let block_afh = fake_win("0xblk2", "applicationframehost", "Bloqueado - Chronos", 1003);
+        let block_safe = fake_win("0xblk3", "other", "Aba Segura - Chronos", 1004);
+        let sys = App1FakeWindowSystem::new(vec![chronos, block_edge, block_afh, block_safe]);
+        sys.run_block(&AppTarget { name: "Chronos".into(), exec: "chronos_app".into() });
+        sys.run_block(&AppTarget { name: "Bloqueado - Chronos".into(), exec: "other".into() });
+        assert!(sys.closed_addrs().is_empty());
+        assert!(sys.killed_pids().is_empty());
+    }
+
+    #[test]
+    fn app1_11_webapp_blocked_closes_only_its_window() {
+        let pwa = fake_win("0xpwa", "chrome-discord.com__channels_@me-Default", "Discord", 1101);
+        let chrome = fake_win("0xchr", "google-chrome", "Discord - Google Chrome", 1102);
+        let yt_pwa = fake_win("0xyt", "chrome-youtube.com__-Default", "YouTube", 1103);
+        let sys = App1FakeWindowSystem::new(vec![pwa, chrome, yt_pwa]);
+        sys.run_block(&AppTarget {
+            name: "Discord".into(),
+            exec: "webapp://discord.com/channels/@me".into(),
+        });
+        assert_eq!(sys.closed_addrs(), vec!["0xpwa"]);
+        assert!(sys.killed_pids().is_empty());
+    }
+
+    #[test]
+    fn app1_12_empty_title_decides_only_by_process() {
+        let disc_empty = fake_win("0xdisc", "discord", "", 1201);
+        let note_empty = fake_win("0xnote", "notepad", "   ", 1202);
+        let afh_empty = fake_win("0xafh", "applicationframehost", "", 1203);
+        let sys = App1FakeWindowSystem::new(vec![disc_empty, note_empty, afh_empty]);
+        sys.run_block(&AppTarget { name: "Discord".into(), exec: "discord.exe".into() });
+        assert_eq!(sys.closed_addrs(), vec!["0xdisc"]);
+        assert_eq!(sys.killed_pids(), vec![1201]);
+    }
+
+    #[test]
+    fn app1_r2_1_gimp_matches_gimp_versioned_class() {
+        let gimp = fake_win("0xgimp", "gimp-2.10", "GNU Image Manipulation Program", 2101);
+        let sys = App1FakeWindowSystem::new(vec![gimp.clone()]);
+        sys.run_block(&AppTarget { name: "GIMP".into(), exec: "gimp".into() });
+        assert_eq!(sys.closed_addrs(), vec!["0xgimp"]);
+        assert_eq!(sys.killed_pids(), vec![2101]);
+
+        // Tambem vale quando apenas exec ou apenas nome bate com prefixo + separador (-, _, ., espaço).
+        for (cls, name, exec) in [
+            ("gimp-2.10", "Editor de Imagens", "gimp"),
+            ("gimp_2.10", "GIMP", ""),
+            ("gimp.2.10", "GIMP", ""),
+        ] {
+            let sys_sep = App1FakeWindowSystem::new(vec![fake_win("0xg", cls, "img", 2102)]);
+            sys_sep.run_block(&AppTarget { name: name.into(), exec: exec.into() });
+            assert_eq!(sys_sep.closed_addrs(), vec!["0xg"], "cls={cls}, name={name}, exec={exec}");
+        }
+    }
+
+    #[test]
+    fn app1_r2_2_libreoffice_matches_writer_class_with_soffice_process() {
+        let writer = fake_win("0xlo", "libreoffice-writer", "Documento - LibreOffice Writer", 2201);
+        let sys = App1FakeWindowSystem::new(vec![writer]);
+        sys.run_block(&AppTarget { name: "LibreOffice".into(), exec: "soffice.bin".into() });
+        assert_eq!(sys.closed_addrs(), vec!["0xlo"]);
+        assert_eq!(sys.killed_pids(), vec![2201]);
+    }
+
+    #[test]
+    fn app1_r2_3_minecraft_matches_versioned_space_class_with_java_process() {
+        let mc = fake_win("0xmc", "Minecraft 1.20.4", "Minecraft 1.20.4", 2301);
+        let sys = App1FakeWindowSystem::new(vec![mc]);
+        sys.run_block(&AppTarget { name: "Minecraft".into(), exec: "java".into() });
+        assert_eq!(sys.closed_addrs(), vec!["0xmc"]);
+        assert_eq!(sys.killed_pids(), vec![2301]);
+    }
+
+    #[test]
+    fn app1_r2_4_microsoft_teams_never_cuts_to_microsoft_for_edge_or_photos() {
+        let edge = fake_win("0xedge", "msedge", "Microsoft Teams - Microsoft Edge", 2401);
+        let photos = fake_win("0xphotos", "microsoft.photos", "Fotos", 2402);
+        for exec in ["ms-teams.exe", "Microsoft Teams", ""] {
+            let sys = App1FakeWindowSystem::new(vec![edge.clone(), photos.clone()]);
+            sys.run_block(&AppTarget { name: "Microsoft Teams".into(), exec: exec.into() });
+            assert!(sys.closed_addrs().is_empty(), "exec={exec:?}: {:?}", sys.closed_addrs());
+            assert!(sys.killed_pids().is_empty());
+        }
+    }
+
+    #[test]
+    fn app1_r2_5_code_does_not_match_codeblocks_without_separator() {
+        let cb = fake_win("0xcb", "codeblocks", "main.cpp - Code::Blocks", 2501);
+        let sys = App1FakeWindowSystem::new(vec![cb]);
+        sys.run_block(&AppTarget { name: "Code".into(), exec: "code".into() });
+        assert!(sys.closed_addrs().is_empty());
+        assert!(sys.killed_pids().is_empty());
+    }
+
+    #[test]
+    fn app1_r2_6_steam_does_not_match_steam_app_or_steam_proton() {
+        let game = fake_win("0xgame", "steam_app_440", "Team Fortress 2", 2601);
+        let proton = fake_win("0xproton", "steam_proton", "Proton Game", 2602);
+        let launcher = fake_win("0xsteam", "steam", "Steam", 2603);
+        let sys = App1FakeWindowSystem::new(vec![game, proton, launcher]);
+        sys.run_block(&AppTarget { name: "Steam".into(), exec: "steam".into() });
+        assert_eq!(sys.closed_addrs(), vec!["0xsteam"]);
+        assert!(sys.killed_pids().is_empty());
+    }
+
+    #[test]
+    fn app1_r2_7_two_letter_target_does_not_match_with_separator() {
+        let go_app = fake_win("0xgoapp", "go-app", "Go App", 2701);
+        let sys = App1FakeWindowSystem::new(vec![go_app]);
+        sys.run_block(&AppTarget { name: "go".into(), exec: "go".into() });
+        assert!(sys.closed_addrs().is_empty());
+        assert!(sys.killed_pids().is_empty());
+    }
+
+    #[test]
+    fn app1_r2_8_empty_target_closes_nothing() {
+        let w = fake_win("0x1", "gimp-2.10", "GIMP", 2801);
+        let sys = App1FakeWindowSystem::new(vec![w]);
+        sys.run_block(&AppTarget { name: "".into(), exec: "".into() });
+        sys.run_block(&AppTarget { name: "   ".into(), exec: "   ".into() });
+        assert!(sys.closed_addrs().is_empty());
+        assert!(sys.killed_pids().is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -13609,3 +14130,344 @@ mod tests_visible_count;
 #[cfg(test)]
 #[path = "engine_tests_group_kw.rs"]
 mod tests_group_kw;
+
+#[cfg(test)]
+mod db_lock_usage_tests {
+    use super::*;
+    use crate::attempts::lock_probe::{assert_busy_timeout_restored, max_conn_wait_while};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    const HOLD_MAX: Duration = Duration::from_millis(300);
+    const NOON: i64 = 86_400 * 20_000 + 43_200;
+
+    struct TempDb(std::path::PathBuf);
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            FORCE_USAGE_WRITE_FAIL_ONCE.store(false, Ordering::SeqCst);
+            PENDING_USAGE.lock().clear();
+            crate::trusted_time::set_runtime_offset(0);
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    fn temp_db(tag: &str) -> TempDb {
+        let dir = std::env::temp_dir().join(format!("chronos_db_lock_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("chronos.db");
+        PENDING_USAGE.lock().clear();
+        db::init_db(file.to_str().unwrap()).unwrap();
+        db::set_config("device_id", "DEV-LOCK").unwrap();
+        let _ = crate::locked_tz::locked_tz();
+        TempDb(file)
+    }
+
+    fn add_rule(id: &str, pattern: &str) {
+        save_rule(id, id, 7200, "SELF_CONTROL", "APP", pattern, None, None).unwrap();
+        LAST_NONCOUNTED.lock().remove(id);
+    }
+
+    fn lock_writes(d: &TempDb) -> rusqlite::Connection {
+        let ext = rusqlite::Connection::open(&d.0).unwrap();
+        ext.execute_batch("BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('ext_lock', '1', 1);")
+            .unwrap();
+        ext
+    }
+
+    fn tick(id: &str, now: i64) -> i64 {
+        update_usage_for_tick(&db::get_conn().lock(), id, now, true).unwrap()
+    }
+
+    /// Sem o arquivo de reserva a falha simulada não é repetida na hora: só a próxima gravação falha.
+    fn fail_next_write(d: &TempDb) {
+        let _ = std::fs::remove_file(reserve_file_path_for(&d.0));
+        FORCE_USAGE_WRITE_FAIL_ONCE.store(true, Ordering::SeqCst);
+    }
+
+    /// (soma das linhas, segundos distintos cobertos): iguais = nada contado em dobro.
+    fn persisted(id: &str) -> (i64, i64) {
+        let conn = db::get_conn().lock();
+        let mut st = conn
+            .prepare("SELECT started_at_utc, ended_at_utc FROM usage_intervals WHERE entity_id = ?1")
+            .unwrap();
+        let rows: Vec<(i64, i64)> = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect();
+        let secs: std::collections::BTreeSet<i64> = rows.iter().flat_map(|&(s, e)| s..e).collect();
+        (rows.iter().map(|(s, e)| e - s).sum(), secs.len() as i64)
+    }
+
+    #[test]
+    fn tick_with_locked_db_is_short_and_keeps_every_second_once() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp_db("tick");
+        add_rule("r_t", "com.lock.t");
+        for i in 0..3 {
+            assert_eq!(tick("r_t", NOON + i), i + 1);
+        }
+        let ext = lock_writes(&d);
+        for i in 3..8 {
+            let (hold, c) = max_conn_wait_while(|| tick("r_t", NOON + i));
+            eprintln!("[hold] tick={hold:?}");
+            assert_eq!(c, i + 1, "a cota segue contando com o banco ocupado");
+            assert!(hold < HOLD_MAX, "tick segurou o banco por {hold:?}");
+        }
+        assert_busy_timeout_restored();
+        assert_eq!(persisted("r_t"), (3, 3));
+        ext.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(tick("r_t", NOON + 8), 9);
+        assert_eq!(persisted("r_t"), (9, 9));
+        assert!(PENDING_USAGE.lock().is_empty());
+        assert_busy_timeout_restored();
+    }
+
+    /// Ticks atrasados (2–3 s) são emendados com o banco livre; com ele ocupado também têm de ser.
+    #[test]
+    fn late_ticks_while_locked_are_bridged_like_free_ticks() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp_db("late");
+        add_rule("r_late", "com.lock.late");
+        assert_eq!(tick("r_late", NOON), 1);
+        let ext = lock_writes(&d);
+        for t in [2, 4, 7, 9] {
+            assert_eq!(tick("r_late", NOON + t), t + 1);
+        }
+        ext.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(tick("r_late", NOON + 10), 11);
+        assert_eq!(persisted("r_late"), (11, 11));
+    }
+
+    #[test]
+    fn uncounted_second_while_locked_is_not_charged() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp_db("nc");
+        add_rule("r_nc", "com.lock.nc");
+        assert_eq!(tick("r_nc", NOON), 1);
+        let ext = lock_writes(&d);
+        assert_eq!(tick("r_nc", NOON + 1), 2);
+        assert_eq!(update_usage_for_tick(&db::get_conn().lock(), "r_nc", NOON + 2, false), Some(2));
+        assert_eq!(tick("r_nc", NOON + 4), 3, "só o segundo do tick; a pausa não é cobrada");
+        ext.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(tick("r_nc", NOON + 5), 4);
+        assert_eq!(persisted("r_nc"), (4, 4));
+    }
+
+    /// O banco pode liberar entre a fila (falhou) e a gravação do tick (passou): não pode contar em dobro.
+    #[test]
+    fn lock_released_between_flush_and_tick_write_does_not_double_count() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp_db("race");
+        add_rule("r_race", "com.lock.race");
+        assert_eq!(tick("r_race", NOON), 1);
+        let ext = lock_writes(&d);
+        assert_eq!(tick("r_race", NOON + 1), 2);
+        ext.execute_batch("ROLLBACK;").unwrap();
+        fail_next_write(&d); // só a fila falha
+        assert_eq!(tick("r_race", NOON + 2), 3);
+        assert_eq!(tick("r_race", NOON + 3), 4);
+        assert_eq!(persisted("r_race"), (4, 4));
+    }
+
+    #[test]
+    fn interval_recording_with_locked_db_is_short_and_exact() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp_db("interval");
+        add_rule("r_i", "com.lock.i");
+        assert!(record_usage_interval("com.lock.i", NOON, NOON + 5));
+        let ext = lock_writes(&d);
+        for i in 0..3 {
+            let (s, e) = (NOON + 5 + i, NOON + 6 + i);
+            let (hold, _) = max_conn_wait_while(|| record_usage_interval("com.lock.i", s, e));
+            eprintln!("[hold] record_usage_interval={hold:?}");
+            assert!(hold < HOLD_MAX, "record_usage_interval segurou o banco por {hold:?}");
+        }
+        ext.execute_batch("ROLLBACK;").unwrap();
+        // Mesmo trecho repetido no instante em que o banco libera (a fila falha, a gravação passa).
+        fail_next_write(&d);
+        let _ = record_usage_interval("com.lock.i", NOON + 6, NOON + 8);
+        assert_eq!(evaluate_foreground("com.lock.i", NOON + 8).consumed_seconds, 8);
+        assert!(record_usage_interval("com.lock.i", NOON + 8, NOON + 9));
+        assert_eq!(persisted("r_i"), (9, 9));
+        assert_busy_timeout_restored();
+    }
+
+    #[test]
+    fn many_rules_ticking_while_locked_share_one_short_wait() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp_db("many");
+        let ids: Vec<String> = (0..10).map(|i| format!("r_m{i}")).collect();
+        for id in &ids {
+            add_rule(id, &format!("com.lock.{id}"));
+        }
+        let ext = lock_writes(&d);
+        for s in 0..2 {
+            let t0 = Instant::now();
+            for id in &ids {
+                assert_eq!(tick(id, NOON + s), s + 1);
+                assert!(t0.elapsed() < HOLD_MAX, "{id} no tick {s}: {:?}", t0.elapsed());
+            }
+            assert!(t0.elapsed() < HOLD_MAX, "10 regras levaram {:?} no tick {s}", t0.elapsed());
+        }
+        ext.execute_batch("ROLLBACK;").unwrap();
+        for id in &ids {
+            assert_eq!(tick(id, NOON + 2), 3);
+            assert_eq!(persisted(id), (3, 3));
+        }
+    }
+
+    #[test]
+    fn pending_usage_survives_a_database_swap() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = temp_db("swap_a");
+        add_rule("r_s", "com.lock.s");
+        let _ext = lock_writes(&a);
+        assert_eq!(tick("r_s", NOON), 1);
+        assert_eq!(tick("r_s", NOON + 1), 2);
+        let b_file = a.0.with_file_name("b.db");
+        db::init_db(b_file.to_str().unwrap()).unwrap();
+        db::set_config("device_id", "DEV-LOCK").unwrap();
+        add_rule("r_s", "com.lock.s");
+        assert_eq!(tick("r_s", NOON + 2), 3);
+        assert_eq!(persisted("r_s"), (3, 3));
+        assert_busy_timeout_restored();
+    }
+
+    #[test]
+    fn entity_keeps_counting_state_while_usage_waits_in_memory() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp_db("counting");
+        add_rule("r_c", "com.lock.c");
+        let _ext = lock_writes(&d);
+        assert!(!is_entity_counting("r_c"));
+        assert_eq!(tick("r_c", crate::trusted_time::now_secs()), 1);
+        assert!(is_entity_counting("r_c"));
+    }
+
+    #[test]
+    fn check_path_with_pending_month_reset_does_not_hold_the_locked_db() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp_db("month");
+        add_rule("r_mo", "com.lock.mo");
+        db::get_conn()
+            .lock()
+            .execute("UPDATE emergency_tokens SET remaining_tokens = 0, last_reset_month = 1", [])
+            .unwrap();
+        let ext = lock_writes(&d);
+        let t0 = Instant::now();
+        let st = get_all_site_rules_status();
+        eprintln!("[hold] status com virada de mês={:?}", t0.elapsed());
+        assert_eq!(st.len(), 1);
+        assert!(t0.elapsed() < HOLD_MAX, "leitura das regras levou {:?}", t0.elapsed());
+        assert_busy_timeout_restored();
+        ext.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(get_all_site_rules_status()[0].emergency_tokens_remaining, 2);
+    }
+
+    #[test]
+    fn emergency_token_with_locked_db_fails_clearly_without_spending_or_holding() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp_db("token");
+        add_rule("r_tok", "com.lock.tok");
+        let _ = get_all_site_rules_status(); // virada de mês já feita
+        let ext = lock_writes(&d);
+        let (hold, res) = max_conn_wait_while(|| use_emergency_token("r_tok"));
+        eprintln!("[hold] use_emergency_token={hold:?} msg={}", res.message);
+        assert!(!res.success);
+        assert_eq!(res.message, crate::attempts::DB_BUSY_MESSAGE);
+        assert!(hold < HOLD_MAX, "ficha segurou o banco por {hold:?}");
+        assert_busy_timeout_restored();
+        assert_eq!(get_all_site_rules_status()[0].emergency_tokens_remaining, 2);
+
+        // Trava curta: a ficha espera (sem segurar a conexão) e é gasta uma vez só.
+        std::thread::scope(|s| {
+            let h = s.spawn(|| use_emergency_token("r_tok"));
+            std::thread::sleep(Duration::from_millis(700));
+            ext.execute_batch("ROLLBACK;").unwrap();
+            let r = h.join().unwrap();
+            assert!(r.success, "{}", r.message);
+        });
+        assert_eq!(get_all_site_rules_status()[0].emergency_tokens_remaining, 1);
+        assert_busy_timeout_restored();
+    }
+}
+
+#[cfg(test)]
+mod several_rules_same_site_tests {
+    use super::*;
+
+    fn site(id: &str, remaining: i64, blocked: bool, breath: i64) -> SiteStatusItem {
+        SiteStatusItem {
+            entity_id: id.into(),
+            display_name: id.into(),
+            target_type: "SITE".into(),
+            pattern: "dup.example".into(),
+            daily_quota_seconds: 1800,
+            consumed_seconds: 1800 - remaining,
+            remaining_seconds: remaining,
+            is_blocked: blocked,
+            emergency_tokens_remaining: 0,
+            is_weekend: false,
+            weekend_quota_seconds: None,
+            breath_seconds: breath,
+            is_active_day: true,
+            is_whitelisted: false,
+        }
+    }
+
+    fn pick(rules: &[SiteStatusItem]) -> Option<&str> {
+        find_matching_rule("https://dup.example/x", "", rules).map(|r| r.entity_id.as_str())
+    }
+
+    #[test]
+    fn strictest_matching_rule_wins_in_any_order() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        db::init_db(":memory:").unwrap();
+        let blocked = || site("blocked", 0, true, 0);
+        let breath = || site("breath", 1500, false, 10);
+        let short = || site("short", 60, false, 0);
+        let long = || site("long", 1700, false, 0);
+        assert_eq!(pick(&[long(), blocked()]), Some("blocked"));
+        assert_eq!(pick(&[breath(), short(), blocked()]), Some("blocked"));
+        assert_eq!(pick(&[short(), breath(), long()]), Some("breath"));
+        assert_eq!(pick(&[long(), short()]), Some("short"));
+        assert_eq!(pick(&[short(), long()]), Some("short"));
+        // Empate: a primeira da lista.
+        let tie = SiteStatusItem { entity_id: "tie".into(), ..short() };
+        assert_eq!(pick(&[tie, short()]), Some("tie"));
+        // Respiro já feito não pede mais: volta a valer o menor tempo.
+        crate::attempts::grant_breath_grace("breath").unwrap();
+        assert_eq!(pick(&[breath(), short()]), Some("short"));
+        // Fora do dia ativo ou liberada pela lista branca não conta, mesmo "bloqueada".
+        let off = SiteStatusItem { is_active_day: false, ..blocked() };
+        let white = SiteStatusItem { is_whitelisted: true, ..blocked() };
+        assert_eq!(pick(&[off, white, long()]), Some("long"));
+        // Regra parada (0 s e não bloqueada) só vale sozinha, mesmo que peça respiro (igual ao Dart).
+        for breath_secs in [0, 10] {
+            let idle = || site("idle", 0, false, breath_secs);
+            assert_eq!(pick(&[idle(), long()]), Some("long"));
+            assert_eq!(pick(&[long(), idle()]), Some("long"));
+            assert_eq!(pick(&[idle()]), Some("idle"));
+        }
+        assert_eq!(pick(&[]), None);
+    }
+
+    /// Android/Windows decidem por aqui: mesma ordem (bloqueada, respiro pendente, menor tempo).
+    #[test]
+    fn foreground_decision_asks_breath_even_when_another_rule_has_less_time() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        db::init_db(":memory:").unwrap();
+        save_rule("a_short", "Curta", 600, "SELF_CONTROL", "APP", "com.dup.app", None, None).unwrap();
+        // Salvar o repetido é recusado; ele chega por sincronização, regra do responsável ou dado antigo.
+        save_rule("b_breath", "Respiro", 3600, "SELF_CONTROL", "APP", "com.other.app", None, None).unwrap();
+        db::get_conn()
+            .lock()
+            .execute("UPDATE rules SET pattern = 'com.dup.app' WHERE entity_id = 'b_breath'", [])
+            .unwrap();
+        set_rule_breath_seconds("b_breath", 10).unwrap();
+        let now = crate::trusted_time::now_secs();
+        let d = evaluate_foreground("com.dup.app", now);
+        assert_eq!((d.matched_entity_id.as_deref(), d.requires_breath), (Some("b_breath"), true));
+        crate::attempts::grant_breath_grace("b_breath").unwrap();
+        let d = evaluate_foreground("com.dup.app", now);
+        assert_eq!((d.matched_entity_id.as_deref(), d.requires_breath), (Some("a_short"), false));
+    }
+}

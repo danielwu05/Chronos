@@ -18,13 +18,17 @@ object ProtectedScreenDetector {
         val className: String = "",
         val eventTexts: List<String> = emptyList(),
         val nodeTexts: List<String> = emptyList(),
+        /** Package that owns the window [nodeTexts] were read from; null = same as [packageName]. */
+        val nodesPackageName: String? = null,
         val chronosPackageName: String = "io.github.danielwu05.chronos",
         val chronosAppLabel: String = "Chronos"
     )
 
     data class ProtectionState(
         val antiCheatActive: Boolean,
-        val chronosVpnActive: Boolean
+        val chronosVpnActive: Boolean,
+        /** False while Chronos is not a device admin yet: its activation screen must open. */
+        val deviceAdminActive: Boolean = true
     )
 
     data class ProtectedScreenMatch(
@@ -57,7 +61,7 @@ object ProtectedScreenDetector {
         "app details",
         "armazenamento e cache",
         "storage & cache",
-        "uso de dados",
+        DATA_USAGE_HINT,
         "abrir por padrao",
         "open by default",
         "应用信息",
@@ -69,6 +73,8 @@ object ProtectedScreenDetector {
         "forcar parada",
         "forcar interrupcao",
         "forcar a interrupcao",
+        "forcar fechamento",
+        "forcar paragem",
         "force stop",
         "强行停止",
         "强制停止",
@@ -98,6 +104,8 @@ object ProtectedScreenDetector {
         "use service",
         "atalho de chronos",
         "chronos shortcut",
+        "chronos快捷方式",
+        "chronos捷徑",
         "desativar chronos",
         "turn off chronos",
         "parar chronos",
@@ -109,8 +117,16 @@ object ProtectedScreenDetector {
         "view and control screen",
         "停用 chronos",
         "關閉 chronos",
-        "使用 chronos"
+        "使用 chronos",
+        "使用chronos",
+        "停用chronos",
+        "停止chronos",
+        "关闭chronos",
+        "關閉chronos"
     )
+
+    /** Chinese Settings quote the service name: 使用“Chronos”, 使用「Chronos」. */
+    private val QUOTES = Regex("[\"“”„「」『』«»]")
 
     private val ACCESSIBILITY_DIALOG_ACTION_HINTS = listOf(
         "desativar",
@@ -122,6 +138,7 @@ object ProtectedScreenDetector {
         "atalho",
         "shortcut",
         "停用",
+        "关闭",
         "關閉",
         "无障碍",
         "無障礙"
@@ -154,13 +171,54 @@ object ProtectedScreenDetector {
         "裝置管理應用程式"
     )
 
-    private val SECURITY_DASHBOARD_EXCLUSIONS = listOf(
+    /** Rows found only in menus that link to the device admin list (Security, Special app access). */
+    private val DEVICE_ADMIN_MENU_EXCLUSIONS = listOf(
         "agentes de confianca",
         "trust agents",
         "fixar tela",
         "screen pinning",
         "fixacao de apps",
-        "app pinning"
+        "app pinning",
+        "agentes fidedignos",
+        "可信代理",
+        "固定应用",
+        "信任的代理程式",
+        "應用程式固定",
+        "all files access",
+        "acesso a todos os arquivos",
+        "acesso a todos os ficheiros",
+        "所有文件访问权限",
+        "所有檔案的存取權",
+        "display over other apps",
+        "sobrepor a outros apps",
+        "sobrepor a outras apps",
+        "显示在其他应用的上层",
+        "重疊顯示於其他應用程式上方"
+    )
+
+    private const val DATA_USAGE_HINT = "uso de dados"
+
+    /** Titles of the per-network list of all apps (each row is just an app name). */
+    private val DATA_USAGE_LIST_HINTS = listOf(
+        "uso de dados moveis",
+        "uso de dados wi",
+        "uso de dados em redes"
+    )
+
+    /** Android 9-11 title both the list of all apps and the page of one app like this. */
+    private val APP_INFO_TITLE_HINTS = setOf(
+        "informacoes do app",
+        "app info",
+        "应用信息",
+        "應用程式資訊"
+    )
+
+    /** Filter shown on top of the list of all apps (whole text of the row). */
+    private val APP_LIST_FILTERS = setOf(
+        "todos os apps", "apps instalados", "apps desativados",
+        "all apps", "installed apps", "disabled apps",
+        "所有应用", "已安装的应用", "已停用的应用",
+        "所有應用程式", "已安裝的應用程式", "已停用的應用程式"
     )
 
     private val VPN_TEXT_HINTS = listOf(
@@ -228,7 +286,15 @@ object ProtectedScreenDetector {
         if (!isSettings && !isInstaller) return null
 
         val cls = normalizeText(snapshot.className)
-        val allTexts = (snapshot.eventTexts + snapshot.nodeTexts)
+        // During a transition the active window can still be another app (e.g. Chronos itself
+        // opening Settings): its texts say nothing about the Settings screen.
+        val nodesPkg = snapshot.nodesPackageName
+        val nodeTexts = if (nodesPkg == null || isCandidatePackage(nodesPkg, chronosPkg)) {
+            snapshot.nodeTexts
+        } else {
+            emptyList()
+        }
+        val allTexts = (snapshot.eventTexts + nodeTexts)
             .map { normalizeText(it) }
             .filter { it.isNotEmpty() }
         val joined = allTexts.joinToString(" | ")
@@ -254,19 +320,29 @@ object ProtectedScreenDetector {
         val isDeviceAdminClass = containsAny(cls, DEVICE_ADMIN_CLASS_HINTS)
         val isDeviceAdminAction = containsAny(joined, DEVICE_ADMIN_ACTION_HINTS)
         val isDeviceAdminScreen = containsAny(joined, DEVICE_ADMIN_TITLE_HINTS) &&
-            !containsAny(joined, SECURITY_DASHBOARD_EXCLUSIONS)
+            !containsAny(joined, DEVICE_ADMIN_MENU_EXCLUSIONS)
         if (isDeviceAdminClass || isDeviceAdminAction || isDeviceAdminScreen) {
-            return ProtectedScreenMatch(
-                kind = "protected_screen_device_admin",
-                reasonDetail = "Acesso às configurações de Administradores do dispositivo com Anti-Burla ativo",
-                screenTitle = "Administradores do dispositivo"
-            )
+            if (state.deviceAdminActive) {
+                return ProtectedScreenMatch(
+                    kind = "protected_screen_device_admin",
+                    reasonDetail = "Acesso às configurações de Administradores do dispositivo com Anti-Burla ativo",
+                    screenTitle = "Administradores do dispositivo"
+                )
+            }
+            val isExplicitAppInfoOrA11y = containsAny(cls, APP_INFO_CLASS_HINTS) ||
+                containsAny(joined, APP_INFO_TEXT_HINTS) ||
+                containsAny(joined, FORCE_STOP_HINTS) ||
+                containsAny(cls, ACCESSIBILITY_CLASS_HINTS)
+            if (!isExplicitAppInfoOrA11y) {
+                return null
+            }
         }
 
         // 3. Chronos Accessibility screen / disable dialog
         if (mentionsChronos) {
             val isA11yClass = containsAny(cls, ACCESSIBILITY_CLASS_HINTS)
-            val isA11yDetail = containsAny(joined, ACCESSIBILITY_DETAIL_HINTS)
+            val isA11yDetail = containsAny(joined, ACCESSIBILITY_DETAIL_HINTS) ||
+                containsAny(QUOTES.replace(joined, ""), ACCESSIBILITY_DETAIL_HINTS)
             val isA11yDialog = isDialog && containsAny(joined, ACCESSIBILITY_DIALOG_ACTION_HINTS)
             if (isA11yClass || isA11yDetail || isA11yDialog) {
                 return ProtectedScreenMatch(
@@ -294,7 +370,15 @@ object ProtectedScreenDetector {
                 )
             }
             val isAppInfoClass = containsAny(cls, APP_INFO_CLASS_HINTS)
-            val isAppInfoText = containsAny(joined, APP_INFO_TEXT_HINTS) ||
+            // The list of all apps by data usage merely names Chronos; its own page has the
+            // background data switch.
+            val isDataUsageList = containsAny(joined, DATA_USAGE_LIST_HINTS) &&
+                !joined.contains("segundo plano")
+            val isAppList = allTexts.any { it in APP_LIST_FILTERS }
+            var appInfoHints = APP_INFO_TEXT_HINTS
+            if (isDataUsageList) appInfoHints = appInfoHints - DATA_USAGE_HINT
+            if (isAppList) appInfoHints = appInfoHints - APP_INFO_TITLE_HINTS
+            val isAppInfoText = containsAny(joined, appInfoHints) ||
                 containsAny(joined, FORCE_STOP_HINTS) ||
                 containsAny(joined, UNINSTALL_HINTS)
             if (isAppInfoClass || isAppInfoText) {

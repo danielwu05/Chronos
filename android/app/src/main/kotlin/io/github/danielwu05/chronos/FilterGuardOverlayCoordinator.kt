@@ -195,6 +195,11 @@ class FilterGuardOverlayCoordinator(
         clearShowingState()
     }
 
+    fun clearDismissCooldown() {
+        lastDismissedHost = null
+        lastDismissedAtMs = 0L
+    }
+
     fun syncExternalHide() {
         clearShowingState()
     }

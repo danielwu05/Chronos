@@ -74,6 +74,46 @@ object BlockOverlayManager {
     var currentActionServiceId: String? = null
         private set
 
+    /** Set while the accessibility service is connected. */
+    private var lockGate: LockScreenGate? = null
+
+    fun attachLockGate(service: AccessibilityService, onLocked: () -> Unit, onUnlocked: () -> Unit) {
+        lockGate?.stop()
+        var poll: Runnable? = null
+        lockGate = LockScreenGate(
+            isScreenInUse = { ChronosAccessibilityService.isScreenInUse(service) },
+            setOverlayVisible = { overlayView?.visibility = if (it) View.VISIBLE else View.GONE },
+            goHome = {
+                try {
+                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                } catch (_: Throwable) {
+                }
+            },
+            onLocked = onLocked,
+            onUnlocked = onUnlocked,
+            schedule = { delayMs, block ->
+                poll = Runnable { block() }.also { mainHandler.postDelayed(it, delayMs) }
+            },
+            cancelScheduled = { poll?.let { mainHandler.removeCallbacks(it) } }
+        )
+        checkScreenLock()
+    }
+
+    fun detachLockGate() {
+        lockGate?.stop()
+        lockGate = null
+    }
+
+    fun checkScreenLock() {
+        lockGate?.check()
+    }
+
+    /** After an unlock the site still in front is blocked again without waiting. */
+    fun clearSiteDismissCooldown() {
+        lastDismissedSiteHost = null
+        lastDismissedSiteUptimeMs = 0L
+    }
+
     private var overlayView: View? = null
     private var activeWindowManager: WindowManager? = null
     private var badgeView: TextView? = null
@@ -163,10 +203,9 @@ object BlockOverlayManager {
         val behavior = BlockOverlayActionPolicy.resolve(isSite = isSite, goHome = goHome)
         currentDismissGlobalAction = behavior.dismissGlobalAction
         if (behavior.goHomeOnShow) {
-            try {
-                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-            } catch (_: Throwable) {
-            }
+            lockGate?.requestGoHome()
+        } else {
+            lockGate?.check()
         }
 
         val resolvedGroup = groupName.trim().ifEmpty { packageName?.trim().orEmpty().ifEmpty { "Chronos" } }
@@ -195,6 +234,7 @@ object BlockOverlayManager {
                 dismissButtonText = resolvedDismissButton
             )
             isShowing = true
+            lockGate?.onOverlayShown()
             PillOverlayManager.refresh(service)
             return true
         }
@@ -224,16 +264,17 @@ object BlockOverlayManager {
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                BlockOverlayActionPolicy.WINDOW_FLAGS,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.CENTER
             }
+            if (lockGate?.screenInUse == false) view.visibility = View.GONE
             wm.addView(view, params)
             overlayView = view
             activeWindowManager = wm
             isShowing = true
+            lockGate?.onOverlayShown()
             PillOverlayManager.refresh(service)
             true
         } catch (_: Throwable) {
@@ -265,6 +306,7 @@ object BlockOverlayManager {
         currentPackageName = null
         currentActionServiceId = null
         isShowing = false
+        lockGate?.onOverlayHidden()
         isCurrentSite = false
         currentSiteHost = null
         ChronosAccessibilityService.instance?.let {
@@ -430,6 +472,11 @@ object BlockOverlayManager {
                 mainHandler.post { finishOnMain() }
             }
             Unit
+        }
+        // Never type or tap on the lock screen: the caller falls back to the (hidden) block window.
+        if (!ChronosAccessibilityService.isScreenInUse(service)) {
+            deliver(false)
+            return
         }
         val a11yService = service as? ChronosAccessibilityService
         if (a11yService != null &&

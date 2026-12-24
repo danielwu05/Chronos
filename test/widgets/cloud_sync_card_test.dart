@@ -101,6 +101,25 @@ void main() {
     expect(find.byKey(const Key('cloud_connected_label')), findsOneWidget);
   });
 
+  testWidgets('Anti-Burla ligado com o cartão aberto: Desconectar apaga na hora', (tester) async {
+    String? block;
+    Widget card(bool active) => _wrap(CloudSyncCard(
+          initiallyExpanded: true,
+          antiCheatActive: active,
+          getStatusFn: () async => _status(connected: true, block: block),
+        ));
+    OutlinedButton button() => tester.widget<OutlinedButton>(find.byKey(const Key('cloud_disconnect')));
+    await tester.pumpWidget(card(false));
+    await tester.pumpAndSettle();
+    expect(button().onPressed, isNotNull);
+
+    block = 'Anti-Burla ativo: não é possível desconectar a nuvem agora.';
+    await tester.pumpWidget(card(true));
+    await tester.pumpAndSettle();
+    expect(button().onPressed, isNull);
+    expect(find.text(block), findsOneWidget);
+  });
+
   testWidgets('conectado com Anti-Burla: desconectar fica bloqueado e mostra o motivo', (tester) async {
     var disconnectCalls = 0;
     await tester.pumpWidget(_wrap(CloudSyncCard(
@@ -264,5 +283,48 @@ void main() {
       tester.widget<Tooltip>(gdriveTooltip).message,
       tr.nuvemProvedorIndisponivel('Google Drive'),
     );
+  });
+
+  testWidgets('provedor sem client ID exibe mensagem de atualizar ou conectar outra nuvem sem acusar tamper',
+      (tester) async {
+    expect(
+      tr.nuvemProvedorIndisponivel('Google Drive'),
+      'Google Drive não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.',
+    );
+    expect(
+      tr.nuvemProvedorIndisponivel('OneDrive'),
+      'OneDrive não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.',
+    );
+    expect(
+      tr.nuvemProvedorIndisponivel('Dropbox'),
+      'Dropbox não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.',
+    );
+
+    await tester.pumpWidget(_wrap(CloudSyncCard(
+      initiallyExpanded: true,
+      getStatusFn: () async => CloudStatusDto(
+        connected: true,
+        provider: 'gdrive',
+        providerName: 'Google Drive',
+        label: 'Google Drive',
+        lastSyncUtc: PlatformInt64Util.from(1795990000),
+        lastError: tr.nuvemProvedorIndisponivel('Google Drive'),
+        lastWarnings: const [],
+        tamperCount: 0,
+        lastTamperUtc: PlatformInt64Util.from(0),
+        providers: _providers,
+        managedByGuardian: false,
+        disconnectBlockReason: null,
+      ),
+    )));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining(
+        'Google Drive não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(tr.nuvemApagamentos(0)), findsNothing);
   });
 }

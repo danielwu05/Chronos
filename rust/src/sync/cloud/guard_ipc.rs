@@ -19,6 +19,7 @@ pub enum GuardClientError {
     ServiceAbsent(String),
     Corrupt(String),
     Unauthorized(String),
+    ProviderUnavailable(String),
     LooseningRejected(String),
     Network(String),
     Other(String),
@@ -30,6 +31,7 @@ impl std::fmt::Display for GuardClientError {
             Self::ServiceAbsent(m)
             | Self::Corrupt(m)
             | Self::Unauthorized(m)
+            | Self::ProviderUnavailable(m)
             | Self::LooseningRejected(m)
             | Self::Network(m)
             | Self::Other(m) => f.write_str(m),
@@ -45,6 +47,7 @@ impl From<GuardClientError> for SyncError {
             }
             GuardClientError::Corrupt(m) => SyncError::Crypto(m),
             GuardClientError::Unauthorized(m) => SyncError::Unauthorized(m),
+            GuardClientError::ProviderUnavailable(m) => SyncError::ProviderUnavailable(m),
             GuardClientError::LooseningRejected(reason) => SyncError::LooseningRejected {
                 entity_id: "cloud_account".into(),
                 reason,
@@ -206,6 +209,7 @@ pub fn response_to_client_error(
     match cloud_error_kind.as_deref() {
         Some("corrupt") => GuardClientError::Corrupt(msg),
         Some("unauthorized") => GuardClientError::Unauthorized(msg),
+        Some("provider_unavailable") => GuardClientError::ProviderUnavailable(msg),
         Some("loosening_rejected") => GuardClientError::LooseningRejected(msg),
         Some("not_connected") => GuardClientError::Unauthorized(msg),
         Some("network") => GuardClientError::Network(msg),
@@ -270,6 +274,7 @@ where
 fn map_sync_err(e: SyncError) -> CloudIpcResponse {
     match e {
         SyncError::Unauthorized(m) => CloudIpcResponse::err_kind("unauthorized", m),
+        SyncError::ProviderUnavailable(m) => CloudIpcResponse::err_kind("provider_unavailable", m),
         SyncError::Crypto(m) => CloudIpcResponse::err_kind("corrupt", m),
         SyncError::LooseningRejected { reason, .. } => {
             CloudIpcResponse::err_kind("loosening_rejected", reason)
@@ -279,9 +284,31 @@ fn map_sync_err(e: SyncError) -> CloudIpcResponse {
     }
 }
 
+/// Gancho que grava a conta renovada só enquanto o arquivo em `path` ainda guarda a mesma conta (provedor e
+/// refresh token): a renovação de uma operação em andamento não recria a conta desconectada nem desfaz a troca.
+/// `save` faz a gravação de fato.
+pub fn save_hook_if_same_account(path: std::path::PathBuf, save: AccountSaveHook) -> AccountSaveHook {
+    let id = |a: &CloudAccount| (a.provider.clone(), a.refresh_token.clone());
+    let on_disk = move |p: &std::path::Path| {
+        super::account::load_privileged_account(p).ok().flatten().map(|a| id(&a))
+    };
+    let current = parking_lot::Mutex::new(on_disk(&path));
+    std::sync::Arc::new(move |acc| {
+        let mut current = current.lock();
+        if current.is_none() || on_disk(&path) != *current {
+            return Ok(());
+        }
+        save(acc)?;
+        *current = Some(id(acc));
+        Ok(())
+    })
+}
+
 fn load_for_op(store: &dyn PrivilegedCloudStore) -> Result<CloudBackend, CloudIpcResponse> {
+    // Antes de carregar: se a conta mudar entre as duas linhas, o gancho não grava (em vez de gravar por cima da nova).
+    let hook = store.save_hook();
     match store.load_account() {
-        Ok(Some(acc)) => Ok(CloudBackend::with_save_hook(acc, store.save_hook())),
+        Ok(Some(acc)) => Ok(CloudBackend::with_save_hook(acc, hook)),
         Ok(None) => Err(CloudIpcResponse::err_kind(
             "not_connected",
             "Nenhuma nuvem conectada no serviço.",
@@ -592,7 +619,8 @@ pub mod linux_ipc {
 
         fn save_hook(&self) -> AccountSaveHook {
             let path = self.account_path();
-            Arc::new(move |acc| save_privileged_account(&path, acc))
+            let file = path.clone();
+            super::save_hook_if_same_account(path, Arc::new(move |acc| save_privileged_account(&file, acc)))
         }
 
         fn is_anti_cheat_active(&self) -> bool {
@@ -646,35 +674,7 @@ pub mod linux_ipc {
         }
 
         fn has_guardian_disconnect_entry(&self) -> bool {
-            let Some(conn) = self.open_db_ro() else {
-                return false;
-            };
-            let Ok(mut stmt) = conn.prepare(
-                "SELECT r.payload_json FROM sync_journal_remote r
-                 JOIN paired_devices d ON d.device_id = r.device_id
-                 WHERE r.payload_type = ?1 AND r.applied = 1 AND d.revoked = 0
-                   AND UPPER(d.role) = 'PARENT'",
-            ) else {
-                return false;
-            };
-            let Ok(rows) = stmt.query_map([crate::sync::journal::PAYLOAD_CLOUD_ACCOUNT_UPDATE], |r| {
-                r.get::<_, String>(0)
-            }) else {
-                return false;
-            };
-            let mut best: Option<(i64, bool)> = None;
-            for raw in rows.flatten() {
-                if let Ok(crate::sync::journal::JournalPayload::CloudAccountUpdate {
-                    revision_utc,
-                    account,
-                }) = serde_json::from_str::<crate::sync::journal::JournalPayload>(&raw)
-                {
-                    if best.is_none_or(|(r, _)| revision_utc > r) {
-                        best = Some((revision_utc, account.is_none()));
-                    }
-                }
-            }
-            best.is_some_and(|(_, is_none)| is_none)
+            self.open_db_ro().is_some_and(|conn| crate::sync::cloud::guardian_ordered_disconnect(&conn))
         }
     }
 
@@ -1235,7 +1235,8 @@ mod portable_test_guard {
 
         fn save_hook(&self) -> AccountSaveHook {
             let path = self.account_file.clone();
-            Arc::new(move |acc| save_privileged_account(&path, acc))
+            let file = path.clone();
+            super::save_hook_if_same_account(path, Arc::new(move |acc| save_privileged_account(&file, acc)))
         }
 
         fn is_anti_cheat_active(&self) -> bool {
@@ -1266,35 +1267,7 @@ mod portable_test_guard {
         }
 
         fn has_guardian_disconnect_entry(&self) -> bool {
-            let Some(conn) = self.open_db_ro() else {
-                return false;
-            };
-            let Ok(mut stmt) = conn.prepare(
-                "SELECT r.payload_json FROM sync_journal_remote r
-                 JOIN paired_devices d ON d.device_id = r.device_id
-                 WHERE r.payload_type = ?1 AND r.applied = 1 AND d.revoked = 0
-                   AND UPPER(d.role) = 'PARENT'",
-            ) else {
-                return false;
-            };
-            let Ok(rows) = stmt.query_map([crate::sync::journal::PAYLOAD_CLOUD_ACCOUNT_UPDATE], |r| {
-                r.get::<_, String>(0)
-            }) else {
-                return false;
-            };
-            let mut best: Option<(i64, bool)> = None;
-            for raw in rows.flatten() {
-                if let Ok(crate::sync::journal::JournalPayload::CloudAccountUpdate {
-                    revision_utc,
-                    account,
-                }) = serde_json::from_str::<crate::sync::journal::JournalPayload>(&raw)
-                {
-                    if best.is_none_or(|(r, _)| revision_utc > r) {
-                        best = Some((revision_utc, account.is_none()));
-                    }
-                }
-            }
-            best.is_some_and(|(_, is_none)| is_none)
+            self.open_db_ro().is_some_and(|conn| crate::sync::cloud::guardian_ordered_disconnect(&conn))
         }
     }
 

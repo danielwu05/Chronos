@@ -1,6 +1,7 @@
 package io.github.danielwu05.chronos
 
 import android.accessibilityservice.AccessibilityService
+import android.view.WindowManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -34,6 +35,16 @@ class BlockOverlayActionPolicyTest {
         assertFalse(behavior.goHomeOnShow)
         assertEquals(BlockDismissAction.GO_HOME, behavior.dismissAction)
         assertEquals(AccessibilityService.GLOBAL_ACTION_HOME, behavior.dismissGlobalAction)
+    }
+
+    @Test
+    fun blockScreenLetsTheDisplayTurnOffButStillCoversTheApp() {
+        val flags = BlockOverlayActionPolicy.WINDOW_FLAGS
+        assertEquals(0, flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Continua por cima do app, recebendo toque e a tecla Voltar.
+        assertTrue(flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN != 0)
+        assertEquals(0, flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        assertEquals(0, flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
     }
 
     @Test

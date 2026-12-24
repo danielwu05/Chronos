@@ -203,7 +203,7 @@ class _FamilyViewState extends State<FamilyView> {
       builder: (ctx) => AlertDialog(
         title: Text(tr.desparearConfirmarTitulo),
         content: Text(
-          '$name\n\n${tr.desparearConfirmarDesc}',
+          '$name\n\n${tr.desparearFilhoConfirmarDesc}',
           style: context.text.bodyMedium?.copyWith(color: tokens.mutedText),
         ),
         actions: [
@@ -543,7 +543,7 @@ class _FamilyViewState extends State<FamilyView> {
           ],
         ]),
       ),
-      ?trailing,
+      if (trailing != null) Flexible(child: trailing),
     ]);
   }
 

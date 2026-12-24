@@ -196,8 +196,13 @@ fn write_cfg(conn: &Connection, key: &str, value: &str, now_utc: i64) {
 }
 
 pub fn guardian_password_lockout_remaining_secs(conn: &Connection, now_utc: i64) -> i64 {
-    let locked_until = read_cfg_i64(conn, CFG_GPW_LOCKED_UNTIL);
-    (locked_until - now_utc).max(0)
+    let remaining = read_cfg_i64(conn, CFG_GPW_LOCKED_UNTIL).saturating_sub(now_utc).max(0);
+    if remaining > GPW_LOCKOUT_MAX_SECS {
+        // Gravado com o relógio adiantado: a espera máxima passa a contar de agora (nunca zera).
+        write_cfg(conn, CFG_GPW_LOCKED_UNTIL, &now_utc.saturating_add(GPW_LOCKOUT_MAX_SECS).to_string(), now_utc);
+        return GPW_LOCKOUT_MAX_SECS;
+    }
+    remaining
 }
 
 pub fn guardian_password_rate_limit_message(remaining_secs: i64) -> String {

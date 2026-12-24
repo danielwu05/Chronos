@@ -904,7 +904,15 @@ pub fn should_intercept_host(
 fn is_google_web_host(host: &str) -> bool {
     let h = host.strip_prefix("www.").unwrap_or(host);
     let h = h.strip_prefix("maps.").unwrap_or(h);
-    h == "google.com" || h.starts_with("google.com.") || h.starts_with("google.") && h.matches('.').count() <= 2
+    let Some(suffix) = h.strip_prefix("google.") else {
+        return false;
+    };
+    let country = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic());
+    // google.com, google.pt, google.com.br, google.co.uk — nunca google.com.evil.net.
+    match suffix.split_once('.') {
+        None => suffix == "com" || suffix == "cat" || country(suffix),
+        Some((second, last)) => matches!(second, "com" | "co") && country(last),
+    }
 }
 
 pub(crate) fn find_matching_rule<'a>(
@@ -957,27 +965,39 @@ pub(crate) fn build_breath_redirect_url(matched: &engine::SiteStatusItem, target
     )
 }
 
+/// Host sem porta nem ponto final ("x.com." é o mesmo site).
+fn focus_host(host: &str) -> String {
+    normalize_proxy_host(host.split(':').next().unwrap_or(host))
+}
+
+/// Segmento inteiro: "/reels" e "/reels/…", não o perfil "/reelsbrasil" (igual a `pathIn` das extensões).
+fn path_in_segment(path_lower: &str, segment: &str) -> bool {
+    path_lower.strip_prefix(segment).is_some_and(|rest| {
+        !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    })
+}
+
 /// Computes URL-level redirects matching `focus_filters_core.js` `getRedirectTarget`.
 pub fn check_focus_redirect(host: &str, path_and_query: &str, f: &db::FocusFilters) -> Option<String> {
-    let h = host.to_ascii_lowercase();
-    let path = path_and_query.split('?').next().unwrap_or(path_and_query);
+    let h = focus_host(host);
+    let path = path_and_query.split('?').next().unwrap_or(path_and_query).to_ascii_lowercase();
 
-    if h.contains("youtube.com") || h == "youtu.be" || h.ends_with(".youtu.be") {
-        if f.yt_block_shorts && (path == "/shorts" || path.starts_with("/shorts/")) {
+    if host_matches_suffix(&h, "youtube.com") || host_matches_suffix(&h, "youtu.be") {
+        if f.yt_block_shorts && path_in_segment(&path, "/shorts") {
             return Some(format!("https://{host}/"));
         }
-        if f.yt_block_playables && (path == "/playables" || path.starts_with("/playables/")) {
+        if f.yt_block_playables && path_in_segment(&path, "/playables") {
             return Some(format!("https://{host}/"));
         }
         if f.yt_educational_mode && (path == "/feed/trending" || path == "/feed/explore") {
             return Some(format!("https://{host}/"));
         }
     }
-    if h.contains("instagram.com") {
-        if f.ig_block_reels && (path.starts_with("/reels") || path.starts_with("/reel/")) {
+    if host_matches_suffix(&h, "instagram.com") {
+        if f.ig_block_reels && (path_in_segment(&path, "/reels") || path.starts_with("/reel/")) {
             return Some(format!("https://{host}/"));
         }
-        if f.ig_block_feed && path.starts_with("/explore") {
+        if f.ig_block_feed && path_in_segment(&path, "/explore") {
             return Some(format!("https://{host}/"));
         }
     }
@@ -991,7 +1011,7 @@ pub(crate) fn focus_filters_json_value(f: &db::FocusFilters) -> serde_json::Valu
 /// Builds initial critical `<style>` CSS mirroring `focus_filters_core.js` so HTML
 /// already renders filtered on first byte before scripts execute (zero FOUC).
 pub fn build_initial_css(host: &str, f: &db::FocusFilters) -> String {
-    let h = host.to_ascii_lowercase();
+    let h = focus_host(host);
     let mut css = String::new();
 
     if f.global_grayscale {
@@ -1007,10 +1027,10 @@ pub fn build_initial_css(host: &str, f: &db::FocusFilters) -> String {
         );
     }
 
-    if h.contains("youtube.com") || h.contains("youtu.be") {
+    if host_matches_suffix(&h, "youtube.com") || host_matches_suffix(&h, "youtu.be") {
         if f.yt_block_shorts {
             css.push_str(
-                "ytd-rich-section-renderer:has(a[href*=\"/shorts/\"]), ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer, grid-shelf-view-model:has(a[href*=\"/shorts/\"]), ytd-rich-item-renderer:has(a[href*=\"/shorts/\"]), yt-lockup-view-model:has(a[href*=\"/shorts/\"]), ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-guide-entry-renderer:has(a[href^=\"/shorts\"]), ytd-mini-guide-entry-renderer:has(a[href^=\"/shorts\"]), ytd-video-renderer:has(a[href*=\"/shorts/\"]), ytd-grid-video-renderer:has(a[href*=\"/shorts/\"]), yt-tab-shape[tab-title=\"Shorts\"], a[href^=\"/shorts\"] { display: none !important; }\n",
+                "ytd-rich-section-renderer:has(a[href*=\"/shorts/\"]), ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer, grid-shelf-view-model:has(a[href*=\"/shorts/\"]), ytd-rich-item-renderer:has(a[href*=\"/shorts/\"]), yt-lockup-view-model:has(a[href*=\"/shorts/\"]), ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-guide-entry-renderer:has(a:is([href=\"/shorts\"], [href^=\"/shorts/\"], [href^=\"/shorts?\"])), ytd-mini-guide-entry-renderer:has(a:is([href=\"/shorts\"], [href^=\"/shorts/\"], [href^=\"/shorts?\"])), ytd-video-renderer:has(a[href*=\"/shorts/\"]), ytd-grid-video-renderer:has(a[href*=\"/shorts/\"]), yt-tab-shape[tab-title=\"Shorts\"], a:is([href=\"/shorts\"], [href^=\"/shorts/\"], [href^=\"/shorts?\"]) { display: none !important; }\n",
             );
         }
         if f.yt_block_playables {
@@ -1031,33 +1051,33 @@ pub fn build_initial_css(host: &str, f: &db::FocusFilters) -> String {
         if f.yt_block_comments {
             css.push_str("#comments, ytd-comments { display: none !important; }\n");
         }
-    } else if h.contains("instagram.com") {
+    } else if host_matches_suffix(&h, "instagram.com") {
         if f.ig_block_reels {
-            css.push_str("a[href*=\"/reels\"], a[href*=\"/reel/\"], nav a[href=\"/reels/\"], article:has(a[href*=\"/reel/\"]) { display: none !important; }\n");
+            css.push_str("a:is([href=\"/reels\"], [href^=\"/reels/\"], [href^=\"/reels?\"]), a[href*=\"/reels/\"], a[href*=\"/reel/\"], nav a[href=\"/reels/\"], article:has(a[href*=\"/reel/\"]) { display: none !important; }\n");
         }
         if f.ig_block_feed {
-            css.push_str("main div[role=\"feed\"], main[role=\"main\"] article, a[href=\"/explore/\"], a[href*=\"/explore/\"] { display: none !important; }\n");
+            css.push_str("main div[role=\"feed\"], main[role=\"main\"] article, a:is([href=\"/explore\"], [href^=\"/explore?\"]), a[href*=\"/explore/\"] { display: none !important; }\n");
         }
         if f.ig_block_comments {
             css.push_str("ul._a9ym, article section + div ul { display: none !important; }\n");
         }
-    } else if h.contains("tiktok.com") && f.tt_block_feed {
+    } else if host_matches_suffix(&h, "tiktok.com") && f.tt_block_feed {
         css.push_str("[data-e2e=\"recommend-list-item-container\"], [data-e2e=\"feed-container\"], [data-e2e=\"recommend-list-container\"], [data-e2e=\"feed-video\"], [data-e2e=\"browse-video\"], #main-content-homepage_hot, #main-content-homepage_follow, #main-content-homepage_friends, #column-list-container, div[class*=\"DivItemContainer\"], div[class*=\"DivFeedWrapper\"] { display: none !important; }\n");
-    } else if h.contains("reddit.com") {
+    } else if host_matches_suffix(&h, "reddit.com") {
         if f.rd_block_feed {
             css.push_str("shreddit-feed, div[data-testid=\"frontpage-feed\"] { display: none !important; }\n");
         }
         if f.rd_block_comments {
             css.push_str("shreddit-comment-tree, #comment-tree, .commentarea { display: none !important; }\n");
         }
-    } else if h.contains("x.com") || h.contains("twitter.com") {
+    } else if host_matches_suffix(&h, "x.com") || host_matches_suffix(&h, "twitter.com") {
         if f.tw_block_feed {
             css.push_str("[aria-label=\"Timeline: Your Home Timeline\"], [aria-label=\"Timeline: Página Inicial\"], [data-testid=\"primaryColumn\"] section[role=\"region\"] { display: none !important; }\n");
         }
         if f.tw_block_trends {
             css.push_str("[data-testid=\"sidebarColumn\"] [aria-label=\"Timeline: Trending now\"], [data-testid=\"trend\"] { display: none !important; }\n");
         }
-    } else if h.contains("linkedin.com") && f.li_block_feed {
+    } else if host_matches_suffix(&h, "linkedin.com") && f.li_block_feed {
         css.push_str(".feed-shared-update-v2, [data-id^=\"urn:li:activity\"], [data-view-name=\"feed-full-update\"], [data-testid=\"mainFeed\"], main.scaffold-layout__main div[data-finite-scroll-hotkey-context=\"FEED\"] { display: none !important; }\n");
     }
 
@@ -2640,7 +2660,12 @@ async fn try_handle_local_or_block_exchange<C: AsyncRead + AsyncWrite + Unpin>(
                 return Ok(Some(false));
             }
             let rules = engine::get_all_site_rules_status();
-            if let Some(blocked) = find_blocked_rule(url, &rules) {
+            // Palavra-chave no título também bloqueia, como no `/api/check`.
+            let blocked = find_blocked_rule(url, &rules).or_else(|| {
+                find_matching_rule(url, title, &rules)
+                    .filter(|rule| rule.is_blocked && !is_whitelisted_target(url, title))
+            });
+            if let Some(blocked) = blocked {
                 let blocked_url = format!(
                     "{}/blocked?url={}&entityId={}&name={}",
                     crate::profile::api_base(),
@@ -2851,15 +2876,11 @@ pub(crate) fn should_block_subresource(
     let has_blocked_domain = site_rules
         .iter()
         .any(|rule| rule.is_blocked && rule_domain_matches_host(rule, &clean_host));
-    let breath_candidate = if !has_blocked_domain {
-        site_rules
-            .iter()
-            .find(|rule| rule_domain_matches_host(rule, &clean_host))
-            .filter(|rule| !rule.is_blocked && rule.breath_seconds > 0)
-    } else {
-        None
-    };
-    if !has_blocked_domain && breath_candidate.is_none() {
+    let mut breath_candidates = site_rules
+        .iter()
+        .filter(|rule| !rule.is_blocked && rule.breath_seconds > 0 && rule_domain_matches_host(rule, &clean_host))
+        .peekable();
+    if !has_blocked_domain && breath_candidates.peek().is_none() {
         return false;
     }
     if is_whitelisted_target(full_url, "") {
@@ -2868,8 +2889,8 @@ pub(crate) fn should_block_subresource(
     if has_blocked_domain {
         return true;
     }
-    breath_candidate
-        .is_some_and(|rule| crate::attempts::breath_grace_until_at(&rule.entity_id, now_utc).is_none())
+    breath_candidates
+        .any(|rule| crate::attempts::breath_grace_until_at(&rule.entity_id, now_utc).is_none())
 }
 
 fn decode_body_bytes(raw_body: Vec<u8>, encoding: &str) -> Vec<u8> {
@@ -5944,5 +5965,136 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_ca);
         let _ = std::fs::remove_file(&db_file);
+    }
+
+    /// Duas regras no mesmo domínio: a 1ª sem respiro não pode esconder o respiro pendente da 2ª.
+    #[test]
+    fn subresource_waits_for_the_breath_of_any_matching_rule() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        db::init_db(":memory:").unwrap();
+        let mk = |id: &str, breath: i64| engine::SiteStatusItem {
+            entity_id: id.into(),
+            display_name: id.into(),
+            target_type: "SITE".into(),
+            pattern: "dupsub.example".into(),
+            daily_quota_seconds: 1800,
+            consumed_seconds: 0,
+            remaining_seconds: 1800,
+            is_blocked: false,
+            emergency_tokens_remaining: 0,
+            is_weekend: false,
+            weekend_quota_seconds: None,
+            breath_seconds: breath,
+            is_active_day: true,
+            is_whitelisted: false,
+        };
+        let rules = [mk("r_plain", 0), mk("r_dup_br", 10)];
+        let adult = crate::adult::AdultFilterSettings { enabled: false, ..Default::default() };
+        let now = crate::trusted_time::now_secs();
+        assert!(should_block_subresource("https://dupsub.example/a.js", &adult, &rules, now));
+        crate::attempts::grant_breath_grace_at("r_dup_br", now).unwrap();
+        assert!(!should_block_subresource("https://dupsub.example/a.js", &adult, &rules, now));
+    }
+
+    /// Mesmos casos de R2-2 em `test_e2e/extensions/enforcement_bugs.test.js`.
+    #[test]
+    fn focus_filter_applies_only_to_the_real_host_or_subdomain() {
+        // Alguns filtros vêm ligados de fábrica: parte de tudo desligado.
+        let off = || db::FocusFilters {
+            yt_block_shorts: false,
+            yt_block_playables: false,
+            yt_educational_mode: false,
+            yt_block_sidebar: false,
+            yt_block_comments: false,
+            ig_block_reels: false,
+            ig_block_feed: false,
+            ig_block_comments: false,
+            tt_block_feed: false,
+            rd_block_feed: false,
+            rd_block_comments: false,
+            tw_block_feed: false,
+            tw_block_trends: false,
+            li_block_feed: false,
+            global_grayscale: false,
+            global_block_notifications: false,
+            ..Default::default()
+        };
+        let f = |set: fn(&mut db::FocusFilters)| {
+            let mut v = off();
+            set(&mut v);
+            v
+        };
+        let services: [(&str, db::FocusFilters, &[&str], &[&str]); 7] = [
+            ("youtube.com", f(|f| f.yt_block_shorts = true), &["www.youtube.com", "m.youtube.com"], &["notyoutube.com", "youtube.com.evil.net"]),
+            ("youtu.be", f(|f| f.yt_block_shorts = true), &["www.youtu.be"], &["youtu.berlin"]),
+            ("instagram.com", f(|f| f.ig_block_reels = true), &["www.instagram.com"], &["myinstagram.com"]),
+            ("tiktok.com", f(|f| f.tt_block_feed = true), &["www.tiktok.com"], &["nottiktok.com"]),
+            ("reddit.com", f(|f| f.rd_block_feed = true), &["old.reddit.com"], &["notreddit.com"]),
+            ("x.com", f(|f| f.tw_block_feed = true), &["www.x.com", "mobile.twitter.com", "twitter.com"], &["www.netflix.com", "www.dropbox.com", "phoenix.com", "nottwitter.com"]),
+            ("linkedin.com", f(|f| f.li_block_feed = true), &["www.linkedin.com"], &["notlinkedin.com"]),
+        ];
+        let css = |h: &str, f: &db::FocusFilters| build_initial_css(h, f);
+        for (host, filters, yes, no) in &services {
+            let (dot, upper) = (format!("{host}."), host.to_uppercase());
+            for h in [*host, dot.as_str(), upper.as_str()].iter().chain(yes.iter()) {
+                assert_ne!(css(h, filters), "", "{h} deve ser filtrado");
+            }
+            for h in no.iter() {
+                assert_eq!(css(h, filters), "", "{h} não é {host}");
+            }
+        }
+        let ig = f(|f| f.ig_block_reels = true);
+        let yt = f(|f| f.yt_block_shorts = true);
+        assert_eq!(check_focus_redirect("myinstagram.com", "/reels/", &ig), None);
+        assert_eq!(check_focus_redirect("notyoutube.com", "/shorts/a", &yt), None);
+        for h in ["www.instagram.com.", "www.instagram.com:443"] {
+            assert_eq!(check_focus_redirect(h, "/reels/", &ig), Some(format!("https://{h}/")));
+        }
+    }
+
+    /// Mesmos casos de R2-3: `/reelsbrasil` e `/explorerio` são perfis, não a área bloqueada.
+    #[test]
+    fn focus_filter_matches_the_whole_path_segment() {
+        let f = db::FocusFilters { ig_block_reels: true, ig_block_feed: true, yt_block_shorts: true, ..Default::default() };
+        let ig = |p: &str| check_focus_redirect("www.instagram.com", p, &f).is_some();
+        let yt = |p: &str| check_focus_redirect("www.youtube.com", p, &f).is_some();
+        for p in ["/reelsbrasil", "/reelsbrasil/", "/reels.br/", "/reels_br/", "/explorerio/", "/explore.rio/", "/reelbrasil/"] {
+            assert!(!ig(p), "{p} é um perfil");
+        }
+        for p in ["/reels", "/reels/", "/reels/C1/", "/REELS/", "/reels?x=1", "/reel/C1/", "/explore", "/explore/", "/explore/tags/a/"] {
+            assert!(ig(p), "{p} deve seguir bloqueado");
+        }
+        assert!(!yt("/shortsbrasil"));
+        for p in ["/shorts", "/shorts/", "/shorts/abc", "/SHORTS/abc"] {
+            assert!(yt(p), "{p} deve seguir bloqueado");
+        }
+
+        let css = build_initial_css("www.instagram.com", &f) + &build_initial_css("www.youtube.com", &f);
+        let values = |op: &str| -> Vec<String> {
+            css.split(op).skip(1).filter_map(|s| s.split('"').next().map(str::to_string)).collect()
+        };
+        let (exact, prefix, anywhere) = (values("[href=\""), values("[href^=\""), values("a[href*=\""));
+        // `:has(a[href*=…])` esconde o cartão, não o link: aqui só contam os links.
+        let hidden = |href: &str| {
+            exact.iter().any(|x| x == href)
+                || prefix.iter().any(|x| href.starts_with(x.as_str()))
+                || anywhere.iter().any(|x| href.contains(x.as_str()))
+        };
+        for h in ["/reelsbrasil/", "/explorerio/", "/shortsbrasil"] {
+            assert!(!hidden(h), "link {h} não deve sumir");
+        }
+        for h in ["/reels", "/reels/", "/reels?x=1", "/reel/a/", "/explore", "/explore/", "/explore?x=1", "/shorts", "/shorts/a", "/shorts?x=1"] {
+            assert!(hidden(h), "link {h} deve sumir");
+        }
+    }
+
+    #[test]
+    fn google_exception_is_only_for_google_domains() {
+        for h in ["google.com", "www.google.com", "google.com.br", "maps.google.pt", "www.google.co.uk"] {
+            assert!(is_google_web_host(h), "{h}");
+        }
+        for h in ["google.com.evil.net", "google.example.net", "www.google.example.net", "google.evil.com", "notgoogle.com"] {
+            assert!(!is_google_web_host(h), "{h} não é o Google");
+        }
     }
 }

@@ -7,7 +7,7 @@
 
 The steps are read from release.yml, never copied here, so this cannot drift from the CI. It tests the
 COMMITTED code (HEAD). Linux runs in the ubuntu container of pre-tag-check.sh, Windows in the VM
-(scripts/vm-windows.env), Android on the host.
+(scripts/vm-windows.env), Android and the final publish job (signed manifest) on the host.
 
 Skipped on purpose: Firefox signing at AMO (each version can be signed only once) and every `gh release`.
 Keys are throwaway ones made on the spot; real secrets are never read.
@@ -33,15 +33,16 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release.yml"
 CACHE = pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "chronos-ci-local"
 LOGS = ROOT / "build/ci-local"
-JOBS = ("linux-x64", "windows-x64", "android")
+ARTIFACTS = CACHE / "artifacts"
+JOBS = ("linux-x64", "windows-x64", "android", "publish")
 AMO_STEP = "Sign Firefox extension (AMO, unlisted)"
 # Provided by the environments themselves (container image, VM, host).
 PROVIDED_ACTIONS = ("actions/checkout", "dtolnay/rust-toolchain", "Swatinem/rust-cache", "subosito/flutter-action",
-                    "actions/setup-node", "actions/setup-java", "actions/download-artifact")
+                    "actions/setup-node", "actions/setup-java")
 # Rust build caches kept between runs; everything else starts from a clean checkout, like the CI.
 KEEP = ("rust/target", "build/rust_lib_chronos_app")
 # Rough free space per job in GB: (first run, with the Rust cache already there).
-SPACE_GB = {"linux-x64": (8, 4), "android": (10, 4), "windows-x64": (5, 2)}
+SPACE_GB = {"linux-x64": (8, 4), "android": (10, 4), "windows-x64": (5, 2), "publish": (1, 1)}
 STEP_TIMEOUT_S = 45 * 60
 
 
@@ -119,7 +120,7 @@ def load_workflow(path=WORKFLOW):
 
 
 def plan_job(wf, job):
-    """Steps of a job with action = run | skip | artifact. New or renamed steps fail loudly here."""
+    """Steps of a job with action = run | skip | artifact | download. New or renamed steps fail loudly here."""
     windows = str(wf["jobs"][job]["runs-on"]).startswith("windows")
     plan = []
     for s in wf["jobs"][job]["steps"]:
@@ -128,6 +129,8 @@ def plan_job(wf, job):
             action = s["uses"].split("@")[0]
             if action == "actions/upload-artifact":
                 step["action"] = "artifact"
+            elif action == "actions/download-artifact":
+                step["action"] = "download"
             elif action in PROVIDED_ACTIONS:
                 step.update(action="skip", why="já existe no ambiente local")
             else:
@@ -199,7 +202,7 @@ def run_logged(cmd, log, env=None, cwd=None):
 
 
 class Host:
-    """Android job: runs on this PC."""
+    """Android and publish jobs: run on this PC."""
 
     def __init__(self, job, tag):
         self.ws, self.tmp = CACHE / job / "ws", CACHE / job / "tmp"
@@ -230,8 +233,22 @@ class Host:
         gradle = {"GRADLE_OPTS": "-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"}
         return run_logged(cmd, log, {**os.environ, **sdk, **gradle, **env}, self.ws / wd)
 
-    def missing(self, pattern):
-        return not glob.glob(str(self.ws / pattern))
+    def collect(self, pattern, dest):
+        """upload-artifact: copies the files to dest. True = nothing matched."""
+        files = glob.glob(str(self.ws / pattern))
+        dest.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            shutil.copy2(f, dest)
+        return not files
+
+    def provide(self, src, path):
+        """download-artifact: files a previous job left in src."""
+        files = sorted(src.glob("*"))
+        if not files:
+            raise CiError(f"artefato {src.name} não existe: rode o job que o gera junto com este")
+        (self.ws / path).mkdir(parents=True, exist_ok=True)
+        for f in files:
+            shutil.copy2(f, self.ws / path)
 
     def close(self):
         pass
@@ -362,15 +379,24 @@ class WindowsVm:
                            f"powershell -NoProfile -ExecutionPolicy Bypass -File {self.tmp}\\step.ps1"], log)
         return code, parse_outputs(self.ps(f"Get-Content -Raw -LiteralPath '{self.tmp}\\out'"))
 
-    def missing(self, pattern):
-        return "True" not in self.ps(f"Test-Path {ps_quote(self.ws + chr(92) + pattern)}")
+    def collect(self, pattern, dest):
+        names = self.ps(f"Get-ChildItem -Path {ps_quote(self.ws + chr(92) + pattern)} -ErrorAction SilentlyContinue | "
+                        "ForEach-Object FullName").split("\n")
+        dest.mkdir(parents=True, exist_ok=True)
+        files = [n.strip() for n in names if n.strip()]
+        for f in files:
+            sh("scp", "-q", *self.opts, f"{self.target}:{f.replace(chr(92), '/')}", f"{dest}/")
+        return not files
+
+    def provide(self, src, path):
+        raise CiError("download-artifact no job do Windows não é simulado: ensine o ci_local.py")
 
     def close(self):
         if self.started:
             subprocess.run([*self.URI, "shutdown", self.DOMAIN], capture_output=True)
 
 
-ENVIRONMENTS = {"linux-x64": Container, "windows-x64": WindowsVm, "android": Host}
+ENVIRONMENTS = {"linux-x64": Container, "windows-x64": WindowsVm, "android": Host, "publish": Host}
 
 
 # ───────────── running ─────────────
@@ -401,6 +427,12 @@ def throwaway_secrets(wf):
     return secrets, crx_id
 
 
+def job_results(results):
+    """The needs.<job>.result values, from the jobs that ran before."""
+    return {f"needs.{j}.result": "skipped" if not results.get(j) else
+            "failure" if any(r[0] == "FALHA" for r in results[j]) else "success" for j in JOBS if j != "publish"}
+
+
 def run_job(wf, job, tag, secrets, crx_id, results):
     rows = results[job] = []
     logs = LOGS / job
@@ -420,7 +452,7 @@ def run_job(wf, job, tag, secrets, crx_id, results):
         ws, tmp = env_box.paths()
         sep = "\\" if job.startswith("windows") else "/"
         ctx = {"github.event_name": "push", "github.ref": f"refs/tags/{tag}", "github.ref_name": tag,
-               "needs.linux-x64.outputs.has_signed_xpi": "false", **{f"secrets.{k}": v for k, v in secrets.items()}}
+               "needs.linux-x64.outputs.has_signed_xpi": "false", **job_results(results), **{f"secrets.{k}": v for k, v in secrets.items()}}
         base_env = {"CI": "true", "GITHUB_REF_NAME": tag, "GITHUB_REF": f"refs/tags/{tag}", "GITHUB_EVENT_NAME": "push",
                     "GITHUB_OUTPUT": tmp + sep + "out", "RUNNER_TEMP": tmp, "GITHUB_WORKSPACE": ws,
                     "CHRONOS_CRX_EXPECTED_ID": crx_id, "CHRONOS_CRX_TOOL": tmp + sep + "crx-tool.sh",
@@ -441,9 +473,12 @@ def run_job(wf, job, tag, secrets, crx_id, results):
             elif step["action"] == "skip":
                 note("pulou", step["name"], extra=step["why"])
             elif step["action"] == "artifact":
-                bad = env_box.missing(render(step["with"]["path"], ctx))
+                bad = env_box.collect(render(step["with"]["path"], ctx), ARTIFACTS / step["with"]["name"])
                 failed |= bad
                 note("FALHA" if bad else "ok", f"{step['name']} ({step['with']['path']})")
+            elif step["action"] == "download":
+                env_box.provide(ARTIFACTS / step["with"]["name"], render(step["with"]["path"], ctx))
+                note("ok", f"{step['name']} ({step['with']['name']})")
             else:
                 log = logs / f"{n:02d}-{re.sub(r'[^A-Za-z0-9]+', '-', step['name']).strip('-')[:50]}.log"
                 env = {**base_env, **{k: render(v, ctx) for k, v in (step.get("env") or {}).items()}}
@@ -481,8 +516,9 @@ def main():
     print(f"Simulando a tag {tag} no commit {sha}" + (" (mudanças não commitadas ficam DE FORA)" if dirty else ""), flush=True)
     secrets, crx_id = throwaway_secrets(wf)
     results = {}
-    # Linux container + VM fit in RAM together; the Android build waits for them.
-    for group in (("linux-x64", "windows-x64"), ("android",)):
+    shutil.rmtree(ARTIFACTS, ignore_errors=True)
+    # Linux container + VM fit in RAM together; the Android build waits for them, and publish needs all three.
+    for group in (("linux-x64", "windows-x64"), ("android",), ("publish",)):
         threads = [threading.Thread(target=run_job, args=(wf, j, tag, secrets, crx_id, results)) for j in group if j in jobs]
         for t in threads:
             t.start()

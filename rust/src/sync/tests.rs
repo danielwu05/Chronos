@@ -1909,6 +1909,7 @@ fn pairing_secret_right_wrong_expired_and_lockout_after_5_errors() {
 
 #[test]
 fn two_noise_servers_pair_sync_enforce_roles_and_unpair_rotates_key() {
+    let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
@@ -2562,6 +2563,73 @@ fn s3_1_guardian_cloud_account_updates_reach_already_paired_child() {
     drop(child);
     drop(sib_db);
     for p in [parent_path, child_path, sib_path, child_acc] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Um responsável que desconecta a PRÓPRIA nuvem não apaga do filho a conta que outro responsável definiu (sem conta, o
+/// filho não recebe a prova de saída do último responsável). O Guard recusa pelo mesmo motivo.
+#[test]
+fn guardian_disconnect_only_removes_the_account_that_guardian_sent() {
+    use crate::sync::cloud::account::CloudAccount;
+    use crate::sync::cloud::guard_ipc::{start_test_guard_server, TestGuardScope};
+    use crate::sync::cloud::{apply_guardian_account_update, publish_account_update, ACCOUNT_PARENT_REV_KEY};
+
+    let child_keys = DeviceKeys::generate().unwrap();
+    let guardian = |id: &str| {
+        let keys = DeviceKeys::generate().unwrap();
+        let (db, path) = open_migrated_db();
+        set_cfg(&db, "device_id", id);
+        set_cfg(&db, "app_mode", "PARENTAL");
+        set_cfg(&db, "device_role", "PARENT");
+        register_paired_device(&db, "DEV-CHILD", "Filho", "CHILD", &child_keys.public_keys(), 1000).unwrap();
+        (keys, db, path)
+    };
+    let (dad_keys, dad, dad_path) = guardian("DEV-DAD");
+    let (mom_keys, mom, mom_path) = guardian("DEV-MOM");
+    let (child, child_path) = open_migrated_db();
+    set_cfg(&child, "device_id", "DEV-CHILD");
+    set_cfg(&child, "app_mode", "PARENTAL");
+    set_cfg(&child, "device_role", "CHILD");
+    set_cfg(&child, ACCOUNT_PARENT_REV_KEY, "1000");
+    register_paired_device(&child, "DEV-DAD", "Pai", "PARENT", &dad_keys.public_keys(), 1000).unwrap();
+    register_paired_device(&child, "DEV-MOM", "Mãe", "PARENT", &mom_keys.public_keys(), 1000).unwrap();
+    let dir = TempDirGuard::new("disc_owner");
+    let gk = dir.path("group_key.json");
+    let srv = start_test_guard_server(dir.0.clone(), "child", child_path.clone());
+    let _scope = TestGuardScope::install(srv.client());
+    let stored = || crate::sync::cloud::account::load_privileged_account(&srv.cloud_account_file()).unwrap();
+    let deliver = |from: &rusqlite::Connection, id: &str, seq: u64| {
+        let batch = export_local_batch(from, id, seq, 1).unwrap().unwrap();
+        apply_remote_batch(&child, &batch, 9_999).unwrap();
+        apply_guardian_account_update(&child, &gk, 9_999).unwrap()
+    };
+
+    let a = CloudAccount::webdav("https://a.exemplo/dav", "pai", "senha-a");
+    publish_account_update(&dad, &dad_keys, Some(&a), 2000).unwrap();
+    assert!(deliver(&dad, "DEV-DAD", 1));
+    publish_account_update(&mom, &mom_keys, None, 3000).unwrap();
+    assert!(!deliver(&mom, "DEV-MOM", 1), "a mãe apagou a conta do pai");
+    assert_eq!(stored(), Some(a.clone()));
+    assert!(srv.client().disconnect(None, true).is_err(), "o Guard aceitou apagar a conta do pai");
+
+    // O pai sai (o diário dele some do filho): a conta continua até a mãe trocar ou sair.
+    child.execute("DELETE FROM sync_journal_remote WHERE device_id = 'DEV-DAD'", []).unwrap();
+    child.execute("DELETE FROM paired_devices WHERE device_id = 'DEV-DAD'", []).unwrap();
+    assert!(!apply_guardian_account_update(&child, &gk, 9_999).unwrap());
+    assert_eq!(stored(), Some(a));
+
+    // A conta que a própria mãe enviou, ela pode retirar.
+    let b = CloudAccount::webdav("https://b.exemplo/dav", "mae", "senha-b");
+    publish_account_update(&mom, &mom_keys, Some(&b), 4000).unwrap();
+    assert!(deliver(&mom, "DEV-MOM", 2));
+    assert_eq!(stored(), Some(b));
+    publish_account_update(&mom, &mom_keys, None, 5000).unwrap();
+    assert!(deliver(&mom, "DEV-MOM", 3));
+    assert_eq!(stored(), None);
+
+    drop((dad, mom, child));
+    for p in [dad_path, mom_path, child_path] {
         let _ = std::fs::remove_file(p);
     }
 }

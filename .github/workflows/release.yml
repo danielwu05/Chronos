@@ -133,64 +133,21 @@ jobs:
           CHRONOS_EXTENSION_PEM: ${{ secrets.CHRONOS_EXTENSION_PEM }}
         run: bash scripts/ci-build-crx.sh build/linux/x64/release/bundle "${{ steps.ver.outputs.version }}"
 
-      - name: Package, manifest and signature
+      - name: Package Linux bundle
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          SIGNING_KEY: ${{ secrets.CHRONOS_UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          [ -n "$SIGNING_KEY" ] || { echo "::error::Secret CHRONOS_UPDATE_SIGNING_KEY ausente"; exit 1; }
-          VERSION="${{ steps.ver.outputs.version }}"
           mkdir -p dist
-          ARCHIVE="chronos-linux-x64-$VERSION.tar.gz"
-          tar -czf "dist/$ARCHIVE" -C build/linux/x64/release/bundle .
-          bash scripts/ci-check-package.sh "dist/$ARCHIVE"
+          ARCHIVE="dist/chronos-linux-x64-${{ steps.ver.outputs.version }}.tar.gz"
+          tar -czf "$ARCHIVE" -C build/linux/x64/release/bundle .
+          bash scripts/ci-check-package.sh "$ARCHIVE"
 
-          PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
-          if [ -n "$PREV_TAG" ]; then
-            git log --pretty='- %s' "$PREV_TAG..$GITHUB_REF_NAME" | grep -v '^- Release v' > dist/notes.md || true
-          fi
-          [ -s dist/notes.md ] || echo "- Chronos $VERSION" > dist/notes.md
-
-          jq -n \
-            --arg version "$VERSION" \
-            --arg published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --rawfile notes dist/notes.md \
-            --arg name "$ARCHIVE" \
-            --arg sha "$(sha256sum "dist/$ARCHIVE" | cut -d' ' -f1)" \
-            --argjson size "$(stat -c %s "dist/$ARCHIVE")" \
-            --arg guard "$(sha256sum system/guard/chronos-guard | cut -d' ' -f1)" \
-            '{version:$version, published_at:$published, notes:$notes,
-              assets:{"linux-x64":{name:$name, sha256:$sha, size:$size}},
-              guard_sha256:$guard}' > dist/latest.json
-
-          umask 077
-          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/signing.pem"
-          openssl pkeyutl -sign -inkey "$RUNNER_TEMP/signing.pem" -rawin -in dist/latest.json \
-            | base64 -w0 > dist/latest.json.sig
-          rm -f "$RUNNER_TEMP/signing.pem"
-
-          cp scripts/install.sh dist/install.sh
-          ls -la dist
-
-      - name: Publish GitHub release
+      - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          VERSION="${{ steps.ver.outputs.version }}"
-          PRERELEASE_FLAG=()
-          if [ "${{ steps.ver.outputs.prerelease }}" = "true" ]; then
-            PRERELEASE_FLAG=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" \
-            --title "Chronos $VERSION" \
-            --notes-file dist/notes.md \
-            "${PRERELEASE_FLAG[@]}" \
-            "dist/chronos-linux-x64-$VERSION.tar.gz" \
-            dist/latest.json \
-            dist/latest.json.sig \
-            dist/install.sh
+        with:
+          name: chronos-linux-x64
+          path: dist/chronos-linux-x64-*.tar.gz
+          if-no-files-found: error
 
   windows-x64:
     needs: linux-x64
@@ -324,23 +281,12 @@ jobs:
         with:
           name: chronos-windows-x64-setup
           path: dist/Chronos-Setup-*.exe
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
           name: chronos-windows-x64-zip
           path: dist/chronos-windows-x64-*.zip
-
-      - name: Upload Windows assets to GitHub release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          VERSION="${{ steps.ver.outputs.version }}"
-          gh release upload "$GITHUB_REF_NAME" \
-            "dist/Chronos-Setup-$VERSION.exe" \
-            "dist/chronos-windows-x64-$VERSION.zip" \
-            --clobber
 
   android:
     needs: linux-x64
@@ -448,12 +394,80 @@ jobs:
           name: chronos-android-apk
           path: dist/chronos-android-*.apk
 
-      - name: Upload Android APK to GitHub release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  # The only job that signs and publishes: it runs once every platform has finished, so the signed manifest carries the
+  # real hash of each package and nobody sees a release without it. A failed Windows or Android job does not hold Linux
+  # back: the release goes out without that platform, and "Re-run failed jobs" completes it.
+  publish:
+    needs: [linux-x64, windows-x64, android]
+    if: ${{ !cancelled() && needs.linux-x64.result == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version from tag
+        id: ver
+        run: bash scripts/ci-version.sh "${{ github.ref_name }}" pubspec.yaml >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: chronos-linux-x64
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        if: needs.windows-x64.result == 'success'
+        with:
+          name: chronos-windows-x64-setup
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        if: needs.windows-x64.result == 'success'
+        with:
+          name: chronos-windows-x64-zip
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        if: needs.android.result == 'success'
+        with:
+          name: chronos-android-apk
+          path: dist
+
+      - name: Release notes
+        run: |
+          PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+          if [ -n "$PREV_TAG" ]; then
+            git log --pretty='- %s' "$PREV_TAG..$GITHUB_REF_NAME" | grep -v '^- Release v' > dist/notes.md || true
+          fi
+          [ -s dist/notes.md ] || echo "- Chronos ${{ steps.ver.outputs.version }}" > dist/notes.md
+
+      - name: Manifest and signature
+        env:
+          SIGNING_KEY: ${{ secrets.CHRONOS_UPDATE_SIGNING_KEY }}
+        run: |
+          bash scripts/ci-manifest.sh "${{ steps.ver.outputs.version }}" dist "${{ needs.windows-x64.result }}"
+          cp scripts/install.sh dist/install.sh
+          ls -la dist
+
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="${{ steps.ver.outputs.version }}"
-          gh release upload "$GITHUB_REF_NAME" \
-            "dist/chronos-android-$VERSION.apk" \
-            --clobber
+          shopt -s nullglob
+          PACKAGES=(dist/*.tar.gz dist/*.exe dist/*.zip dist/*.apk dist/install.sh)
+          MANIFEST=(dist/latest.json dist/latest.json.sig)
+          # Re-run after a failed job: complete the release that is already out, manifest last.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${PACKAGES[@]}" --clobber
+            gh release upload "$GITHUB_REF_NAME" "${MANIFEST[@]}" --clobber
+            exit 0
+          fi
+          PRERELEASE_FLAG=()
+          if [ "${{ steps.ver.outputs.prerelease }}" = "true" ]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            --title "Chronos ${{ steps.ver.outputs.version }}" \
+            --notes-file dist/notes.md \
+            "${PRERELEASE_FLAG[@]}" \
+            "${PACKAGES[@]}" "${MANIFEST[@]}"

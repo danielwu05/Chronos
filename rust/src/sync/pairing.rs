@@ -145,12 +145,24 @@ pub fn local_display_name() -> String {
         .unwrap_or_else(|| format!("Chronos-{}", std::env::consts::OS))
 }
 
+pub const PAIR_AS_CHILD_REFUSED: &str =
+    "Anti-Burla ativo: desative-o antes de colocar este aparelho sob um responsável.";
+
+/// Becoming a child hands Anti-Cheat over to the guardian password, so a second device of the same person would be a
+/// way out of the challenge. Every path into child mode has to check this.
+pub fn child_mode_refused(conn: &Connection, now_utc: i64) -> bool {
+    super::merge::local_anti_cheat_active(conn, now_utc)
+}
+
 pub fn start_pairing_session(
     conn: &Connection,
     keys: &DeviceKeys,
     addresses: &[String],
     now_utc: i64,
 ) -> Result<ActivePairingSession, SyncError> {
+    if child_mode_refused(conn, now_utc) {
+        return Err(SyncError::Refused(PAIR_AS_CHILD_REFUSED.into()));
+    }
     let device_id = local_device_id_from_conn(conn);
     let display_name = local_display_name();
     let platform = std::env::consts::OS.to_string();
@@ -215,7 +227,14 @@ pub fn pairing_lockout_remaining_secs(conn: &Connection, now_utc: i64) -> i64 {
     let until = get_app_config(conn, CONFIG_LOCKED_UNTIL)
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
-    (until - now_utc).max(0)
+    let remaining = until.saturating_sub(now_utc).max(0);
+    let max = crate::profile::scale_secs(PAIRING_LOCKOUT_SECS);
+    if remaining > max {
+        // Gravado com o relógio adiantado: a espera máxima passa a contar de agora (nunca zera).
+        let _ = set_app_config(conn, CONFIG_LOCKED_UNTIL, &now_utc.saturating_add(max).to_string(), now_utc);
+        return max;
+    }
+    remaining
 }
 
 fn record_failed_pairing_attempt(
@@ -401,6 +420,14 @@ pub fn handle_pair_init_request_ex(
                 lock_rem % 60
             ),
             retry_after_secs: Some(lock_rem),
+        });
+    }
+
+    if child_mode_refused(conn, now_utc) {
+        return Ok(PairResponse::Rejected {
+            code: "ANTI_CHEAT_ACTIVE".to_string(),
+            message: PAIR_AS_CHILD_REFUSED.into(),
+            retry_after_secs: None,
         });
     }
 

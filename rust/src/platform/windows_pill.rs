@@ -68,9 +68,14 @@ pub fn unpack_lparam_point(lparam: isize) -> (f64, f64) {
     (x, y)
 }
 
-/// Computes the screen-space `(x, y)` origin for a planned pill surface inside `workarea`.
-pub fn resolve_pill_screen_origin(workarea: ScreenRect, plan_x: i32, plan_y: i32) -> (i32, i32) {
-    (workarea.x + plan_x, workarea.y + plan_y)
+/// Computes the screen-space `(x, y)` origin for a planned pill surface inside `screen`.
+pub fn resolve_pill_screen_origin(screen: ScreenRect, plan_x: i32, plan_y: i32) -> (i32, i32) {
+    (screen.x + plan_x, screen.y + plan_y)
+}
+
+/// Work area (screen minus the taskbar) relative to the screen's own top-left corner.
+pub fn usable_area_in_screen(screen: ScreenRect, work: ScreenRect) -> ScreenRect {
+    ScreenRect { x: work.x - screen.x, y: work.y - screen.y, ..work }
 }
 
 /// Decision for opening the main Chronos window from the desktop pill on Windows:
@@ -97,7 +102,7 @@ pub mod imp {
 
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        BOOL, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM,
+        BOOL, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW,
@@ -123,8 +128,8 @@ pub mod imp {
 
     use super::{
         decide_open_app_action, pill_ex_style_for, resolve_pill_screen_origin, translate_win32_vk,
-        translate_win32_wchar, translate_win32_wheel_delta, unpack_lparam_point, OpenAppAction,
-        PILL_EX_STYLE_NOACTIVATE, PILL_STYLE_BITS,
+        translate_win32_wchar, translate_win32_wheel_delta, unpack_lparam_point,
+        usable_area_in_screen, OpenAppAction, PILL_EX_STYLE_NOACTIVATE, PILL_STYLE_BITS,
     };
     use crate::platform::{PillFrontend, PillHost, ScreenRect};
 
@@ -213,7 +218,14 @@ pub mod imp {
         }
     }
 
-    fn primary_workarea() -> ScreenRect {
+    /// Whole primary screen and its part not taken by the taskbar. The pill may go over the taskbar.
+    fn primary_screen() -> (ScreenRect, ScreenRect) {
+        let rect = |r: RECT| ScreenRect {
+            x: r.left,
+            y: r.top,
+            w: (r.right - r.left).max(1),
+            h: (r.bottom - r.top).max(1),
+        };
         let mon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
         if mon.0 != 0 {
             let mut mi = MONITORINFO {
@@ -221,22 +233,11 @@ pub mod imp {
                 ..Default::default()
             };
             if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
-                let w = (mi.rcWork.right - mi.rcWork.left).max(1);
-                let h = (mi.rcWork.bottom - mi.rcWork.top).max(1);
-                return ScreenRect {
-                    x: mi.rcWork.left,
-                    y: mi.rcWork.top,
-                    w,
-                    h,
-                };
+                return (rect(mi.rcMonitor), rect(mi.rcWork));
             }
         }
-        ScreenRect {
-            x: 0,
-            y: 0,
-            w: 1920,
-            h: 1080,
-        }
+        let full = ScreenRect { x: 0, y: 0, w: 1920, h: 1080 };
+        (full, full)
     }
 
     struct FindAppWindowState {
@@ -401,7 +402,7 @@ pub mod imp {
         visible: bool,
         tracking_mouse: bool,
         keyboard_mode: bool,
-        last_workarea: Option<ScreenRect>,
+        last_screen: Option<(ScreenRect, ScreenRect)>,
         last_origin: Option<(i32, i32)>,
         last_size: Option<(u32, u32)>,
         pixel_buf: Vec<u8>,
@@ -413,16 +414,17 @@ pub mod imp {
             if self.frontend.take_open_app_request() {
                 open_app_window();
             }
-            let work = primary_workarea();
-            let workarea_changed = self.last_workarea != Some(work);
+            let (screen, work) = primary_screen();
+            let screen_changed = self.last_screen != Some((screen, work));
             if !self.frontend.take_pending_redraw(None, Instant::now())
                 && self.visible
-                && !workarea_changed
+                && !screen_changed
             {
                 return;
             }
-            self.last_workarea = Some(work);
-            let output_size = (work.w, work.h);
+            self.last_screen = Some((screen, work));
+            self.frontend.set_usable_area(usable_area_in_screen(screen, work));
+            let output_size = (screen.w, screen.h);
             let Some(plan) = self.frontend.plan_surface(output_size) else {
                 if self.visible {
                     unsafe {
@@ -436,7 +438,7 @@ pub mod imp {
                 return;
             };
 
-            let (sx, sy) = resolve_pill_screen_origin(work, plan.x, plan.y);
+            let (sx, sy) = resolve_pill_screen_origin(screen, plan.x, plan.y);
             if self.keyboard_mode != plan.wants_keyboard {
                 let ex_style = pill_ex_style_for(plan.wants_keyboard) as isize;
                 unsafe {
@@ -533,11 +535,11 @@ pub mod imp {
                         }
                     }
                     let (lx, ly) = unpack_lparam_point(lparam.0);
-                    let work = primary_workarea();
+                    let (screen, _) = primary_screen();
                     if let Some((nx, ny)) =
-                        sess.frontend.on_pointer_motion(lx, ly, (work.w, work.h))
+                        sess.frontend.on_pointer_motion(lx, ly, (screen.w, screen.h))
                     {
-                        let (sx, sy) = resolve_pill_screen_origin(work, nx, ny);
+                        let (sx, sy) = resolve_pill_screen_origin(screen, nx, ny);
                         let _ = SetWindowPos(
                             hwnd,
                             HWND_TOPMOST,
@@ -753,7 +755,7 @@ pub mod imp {
                 visible: false,
                 tracking_mouse: false,
                 keyboard_mode: false,
-                last_workarea: None,
+                last_screen: None,
                 last_origin: None,
                 last_size: None,
                 pixel_buf: Vec::new(),
@@ -851,6 +853,11 @@ mod tests {
             h: 1010,
         };
         assert_eq!(resolve_pill_screen_origin(work, 1600, 920), (1600, 950));
+
+        // Taskbar on top, on a screen that does not start at (0, 0).
+        let screen = ScreenRect { x: 100, y: 50, w: 1920, h: 1080 };
+        let work = ScreenRect { x: 100, y: 98, w: 1920, h: 1032 };
+        assert_eq!(usable_area_in_screen(screen, work), ScreenRect { x: 0, y: 48, w: 1920, h: 1032 });
     }
 
     #[test]

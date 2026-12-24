@@ -109,17 +109,10 @@ fn m35_removal_rules_d4_and_lww() {
     add(&c, "MAE-1", "PARENT");
     add(&c, "TIO-1", "PARENT");
     let kf = add(&c, "FILHO-1", "CHILD");
-    // Mãe tira um filho: vale.
+    // Mãe despareia um filho: vale só para ela; aqui ele continua (só fica livre quando TODOS os responsáveis saírem).
+    let _ = kf;
     let rm = JournalPayload::FamilyMemberRemoved { device_id: "FILHO-1".into(), at_utc: NOW + 10 };
     assert!(apply(&c, &dev(&c, "MAE-1"), &rm).unwrap().0);
-    assert!(dev(&c, "FILHO-1").revoked);
-    // Um "entrou" mais antigo repetido depois não ressuscita o filho.
-    let old = JournalPayload::FamilyMember { member: member("FILHO-1", "CHILD", &kf, None, None), at_utc: NOW + 5 };
-    assert!(apply(&c, &dev(&c, "MAE-1"), &old).unwrap().0);
-    assert!(dev(&c, "FILHO-1").revoked);
-    // Convidado de novo depois (data maior): volta.
-    let again = JournalPayload::FamilyMember { member: member("FILHO-1", "CHILD", &kf, None, None), at_utc: NOW + 20 };
-    assert!(apply(&c, &dev(&c, "MAE-1"), &again).unwrap().0);
     assert!(!dev(&c, "FILHO-1").revoked);
     // D4: a mãe não tira o tio...
     let rm_tio = JournalPayload::FamilyMemberRemoved { device_id: "TIO-1".into(), at_utc: NOW + 30 };
@@ -144,6 +137,10 @@ fn m35_child_drops_guardian_only_when_guardian_leaves_itself() {
     assert!(!dev(&c, "MAE-1").revoked);
     assert!(apply(&c, &dev(&c, "MAE-1"), &rm).unwrap().0);
     assert!(dev(&c, "MAE-1").revoked);
+    // O último não sai pelo diário: sem a prova o filho ficaria preso, sem a senha de ninguém.
+    let rm_dad = JournalPayload::FamilyMemberRemoved { device_id: "PAI-1".into(), at_utc: NOW + 5 };
+    assert!(apply(&c, &dev(&c, "PAI-1"), &rm_dad).unwrap().0);
+    assert!(!dev(&c, "PAI-1").revoked);
 }
 
 #[test]
@@ -317,7 +314,7 @@ fn m35b_d4_unpair_parent_refused_child_allowed() {
 }
 
 #[test]
-fn m35b_member_joined_and_removed_emit() {
+fn m35b_member_joined_emits() {
     let c = conn("PAI-1", "PARENT");
     let keys = DeviceKeys::generate().unwrap();
     let id = create_person_synced(&c, &keys, "Ana", crate::sync::people::ROLE_DEPENDENT, NOW).unwrap();
@@ -335,8 +332,6 @@ fn m35b_member_joined_and_removed_emit() {
         other => panic!("{other:?}"),
     }
     assert!(!emit_member_joined(&c, &keys, "NAO-EXISTE", NOW + 1).unwrap());
-    assert!(emit_member_removed(&c, &keys, "FILHO-1", NOW + 2).unwrap());
-    assert_eq!(count(&c, "family_member_removed"), 1);
 }
 
 // M3-5c: o filho destrava (app/Guard W e L usam `verify_stored_guardian_password`) com a senha de qualquer responsável ativo.

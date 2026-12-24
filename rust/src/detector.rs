@@ -1218,11 +1218,17 @@ impl WindowInfo {
     }
 
     pub fn active_tab_file_path() -> std::path::PathBuf {
-        #[cfg(target_os = "linux")]
+        // Só nos testes de unidade: o caminho real é o do Chronos instalado do usuário. Sem variável de
+        // ambiente de propósito: em produção, trocar o caminho seria uma burla.
+        #[cfg(test)]
+        {
+            std::env::temp_dir().join(format!("chronos_active_tab_test_{}.json", std::process::id()))
+        }
+        #[cfg(all(not(test), target_os = "linux"))]
         {
             std::path::PathBuf::from("/tmp/chronos_active_tab.json")
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(not(test), not(target_os = "linux")))]
         {
             std::env::temp_dir().join("chronos_active_tab.json")
         }
@@ -1247,21 +1253,12 @@ impl WindowInfo {
         let c = self.class.to_lowercase();
         let ic = self.initial_class.to_lowercase();
         let t = self.title.to_lowercase();
-        c.contains("chrom")
-            || c.contains("firefox")
-            || c.contains("brave")
-            || c.contains("edge")
-            || c.contains("opera")
-            || c.contains("vivaldi")
-            || c.contains("zen")
-            || c.contains("waterfox")
-            || c.contains("librewolf")
-            || ic.contains("chrom")
-            || ic.contains("firefox")
-            || ic.contains("brave")
+        is_browser_class(&c)
+            || is_browser_class(&ic)
             || t.contains("google chrome")
             || t.contains("chromium")
             || t.contains("mozilla firefox")
+            || t.contains("microsoft edge")
     }
 
     pub fn is_launcher_chrome(&self) -> bool {
@@ -1362,6 +1359,210 @@ impl WindowInfo {
         }
         false
     }
+}
+
+fn is_zen_browser_class(raw_lower: &str) -> bool {
+    let stem = raw_lower.trim().strip_suffix(".exe").unwrap_or(raw_lower.trim());
+    matches!(
+        stem,
+        "zen"
+            | "zen-bin"
+            | "zen-browser"
+            | "zen browser"
+            | "app.zen_browser.zen"
+            | "io.github.zen_browser.zen"
+    ) || stem.ends_with(".zen")
+}
+
+pub(crate) fn is_browser_class(raw_lower: &str) -> bool {
+    raw_lower.contains("chrom")
+        || raw_lower.contains("firefox")
+        || raw_lower.contains("brave")
+        || raw_lower.contains("edge")
+        || raw_lower.contains("opera")
+        || raw_lower.contains("vivaldi")
+        || is_zen_browser_class(raw_lower)
+        || raw_lower.contains("waterfox")
+        || raw_lower.contains("librewolf")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppWindowCloseMatch {
+    /// Window belongs directly to the app's own process/class.
+    /// Safe to close the window and terminate its PID tree.
+    DirectProcessOrClass,
+    /// Window is hosted by Windows `ApplicationFrameHost.exe` (Microsoft Store / UWP app)
+    /// and matched by exact or suffixed title (`<name>` or `... - <name>` / `... – <name>`).
+    /// Close ONLY that window; never kill `ApplicationFrameHost`.
+    ApplicationFrameHostTitle,
+}
+
+pub fn is_application_frame_host_class(raw: &str) -> bool {
+    let c = raw.trim().to_lowercase();
+    let base = c.rsplit(['\\', '/']).next().unwrap_or(&c);
+    let stem = base.strip_suffix(".exe").unwrap_or(base);
+    stem == "applicationframehost"
+}
+
+pub fn is_application_frame_host_window(win: &WindowInfo) -> bool {
+    is_application_frame_host_class(&win.class)
+        || is_application_frame_host_class(&win.initial_class)
+}
+
+fn normalize_class_identity(raw: &str) -> String {
+    let lower = raw.trim().to_lowercase();
+    let base = lower.rsplit(['\\', '/']).next().unwrap_or(&lower);
+    base.strip_suffix(".exe").unwrap_or(base).to_string()
+}
+
+/// Extracts the executable/class identity from `app_exec` without collapsing
+/// multi-word display names (e.g. `"Microsoft Teams"` stays `"microsoft teams"`,
+/// never `"microsoft"`).
+pub fn extract_app_exec_identity(raw_exec: &str) -> String {
+    let trimmed = raw_exec.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("steam://")
+        || lower.starts_with("heroic://")
+        || lower.starts_with("lutris:")
+        || parse_webapp_identity(trimmed).is_some()
+    {
+        return String::new();
+    }
+    let has_quotes = trimmed.starts_with('"') || trimmed.starts_with('\'');
+    let has_exe = lower.contains(".exe");
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let has_path = parts
+        .first()
+        .is_some_and(|p| p.contains('/') || p.contains('\\'));
+    let is_flatpak = parts.len() >= 3 && parts[0] == "flatpak" && parts[1] == "run";
+    let has_flags = parts
+        .iter()
+        .skip(1)
+        .any(|p| p.starts_with('-') || p.starts_with('%'));
+    if has_quotes || has_exe || has_path || is_flatpak || has_flags || parts.len() <= 1 {
+        extract_binary_basename(trimmed)
+    } else {
+        normalize_class_identity(trimmed)
+    }
+}
+
+fn class_matches_target_id(win_cls: &str, target_id: &str) -> bool {
+    if win_cls.is_empty() || target_id.is_empty() {
+        return false;
+    }
+    if target_id == "steam" {
+        if win_cls.starts_with("steam_app_") || win_cls.starts_with("steam_proton") {
+            return false;
+        }
+        if win_cls == "steamwebhelper" {
+            return true;
+        }
+    }
+    if win_cls == target_id {
+        return true;
+    }
+    if win_cls.split('.').count() >= 3 {
+        if let Some(last) = win_cls.rsplit('.').next() {
+            if !last.is_empty() && last != "desktop" && last != "app" && last == target_id {
+                return true;
+            }
+        }
+    }
+    if target_id.chars().count() >= 3 {
+        if let Some(rest) = win_cls.strip_prefix(target_id) {
+            if rest
+                .chars()
+                .next()
+                .is_some_and(|ch| matches!(ch, '-' | '_' | '.' | ' '))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn uwp_title_matches_app_name(win_title: &str, app_name: &str) -> bool {
+    let n = app_name.trim().to_lowercase();
+    let t = win_title.trim().to_lowercase();
+    if n.is_empty() || t.is_empty() {
+        return false;
+    }
+    t == n
+        || t.ends_with(&format!(" - {n}"))
+        || t.ends_with(&format!(" \u{2013} {n}"))
+        || t.ends_with(&format!(" \u{2014} {n}"))
+}
+
+/// Pure decision function: determines whether `win` belongs to the blocked app
+/// (`app_name`, `app_exec`) when enforcing a block.
+pub fn classify_window_for_app_block_with_self_pid(
+    win: &WindowInfo,
+    app_name: &str,
+    app_exec: &str,
+    self_pid: u32,
+) -> Option<AppWindowCloseMatch> {
+    if (self_pid > 0 && win.pid == self_pid)
+        || crate::self_guard::is_chronos_window(&win.class, &win.initial_class)
+        || crate::self_guard::is_chronos_block_page_title(&win.title)
+        || crate::self_guard::is_chronos_app_target(app_name)
+        || crate::self_guard::is_chronos_app_target(app_exec)
+    {
+        return None;
+    }
+
+    let name_trimmed = app_name.trim();
+    let exec_trimmed = app_exec.trim();
+    if name_trimmed.is_empty() && exec_trimmed.is_empty() {
+        return None;
+    }
+    if parse_webapp_identity(exec_trimmed).is_some() {
+        return None;
+    }
+    if win.is_browser() {
+        return None;
+    }
+
+    if is_application_frame_host_window(win) {
+        if uwp_title_matches_app_name(&win.title, name_trimmed) {
+            return Some(AppWindowCloseMatch::ApplicationFrameHostTitle);
+        }
+        return None;
+    }
+
+    let c = normalize_class_identity(&win.class);
+    let ic = normalize_class_identity(&win.initial_class);
+    if c.is_empty() && ic.is_empty() {
+        return None;
+    }
+
+    let name_id = if name_trimmed.is_empty() {
+        String::new()
+    } else {
+        normalize_class_identity(name_trimmed)
+    };
+    let exec_id = extract_app_exec_identity(exec_trimmed);
+
+    for cls in [&c, &ic] {
+        if cls.is_empty() {
+            continue;
+        }
+        if class_matches_target_id(cls, &exec_id) || class_matches_target_id(cls, &name_id) {
+            return Some(AppWindowCloseMatch::DirectProcessOrClass);
+        }
+    }
+    None
+}
+
+pub fn classify_window_for_app_block(
+    win: &WindowInfo,
+    app_name: &str,
+    app_exec: &str,
+) -> Option<AppWindowCloseMatch> {
+    classify_window_for_app_block_with_self_pid(win, app_name, app_exec, std::process::id())
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1551,7 +1752,7 @@ impl ActivityDetector {
 
     pub fn is_process_running(&mut self, target_name: &str) -> bool {
         self.refresh_processes_for_running_check(std::time::Instant::now());
-        let clean_target = extract_binary_basename(target_name);
+        let clean_target = extract_app_exec_identity(target_name);
         if clean_target.is_empty() || is_chronos_binary_name(&clean_target) {
             return false;
         }
@@ -1607,7 +1808,7 @@ impl ActivityDetector {
         target_name: &str,
         pi: &dyn crate::platform::ProcessInfo,
     ) -> usize {
-        let clean_target = extract_binary_basename(target_name);
+        let clean_target = extract_app_exec_identity(target_name);
         if clean_target.is_empty() || is_chronos_binary_name(&clean_target) {
             return 0;
         }
@@ -3131,6 +3332,16 @@ impl ActivityDetector {
 
     /// Fecha uma janela pelo título, classe ou endereço de forma limpa
     pub fn close_window_by_title(title: &str) {
+        let aw = crate::platform::current().active_window();
+        let all = Self::get_all_windows_info();
+        Self::close_window_by_title_with(title, aw, &all);
+    }
+
+    pub(crate) fn close_window_by_title_with(
+        title: &str,
+        aw: &dyn crate::platform::ActiveWindow,
+        windows: &[WindowInfo],
+    ) {
         let t_clean = title.trim();
         if t_clean.is_empty()
             || crate::self_guard::is_chronos_app_target(t_clean)
@@ -3138,51 +3349,45 @@ impl ActivityDetector {
         {
             return;
         }
-
-        let clean_base = extract_binary_basename(t_clean);
-        if crate::self_guard::is_chronos_app_target(&clean_base) {
-            return;
-        }
-        let aw = crate::platform::current().active_window();
+        let target_lower = t_clean.to_lowercase();
         let (reason, caller) = crate::engine::current_close_debug_context(
             "fechar_janela_por_titulo",
             "detector::close_window_by_title",
         );
 
-        if !clean_base.is_empty() {
-            let _ = crate::engine::close_window_by_class_pattern_logged(
-                aw,
-                &clean_base,
-                &reason,
-                &caller,
-            );
-        }
-        let _ = crate::engine::close_window_by_title_logged(aw, t_clean, &reason, &caller);
-
-        for win in Self::get_all_windows_info() {
+        let mut closed_any = false;
+        for win in windows {
             if win.pid == std::process::id()
                 || crate::self_guard::is_chronos_window(&win.class, &win.initial_class)
                 || crate::self_guard::is_chronos_block_page_title(&win.title)
+                || win.is_browser()
             {
                 continue;
             }
-            if win.matches_app(t_clean, &clean_base) {
+            if win.title.trim().to_lowercase() == target_lower {
                 if !win.address.is_empty() {
-                    let _ = crate::engine::close_window_by_address_logged(
+                    if crate::engine::close_window_by_address_logged(
                         aw,
                         &win.address,
                         &reason,
                         &caller,
-                    );
-                } else if win.pid > 0 {
-                    let _ =
-                        crate::engine::close_window_by_pid_logged(aw, win.pid, &reason, &caller);
+                    )
+                    .is_ok()
+                    {
+                        closed_any = true;
+                    }
+                } else if win.pid > 0 && !is_application_frame_host_window(win) {
+                    if crate::engine::close_window_by_pid_logged(aw, win.pid, &reason, &caller)
+                        .is_ok()
+                    {
+                        closed_any = true;
+                    }
                 }
             }
         }
 
-        if !clean_base.is_empty() {
-            let _ = crate::engine::close_window_by_title_logged(aw, &clean_base, &reason, &caller);
+        if !closed_any {
+            let _ = crate::engine::close_window_by_title_logged(aw, t_clean, &reason, &caller);
         }
     }
 
@@ -4692,5 +4897,67 @@ Sink Input #2
             pid: 4242,
         };
         assert!(!win.matches_app("Chronos", "chronos_app"));
+    }
+
+    #[test]
+    fn app1_pure_classifier_and_exec_identity() {
+        assert_eq!(extract_app_exec_identity("Microsoft Teams"), "microsoft teams");
+        assert_eq!(extract_app_exec_identity(r"C:\Program Files\Discord\Discord.exe"), "discord");
+        assert_eq!(extract_app_exec_identity("/usr/bin/code --unity-launch"), "code");
+        assert_eq!(extract_app_exec_identity("   "), "");
+
+        let edge = WindowInfo {
+            address: "0xedge".into(),
+            class: "msedge".into(),
+            initial_class: "msedge".into(),
+            title: "x - Microsoft Edge".into(),
+            pid: 100,
+        };
+        assert_eq!(classify_window_for_app_block_with_self_pid(&edge, "Microsoft Teams", "ms-teams.exe", 9999), None);
+
+        let uwp_calc = WindowInfo {
+            address: "0xcalc".into(),
+            class: "applicationframehost".into(),
+            initial_class: "applicationframehost".into(),
+            title: "Científica - Calculadora".into(),
+            pid: 200,
+        };
+        assert_eq!(
+            classify_window_for_app_block_with_self_pid(&uwp_calc, "CALCULADORA", "calculadora", 9999),
+            Some(AppWindowCloseMatch::ApplicationFrameHostTitle)
+        );
+        assert_eq!(
+            classify_window_for_app_block_with_self_pid(&uwp_calc, "Fotos", "fotos", 9999),
+            None
+        );
+
+        let discord = WindowInfo {
+            address: "0xdisc".into(),
+            class: "com.discordapp.Discord".into(),
+            initial_class: "com.discordapp.Discord".into(),
+            title: "".into(),
+            pid: 300,
+        };
+        assert_eq!(
+            classify_window_for_app_block_with_self_pid(&discord, "Discord", "discord", 9999),
+            Some(AppWindowCloseMatch::DirectProcessOrClass)
+        );
+        // self_pid is never matched
+        assert_eq!(
+            classify_window_for_app_block_with_self_pid(&discord, "Discord", "discord", 300),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod active_tab_path_tests {
+    /// O teste não pode tocar no arquivo que o Chronos instalado do usuário está usando.
+    #[test]
+    fn unit_tests_use_their_own_active_tab_file() {
+        let p = super::WindowInfo::active_tab_file_path();
+        assert_ne!(p, std::path::Path::new("/tmp/chronos_active_tab.json"));
+        assert_ne!(p, std::env::temp_dir().join("chronos_active_tab.json"));
+        assert!(p.to_string_lossy().contains(&std::process::id().to_string()));
     }
 }

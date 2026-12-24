@@ -642,10 +642,11 @@ DB_PATH="$dbPath"
 
   /// Parental mode: whether this account is an administrator (wheel/sudo/admin) and
   /// whether the guard already protects it (admin groups removed).
-  static ({bool isAdmin, bool isProtected, String user}) accountProtectionStatus() {
+  /// `isAdmin` is null when it was not checked (Windows): never show that as protected.
+  static ({bool? isAdmin, bool isProtected, String user}) accountProtectionStatus() {
     if (_isWindows) {
       final user = Platform.environment['USERNAME'] ?? Platform.environment['USER'] ?? '';
-      return (isAdmin: false, isProtected: false, user: user);
+      return (isAdmin: null, isProtected: false, user: user);
     }
     final user = Platform.environment['USER'] ?? '';
     var isAdmin = false;
@@ -1123,7 +1124,8 @@ DB_PATH="$dbPath"
   static Future<String?> applyFamilyDns({required String provider, required bool safeSearch}) async {
     final override = applyFamilyDnsOverride;
     if (override != null) return override(provider: provider, safeSearch: safeSearch);
-    if (_isWindows) return null;
+    // R-02: o serviço do Windows ainda não altera o DNS; nunca devolver sucesso falso.
+    if (_isWindows) return tr.dnsFamiliaIndisponivelWindows;
     if (ChronosProfile.isDev) return ChronosProfile.devUnavailableMessage;
     if (!File(guardBinary).existsSync()) {
       return tr.guardNaoInstaladoAtiveAProtecao;

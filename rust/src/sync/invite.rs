@@ -28,6 +28,7 @@ pub enum InviteError {
     Expired,
     Locked,
     AlreadyParental,
+    AntiCheatActive,
     PersonNotFound,
     NotPending,
     NeedsGuardianPassword,
@@ -126,6 +127,7 @@ impl InviteError {
             InviteError::Expired => "Este convite venceu. Peça um convite novo.".into(),
             InviteError::Locked => "Muitas tentativas com este link. Peça um convite novo.".into(),
             InviteError::AlreadyParental => "Este aparelho já está no controle parental.".into(),
+            InviteError::AntiCheatActive => super::pairing::PAIR_AS_CHILD_REFUSED.into(),
             InviteError::PersonNotFound => "Escolha a pessoa da família antes de convidar.".into(),
             InviteError::NotPending => "Este convite não está mais aguardando.".into(),
             InviteError::NeedsGuardianPassword => "Defina a senha do responsável antes de convidar.".into(),
@@ -517,6 +519,9 @@ pub fn child_accept_with_password(
     if local_app_mode(conn).eq_ignore_ascii_case("PARENTAL") {
         return Err(InviteError::AlreadyParental);
     }
+    if super::pairing::child_mode_refused(conn, now_utc) {
+        return Err(InviteError::AntiCheatActive);
+    }
     let env = parse_link(link)?;
     let attempts_key = format!("{CFG_ATTEMPTS_PREFIX}{}", env.invite_id);
     let attempts: i64 = local_cfg(conn, &attempts_key).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -797,6 +802,9 @@ pub fn child_apply_response(
     if local_app_mode(conn).eq_ignore_ascii_case("PARENTAL") {
         return Err(InviteError::AlreadyParental);
     }
+    if super::pairing::child_mode_refused(conn, now_utc) {
+        return Err(InviteError::AntiCheatActive);
+    }
     if !answer.guardian_password_hash.starts_with("pbkdf2-sha256:") || answer.key_epoch == 0 {
         return Err(InviteError::Malformed);
     }
@@ -963,9 +971,7 @@ pub async fn child_round(ctx: &SyncContext, now_utc: i64) -> Option<ChildOutcome
     let bytes = with_timeout(backend.get(GROUP_FOLDER, &answer_file(&pending.invite_id))).await.ok()?;
     // Grupo e nuvem ANTIGOS, para deixar o convite dos irmãos (PGJ) antes de trocar para os do pai.
     let old_group = GroupKeyState::load_at(&ctx.group_key_path).ok().flatten();
-    let old_backend = ctx
-        .db
-        .with_conn(|c| super::cloud::resolve_cloud_backend_for_mode(c, &ctx.group_key_path, now_utc))
+    let old_backend = super::cloud::resolve_cloud_backend(&ctx.db, &ctx.group_key_path, now_utc)
         .ok()
         .flatten();
     let out = ctx
@@ -982,9 +988,7 @@ pub async fn child_round(ctx: &SyncContext, now_utc: i64) -> Option<ChildOutcome
                 }
             }
         }
-        let _ = ctx.db.with_conn(|c| {
-            super::cloud::save_cloud_account_for_mode(c, &ctx.group_key_path, &info.cloud_account, now_utc)
-        });
+        let _ = super::cloud::save_cloud_account(&ctx.db, &ctx.group_key_path, &info.cloud_account, now_utc);
         ctx.notify_remote_applied();
     }
     Some(out)

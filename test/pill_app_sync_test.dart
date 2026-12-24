@@ -90,6 +90,20 @@ class _SyncFakeRustLibApi extends FakeRustLibApi {
     antiCheatActive = false;
   }
 
+  String appMode = 'SELF_CONTROL';
+  String deviceRole = 'NONE';
+
+  @override
+  Future<OnboardingStateDto> crateApiSimpleGetOnboardingState() async => OnboardingStateDto(
+        isOnboarded: true,
+        appMode: appMode,
+        deviceRole: deviceRole,
+        isPaired: appMode == 'PARENTAL',
+        deviceId: 'DEV-FILHO',
+        pairingCode: '',
+        pairingPayloadQr: '',
+      );
+
   @override
   Future<String> crateApiSimpleGetUiStyle() async => uiStyle;
 
@@ -206,6 +220,38 @@ void main() {
     lineController.add('data: {"stateRevision":3}');
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(events.revision.value, 2);
+  });
+
+  testWidgets('child freed by the last guardian leaves parental mode without restart', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(() {
+      fakeApi.appMode = 'SELF_CONTROL';
+      fakeApi.deviceRole = 'NONE';
+    });
+    String? shownMode() => tester.widget<HomeScreen>(find.byType(HomeScreen)).onboardingState?.appMode;
+
+    fakeApi.appMode = 'PARENTAL';
+    fakeApi.deviceRole = 'CHILD';
+    await tester.runAsync(() async {
+      await tester.pumpWidget(const ChronosApp(isDbReady: true));
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await tester.pump();
+    });
+    await tester.pump();
+    expect(shownMode(), 'PARENTAL');
+
+    fakeApi.appMode = 'SELF_CONTROL';
+    fakeApi.deviceRole = 'NONE';
+    await tester.runAsync(() async {
+      ChronosDaemonEvents.instance.notifyExternalChange();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    });
+    await tester.pump();
+    expect(shownMode(), 'SELF_CONTROL');
+    await drainPendingTimers(tester);
   });
 
   testWidgets('ChronosApp updates style, themeMode and language on daemon change event without restart',

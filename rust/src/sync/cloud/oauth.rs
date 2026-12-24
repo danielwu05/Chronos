@@ -10,8 +10,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::account::{
-    oauth_client_for, provider_display_name, CloudAccount, PROVIDER_DROPBOX, PROVIDER_GDRIVE,
-    PROVIDER_ONEDRIVE,
+    oauth_client_for, provider_display_name, provider_unavailable_message, CloudAccount,
+    PROVIDER_DROPBOX, PROVIDER_GDRIVE, PROVIDER_ONEDRIVE,
 };
 use super::backend::token_endpoint;
 use super::http::{base64url_encode, form_encode, percent_decode, percent_encode, send, HttpRequest};
@@ -108,12 +108,8 @@ pub fn build_authorize_url(
 }
 
 pub fn begin(provider: &str) -> Result<OAuthSession, SyncError> {
-    let client = oauth_client_for(provider).ok_or_else(|| {
-        SyncError::Unauthorized(format!(
-            "{} não está configurado neste build (falta o client ID).",
-            provider_display_name(provider)
-        ))
-    })?;
+    let client = oauth_client_for(provider)
+        .ok_or_else(|| SyncError::ProviderUnavailable(provider_unavailable_message(provider)))?;
     let listener = std::net::TcpListener::bind(format!("127.0.0.1:{}", redirect_port(provider)))
         .map_err(|e| SyncError::Io(format!("não foi possível abrir a porta local do OAuth: {e}")))?;
     listener
@@ -268,8 +264,27 @@ pub async fn exchange_code(
     redirect_uri: &str,
     verifier: &str,
 ) -> Result<CloudAccount, SyncError> {
-    let client = oauth_client_for(provider)
-        .ok_or_else(|| SyncError::Unauthorized("Provedor sem client ID neste build.".into()))?;
+    exchange_code_with_client(
+        token_url,
+        provider,
+        code,
+        redirect_uri,
+        verifier,
+        oauth_client_for(provider),
+    )
+    .await
+}
+
+pub(crate) async fn exchange_code_with_client(
+    token_url: &str,
+    provider: &str,
+    code: &str,
+    redirect_uri: &str,
+    verifier: &str,
+    client: Option<super::account::OAuthClient>,
+) -> Result<CloudAccount, SyncError> {
+    let client = client
+        .ok_or_else(|| SyncError::ProviderUnavailable(provider_unavailable_message(provider)))?;
     let mut pairs: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
         ("code", code),
@@ -380,6 +395,31 @@ mod tests {
     #[test]
     fn begin_without_client_id_is_refused() {
         // Provedor sem client ID na config de build (independe do cloud_clients.json local).
-        assert!(begin("provedor_sem_id").is_err());
+        let err = begin("provedor_sem_id").unwrap_err();
+        assert!(matches!(err, SyncError::ProviderUnavailable(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "Nuvem não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem."
+        );
+    }
+
+    #[test]
+    fn exchange_code_without_client_id_returns_provider_unavailable_message() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let err = rt
+            .block_on(exchange_code_with_client(
+                "http://127.0.0.1:1/token",
+                "gdrive",
+                "code",
+                "http://127.0.0.1:1/callback",
+                "verifier",
+                None,
+            ))
+            .unwrap_err();
+        assert!(matches!(err, SyncError::ProviderUnavailable(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "Google Drive não está disponível nesta versão do Chronos. Atualize o app ou conecte outra nuvem."
+        );
     }
 }

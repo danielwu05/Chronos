@@ -73,6 +73,13 @@ pub struct Snapshot {
     /// Month (`YYYYMM` in locked_tz) of the last emergency-token monthly reset.
     #[serde(default)]
     pub tokens_last_reset_month: Option<i64>,
+    /// PB-5: responsáveis ativos (id → chave Ed25519 em hex, data do pareamento), para conferir a prova de saída deles.
+    #[serde(default)]
+    pub guardians: BTreeMap<String, (String, i64)>,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub release_proof: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -148,6 +155,10 @@ pub fn read_snapshot(conn: &Connection, now: i64) -> rusqlite::Result<Snapshot> 
         for (k, v) in rows.flatten() {
             if PROTECTED_KEYS.contains(&k.as_str()) || k == crate::locked_tz::CONFIG_KEY {
                 snap.config.insert(k, v);
+            } else if k == "device_id" {
+                snap.device_id = v;
+            } else if k == crate::guardian_release::CFG_PROOF {
+                snap.release_proof = v;
             }
         }
     }
@@ -199,6 +210,15 @@ pub fn read_snapshot(conn: &Connection, now: i64) -> rusqlite::Result<Snapshot> 
         })?;
         for (k, v) in rows.flatten() {
             snap.usage.insert(k, v);
+        }
+    }
+    if table_has_column(conn, "paired_devices", "ed25519_public") {
+        let mut st = conn.prepare(
+            "SELECT device_id, ed25519_public, paired_at_utc FROM paired_devices WHERE UPPER(role) = 'PARENT' AND revoked = 0",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?)))?;
+        for (id, key, at) in rows.flatten() {
+            snap.guardians.insert(id, (crate::sync::journal::encode_hex(&key), at));
         }
     }
     let (tokens, last_reset_month) = read_tokens_row(conn)?;
@@ -272,10 +292,34 @@ pub(crate) fn tokens_violation(prev: &Snapshot, next: &Snapshot, now: i64) -> bo
     false
 }
 
+/// PB-5: `next` é o filho liberado pela saída do último responsável? A chave, o id do filho e a data do pareamento
+/// vêm da foto protegida (`prev`), nunca do banco que o usuário edita.
+pub fn guardian_released(prev: &Snapshot, next: &Snapshot) -> bool {
+    if !parental(prev)
+        || cfg(prev, "device_role") != "CHILD"
+        || cfg(next, "app_mode") != "SELF_CONTROL"
+        || cfg(next, "device_role") != "NONE"
+        || !next.guardians.is_empty()
+    {
+        return false;
+    }
+    let Ok(proof) = serde_json::from_str::<crate::guardian_release::ReleaseProof>(&next.release_proof) else {
+        return false;
+    };
+    let Some((key_hex, paired_at)) = prev.guardians.get(&proof.guardian_id) else { return false };
+    let key: Option<[u8; 32]> = crate::sync::journal::decode_hex_vec(key_hex).ok().and_then(|k| k.try_into().ok());
+    proof.at_utc >= *paired_at && key.is_some_and(|k| proof.verify(&k, &prev.device_id))
+}
+
 /// Changes that are not allowed while anti-cheat is active (empty = everything allowed).
 pub fn diff_violations(prev: &Snapshot, next: &Snapshot, now: i64) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     if !anti_cheat_active(prev, now) {
+        return v;
+    }
+    // PB-5: o último responsável saiu e assinou. O Nuke segue até o fim: aí só a troca de modo é aceita.
+    let released = guardian_released(prev, next);
+    if released && cfg(prev, "anti_cheat_mode") != "NUKE" {
         return v;
     }
 
@@ -288,7 +332,7 @@ pub fn diff_violations(prev: &Snapshot, next: &Snapshot, now: i64) -> Vec<String
         v.push("Anti-Burla desligado sem o desafio".to_string());
     }
     for k in ["anti_cheat_custom_texts", "app_mode", "device_role"] {
-        if cfg(prev, k) != cfg(next, k) {
+        if cfg(prev, k) != cfg(next, k) && !(released && k != "anti_cheat_custom_texts") {
             v.push(format!("Configuração protegida alterada ({k})"));
         }
     }
@@ -322,7 +366,7 @@ pub fn diff_violations(prev: &Snapshot, next: &Snapshot, now: i64) -> Vec<String
                     eff_nw > eff_pw
                 };
                 let loosened = n.daily_quota_seconds > p.daily_quota_seconds
-                    || n.mode != p.mode
+                    || (n.mode != p.mode && !(released && n.mode == "SELF_CONTROL"))
                     || n.target_type != p.target_type
                     || !crate::engine::same_json_text(p.pattern.as_deref().unwrap_or(""), n.pattern.as_deref().unwrap_or(""))
                     || weekend_loosened
@@ -559,6 +603,8 @@ pub(crate) fn next_local_midnight(conn: &Connection, now: i64) -> i64 {
 pub struct DbGuardOutcome {
     pub violations: Vec<String>,
     pub restored: bool,
+    /// PB-5: o último responsável saiu com prova válida; o Anti-Burla do filho pode ser desligado no serviço.
+    pub guardian_released: bool,
 }
 
 /// Arquivo da foto do guarda do banco (pasta só do serviço).
@@ -604,17 +650,18 @@ pub fn guard_db_cycle(
     };
     let violations = if enforce { diff_violations(&saved.snapshot, &next, now) } else { Vec::new() };
     if violations.is_empty() {
+        let guardian_released = enforce && guardian_released(&saved.snapshot, &next);
         if next != saved.snapshot || saved.pending_since.is_some() {
             save(&DbGuardFile { snapshot: next, pending_since: None })?;
         }
-        return Ok(DbGuardOutcome::default());
+        return Ok(DbGuardOutcome { guardian_released, ..Default::default() });
     }
     let since = saved.pending_since.unwrap_or(now);
     if now - since < grace_secs {
         if saved.pending_since.is_none() {
             save(&DbGuardFile { snapshot: saved.snapshot, pending_since: Some(now) })?;
         }
-        return Ok(DbGuardOutcome { violations, restored: false });
+        return Ok(DbGuardOutcome { violations, ..Default::default() });
     }
     let prev = saved.snapshot;
     restore_at(&mut conn, &prev, &next, now).map_err(|e| e.to_string())?;
@@ -624,7 +671,7 @@ pub fn guard_db_cycle(
     }
     let fixed = read_snapshot(&conn, now).unwrap_or(prev);
     save(&DbGuardFile { snapshot: fixed, pending_since: None })?;
-    Ok(DbGuardOutcome { violations, restored: true })
+    Ok(DbGuardOutcome { violations, restored: true, ..Default::default() })
 }
 
 #[cfg(test)]

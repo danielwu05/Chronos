@@ -171,8 +171,13 @@ pub fn current_user() -> String {
 }
 
 pub fn read_state(user: &str) -> Option<VaultState> {
-    let text = std::fs::read_to_string(state_path(user)).ok()?;
-    serde_json::from_str(&text).ok()
+    let path = state_path(user);
+    if let Some(state) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+        return Some(state);
+    }
+    // Danificado (não ausente): vale a cópia até o guard consertar.
+    std::fs::symlink_metadata(&path).ok()?;
+    read_vault_file(&path.with_file_name(STATE_BACKUP)).ok().flatten()
 }
 
 /// Vault state for the current user (read by the engine for the clock offset).
@@ -228,11 +233,150 @@ pub fn protection_state_outside_db() -> String {
 }
 
 fn write_state(user: &str, state: &VaultState) -> Result<(), String> {
+    write_state_in(&user_dir(user), state)
+}
+
+/// Cópia do `state.json`, gravada antes dele: se um dos dois se perder, o outro mantém a proteção.
+const STATE_BACKUP: &str = "state.json.bak";
+
+fn write_state_in(dir: &Path, state: &VaultState) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
+    let backup = dir.join(STATE_BACKUP);
+    if write_state_file(&backup, &bytes).is_err() {
+        // Cópia velha é pior que nenhuma: poderia trazer de volta um contrato já encerrado.
+        let _ = std::fs::remove_file(&backup);
+    }
+    let path = dir.join("state.json");
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_dir_all(&path);
+    }
+    write_state_file(&path, &bytes)
+}
+
+fn write_state_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        crate::sync::keys::sync_file(&f)
+    });
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    crate::sync::keys::sync_parent_dir(path);
+    Ok(())
+}
+
+/// Estado do cofre para decidir (rodada do guard, desligar o Anti-Burla).
+#[derive(Debug)]
+struct LoadedVault {
+    state: VaultState,
+    /// Instalação nova: ainda não havia cofre.
+    first_run: bool,
+    /// Motivo, quando o `state.json` existia (ou deveria existir) e não pôde ser usado.
+    damage: Option<String>,
+}
+
+/// Lê um arquivo do cofre: `Ok(None)` só quando ele não existe; ilegível, vazio, truncado, de tipo errado ou
+/// trocado por link é `Err`.
+fn read_vault_file(path: &Path) -> Result<Option<VaultState>, String> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("cofre");
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{name} ilegível: {e}")),
+        Ok(m) if !m.is_file() => return Err(format!("{name} não é um arquivo comum")),
+        Ok(_) => {}
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{name} ilegível: {e}"))?;
+    let state: VaultState = serde_json::from_str(&text).map_err(|e| format!("{name} corrompido: {e}"))?;
+    if state.updated_at == 0 {
+        // Todo cofre gravado tem data: sem ela o conteúdo se perdeu.
+        return Err(format!("{name} corrompido: sem data de gravação"));
+    }
+    Ok(Some(state))
+}
+
+/// Carrega o cofre de `dir`. Só é primeira execução quando não há nem `state.json` nem a cópia. Danificado: vale a
+/// cópia, depois o banco (`read_db`); sem nenhuma fonte, recusa e deixa o arquivo como está (falha fechada).
+fn load_vault_in(dir: &Path, read_db: impl FnOnce() -> Result<Snapshot, String>) -> Result<LoadedVault, String> {
+    let main = read_vault_file(&dir.join("state.json"));
+    if let Ok(Some(state)) = main {
+        return Ok(LoadedVault { state, first_run: false, damage: None });
+    }
+    let backup = read_vault_file(&dir.join(STATE_BACKUP));
+    let why = match (&main, &backup) {
+        (Ok(_), Ok(None)) => {
+            return Ok(LoadedVault { state: VaultState::default(), first_run: true, damage: None });
+        }
+        (Err(e), _) => e.clone(),
+        (Ok(_), _) => "state.json apagado".to_string(),
+    };
+    if let Ok(Some(state)) = backup {
+        return Ok(LoadedVault { state, first_run: false, damage: Some(format!("{why}; restaurado da cópia do cofre")) });
+    }
+    match read_db() {
+        Ok(snapshot) => Ok(LoadedVault {
+            state: VaultState { snapshot, ..Default::default() },
+            first_run: false,
+            damage: Some(format!("{why}; refeito a partir do banco")),
+        }),
+        Err(e) => Err(format!("{why}; sem cópia e sem banco legível ({e})")),
+    }
+}
+
+/// Carrega o cofre de `user` e registra o dano, se houver.
+fn load_vault(user: &str, info: &UserInfo, db_path: &Path) -> Result<LoadedVault, String> {
     let dir = user_dir(user);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join("state.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, state_path(user)).map_err(|e| e.to_string())
+    let now = trusted_time::system_now_secs();
+    let loaded = load_vault_in(&dir, || {
+        if !verify_user_db_not_symlink(&info.home, db_path)? {
+            return Err("banco ausente".into());
+        }
+        let conn = open_user_db(db_path, false)?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(2000));
+        read_snapshot(&conn, now).map_err(|e| e.to_string())
+    });
+    match &loaded {
+        Ok(LoadedVault { damage: Some(why), .. }) | Err(why) => note_vault_damage_in(&dir, now, why),
+        Ok(_) => {}
+    }
+    loaded
+}
+
+/// Guarda o arquivo ruim em `state.json.corrupt` e registra no `tamper.log`, uma vez por dano (o guard volta aqui a
+/// cada 5 s). O original fica no lugar até ser regravado: tirá-lo faria parecer instalação nova.
+fn note_vault_damage_in(dir: &Path, at: i64, why: &str) {
+    let mut bad = dir.join("state.json");
+    if std::fs::symlink_metadata(&bad).is_err() {
+        bad = dir.join(STATE_BACKUP);
+    }
+    let aside = dir.join("state.json.corrupt");
+    let meta = |p: &Path| std::fs::symlink_metadata(p).ok();
+    let content = |p: &Path| match meta(p) {
+        Some(m) if m.is_file() => std::fs::read(p).ok(),
+        _ => None,
+    };
+    if let (Some(b), Some(a)) = (meta(&bad), meta(&aside)) {
+        let newer = matches!((a.modified(), b.modified()), (Ok(a), Ok(b)) if a >= b);
+        if newer && a.file_type() == b.file_type() && content(&bad) == content(&aside) {
+            return;
+        }
+        let _ = if a.is_dir() { std::fs::remove_dir(&aside) } else { std::fs::remove_file(&aside) };
+    }
+    if let Some(b) = meta(&bad) {
+        let _ = if b.is_dir() {
+            std::fs::create_dir(&aside)
+        } else if b.file_type().is_symlink() {
+            std::fs::read_link(&bad).and_then(|t| std::os::unix::fs::symlink(t, &aside))
+        } else if let Some(bytes) = content(&bad) {
+            std::fs::write(&aside, bytes)
+        } else {
+            std::fs::hard_link(&bad, &aside)
+        };
+    }
+    let _ = log_tamper_to(&dir.join("tamper.log"), at, "vault_state_corrupt", why);
 }
 
 // ---------------------------------------------------------------------------
@@ -341,21 +485,83 @@ pub fn read_device_keys_from(path: &Path) -> Option<StoredDeviceKeys> {
     serde_json::from_str(&text).ok()
 }
 
-pub fn write_device_keys_to(path: &Path, keys: &StoredDeviceKeys) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+fn unique_device_keys_tmp_path(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TID: AtomicU64 = AtomicU64::new(1);
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static TID: u64 = NEXT_TID.fetch_add(1, Ordering::Relaxed);
     }
-    let tmp = path.with_extension("json.tmp");
+    let tid = TID.with(|id| *id);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("device_keys.json");
+    let tmp_name = format!(".{name}.tmp.{pid}.{tid}.{seq}");
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    }
+}
+
+pub fn write_device_keys_to(path: &Path, keys: &StoredDeviceKeys) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
     let mut payload = serde_json::to_vec_pretty(keys).map_err(|e| e.to_string())?;
-    let write_res = std::fs::write(&tmp, &payload);
+    let mut opened = None;
+    for _ in 0..16 {
+        let candidate = unique_device_keys_tmp_path(path);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(file) => {
+                opened = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                zeroize::Zeroize::zeroize(&mut payload);
+                return Err(e.to_string());
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        zeroize::Zeroize::zeroize(&mut payload);
+        return Err("falha ao criar arquivo temporário único para chaves".into());
+    };
+
+    let write_res = file.write_all(&payload).and_then(|()| crate::sync::keys::sync_file(&file));
     zeroize::Zeroize::zeroize(&mut payload);
-    write_res.map_err(|e| e.to_string())?;
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        if let Err(e) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
     }
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    crate::sync::keys::sync_parent_dir(path);
+    Ok(())
 }
 
 pub fn load_device_keys(user: &str) -> Option<StoredDeviceKeys> {
@@ -915,7 +1121,11 @@ fn write_vault_atomic_bytes(path: &Path, bytes: &[u8], mode: u32) -> bool {
         }
     }
     let tmp = PathBuf::from(format!("{}.tmp.{}", path.display(), std::process::id()));
-    if std::fs::write(&tmp, bytes).is_err() {
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, bytes)?;
+        crate::sync::keys::sync_file(&f)
+    });
+    if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
@@ -924,6 +1134,7 @@ fn write_vault_atomic_bytes(path: &Path, bytes: &[u8], mode: u32) -> bool {
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
+    crate::sync::keys::sync_parent_dir(path);
     true
 }
 
@@ -1021,10 +1232,9 @@ pub struct SyncReport {
 /// One vault round for `user` (root). See module docs.
 pub fn sync(user: &str, db_path: &Path) -> Result<SyncReport, String> {
     let info = lookup_user(user).ok_or_else(|| format!("usuário desconhecido: {user}"))?;
-    let mut state = read_state(user).unwrap_or_default();
-    let first_run = state.updated_at == 0;
+    let LoadedVault { mut state, first_run, damage } = load_vault(user, &info, db_path)?;
     let mut events: Vec<(String, String)> = Vec::new();
-    let mut dirty = first_run;
+    let mut dirty = first_run || damage.is_some();
 
     // 1. Trusted clock.
     let wall = trusted_time::system_now_secs();
@@ -1203,7 +1413,7 @@ pub fn unlock_decision(s: &Snapshot, now: i64, typed: Option<&str>, guardian_ok:
 /// Turns anti-cheat off after the challenge (or when a NUKE has expired by trusted time).
 pub fn unlock(user: &str, db_path: &Path, typed: &str) -> Result<(), String> {
     let info = lookup_user(user).ok_or_else(|| format!("usuário desconhecido: {user}"))?;
-    let mut state = read_state(user).unwrap_or_default();
+    let mut state = load_vault(user, &info, db_path)?.state;
     let now = trusted_time::system_now_secs() + state.clock.offset;
     let snap = &state.snapshot;
     if let Err(e) = unlock_decision(snap, now, Some(typed), None) {
@@ -1224,7 +1434,7 @@ pub fn unlock(user: &str, db_path: &Path, typed: &str) -> Result<(), String> {
 /// usuário com o mesmo limite de tentativas do resto do app).
 pub fn unlock_guardian(user: &str, db_path: &Path, password: &str) -> Result<(), String> {
     let info = lookup_user(user).ok_or_else(|| format!("usuário desconhecido: {user}"))?;
-    let mut state = read_state(user).unwrap_or_default();
+    let mut state = load_vault(user, &info, db_path)?.state;
     let now = trusted_time::system_now_secs() + state.clock.offset;
     verify_user_db_not_symlink(&info.home, db_path)?;
     let ok = {
@@ -2393,6 +2603,9 @@ mod tests {
 
         let allowed_fns = [
             "write_state",
+            "write_state_in",
+            "write_state_file",
+            "note_vault_damage_in",
             "log_tamper_to",
             "write_device_keys_to",
             "write_vault_atomic_bytes",
@@ -2631,5 +2844,176 @@ mod tests {
         assert!(open_user_db(&normal_db, true).is_ok());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── G-sync rodada 2: `state.json` ilegível não é instalação nova ──
+
+    struct VaultDir(PathBuf);
+    impl VaultDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("chronos_gsync2_{tag}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn state(&self) -> PathBuf {
+            self.0.join("state.json")
+        }
+        fn events(&self) -> Vec<TamperEvent> {
+            read_tamper_events_from(&self.0.join("tamper.log"), 100)
+        }
+    }
+    impl Drop for VaultDir {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(self.state(), std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn nuke_state(until: i64) -> VaultState {
+        let mut snapshot = base();
+        snapshot.config.insert("anti_cheat_mode".into(), "NUKE".into());
+        snapshot.config.insert("anti_cheat_nuke_until_utc".into(), until.to_string());
+        VaultState { snapshot, updated_at: 500, ..Default::default() }
+    }
+
+    fn off_db() -> Result<Snapshot, String> {
+        let mut s = base();
+        s.config.insert("anti_cheat_mode".into(), "OFF".into());
+        Ok(s)
+    }
+
+    type Damage = fn(&Path);
+    const DAMAGES: [(&str, Damage); 7] = [
+        ("vazio", |p| std::fs::write(p, b"").unwrap()),
+        ("truncado", |p| {
+            let t = std::fs::read(p).unwrap();
+            std::fs::write(p, &t[..t.len() / 2]).unwrap()
+        }),
+        ("tipo_errado", |p| std::fs::write(p, br#"{"snapshot":[],"updated_at":"x"}"#).unwrap()),
+        ("objeto_vazio", |p| std::fs::write(p, b"{}").unwrap()),
+        ("sem_permissao", |p| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap()
+        }),
+        ("link", |p| {
+            let alvo = p.with_file_name("falso.json");
+            std::fs::write(&alvo, serde_json::to_vec(&VaultState { updated_at: 900, ..Default::default() }).unwrap()).unwrap();
+            std::fs::remove_file(p).unwrap();
+            std::os::unix::fs::symlink(&alvo, p).unwrap()
+        }),
+        ("apagado", |p| std::fs::remove_file(p).unwrap()),
+    ];
+
+    fn is_root() -> bool {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// Com cópia: o contrato continua valendo (e acaba na hora certa) mesmo com o banco dizendo "desligado".
+    #[test]
+    fn gsync2_damaged_state_keeps_protection_from_backup() {
+        for (name, damage) in DAMAGES {
+            if name == "sem_permissao" && is_root() {
+                continue;
+            }
+            let d = VaultDir::new(name);
+            write_state_in(&d.0, &nuke_state(2000)).unwrap();
+            damage(&d.state());
+            let got = load_vault_in(&d.0, off_db).unwrap();
+            assert!(!got.first_run, "{name}: virou primeira execução");
+            assert!(got.damage.is_some(), "{name}: dano não informado");
+            assert!(anti_cheat_active(&got.state.snapshot, 1000), "{name}: Anti-Burla solto");
+            assert!(!diff_violations(&got.state.snapshot, &off_db().unwrap(), 1000).is_empty(), "{name}");
+            assert!(unlock_decision(&got.state.snapshot, 1000, Some("texto"), None).is_err(), "{name}");
+            // Fim do contrato: libera.
+            assert!(!anti_cheat_active(&got.state.snapshot, 2001), "{name}: preso depois do fim");
+            assert!(unlock_decision(&got.state.snapshot, 2001, None, None).is_ok(), "{name}");
+        }
+    }
+
+    /// Sem cópia (cofre da rc.1): vale o que o banco diz; sem banco legível, recusa em vez de soltar.
+    #[test]
+    fn gsync2_damaged_state_without_backup_uses_db_or_refuses() {
+        for (name, damage) in DAMAGES.into_iter().filter(|(n, _)| *n != "apagado") {
+            if name == "sem_permissao" && is_root() {
+                continue;
+            }
+            let d = VaultDir::new(&format!("sembak_{name}"));
+            std::fs::write(d.state(), serde_json::to_vec_pretty(&nuke_state(2000)).unwrap()).unwrap();
+            damage(&d.state());
+            let err = load_vault_in(&d.0, || Err("banco ilegível".into()));
+            assert!(err.is_err(), "{name}: sem nenhuma fonte tem de recusar");
+            assert!(std::fs::symlink_metadata(d.state()).is_ok(), "{name}: o arquivo ruim tem de ficar, senão parece instalação nova");
+            let got = load_vault_in(&d.0, || Ok(nuke_state(2000).snapshot)).unwrap();
+            assert!(anti_cheat_active(&got.state.snapshot, 1000) && !got.first_run && got.damage.is_some(), "{name}");
+            assert!(!anti_cheat_active(&got.state.snapshot, 2001), "{name}");
+            let got = load_vault_in(&d.0, off_db).unwrap();
+            assert!(!anti_cheat_active(&got.state.snapshot, 1000), "{name}: banco sem contrato libera");
+        }
+    }
+
+    /// Registra e guarda o arquivo ruim uma vez; depois de gravar de novo, o cofre volta ao normal.
+    #[test]
+    fn gsync2_damage_is_logged_and_kept_aside_once() {
+        for (name, damage) in DAMAGES {
+            if name == "sem_permissao" && is_root() {
+                continue;
+            }
+            let d = VaultDir::new(&format!("log_{name}"));
+            write_state_in(&d.0, &nuke_state(2000)).unwrap();
+            damage(&d.state());
+            let mut state = VaultState::default();
+            for _ in 0..3 {
+                let got = load_vault_in(&d.0, off_db).unwrap();
+                note_vault_damage_in(&d.0, 1000, got.damage.as_deref().unwrap_or(""));
+                state = got.state;
+            }
+            let events = d.events();
+            if name != "apagado" {
+                assert_eq!(events.len(), 1, "{name}: {events:?}");
+                assert!(std::fs::symlink_metadata(d.0.join("state.json.corrupt")).is_ok(), "{name}");
+            }
+            assert!(!events.is_empty() && events[0].kind == "vault_state_corrupt", "{name}: {events:?}");
+            state.updated_at = 1000;
+            write_state_in(&d.0, &state).unwrap();
+            let got = load_vault_in(&d.0, off_db).unwrap();
+            assert!(got.damage.is_none() && !got.first_run, "{name}: não se recuperou");
+            assert!(std::fs::symlink_metadata(d.state()).unwrap().is_file(), "{name}");
+        }
+    }
+
+    /// Instalação nova não acusa burla; cofre da rc.1 (sem cópia) carrega normal.
+    #[test]
+    fn gsync2_new_install_and_rc1_vault_load_without_damage() {
+        let d = VaultDir::new("nova");
+        for dir in [d.0.clone(), d.0.join("ainda_nao_existe")] {
+            let got = load_vault_in(&dir, || Err("sem banco".into())).unwrap();
+            assert!(got.first_run && got.damage.is_none());
+        }
+        let rc1 = r#"{"snapshot":{"config":{"anti_cheat_mode":"CHALLENGE"}},"clock":{},"files":{},"updated_at":77}"#;
+        std::fs::write(d.state(), rc1).unwrap();
+        let got = load_vault_in(&d.0, || Err("sem banco".into())).unwrap();
+        assert!(!got.first_run && got.damage.is_none());
+        assert_eq!(got.state.updated_at, 77);
+        assert!(anti_cheat_active(&got.state.snapshot, 1000));
+        assert!(d.events().is_empty());
+    }
+
+    #[test]
+    fn gsync2_vault_writes_are_durable() {
+        use crate::sync::keys::{durable_syncs, reset_durable_syncs};
+        let d = VaultDir::new("fsync");
+        reset_durable_syncs();
+        write_state_in(&d.0, &nuke_state(2000)).unwrap();
+        let (f, p) = durable_syncs();
+        assert!(f >= 2 && p >= 1, "state.json e cópia sem fsync: arquivo={f} pasta={p}");
+        reset_durable_syncs();
+        assert!(write_vault_atomic_bytes(&d.0.join("sync_group.json"), b"x", 0o600));
+        assert_eq!(durable_syncs(), (1, 1), "write_vault_atomic_bytes");
+        reset_durable_syncs();
+        let keys = StoredDeviceKeys { ed25519_secret: [1; 32], ed25519_public: [2; 32], x25519_secret: [3; 32], x25519_public: [4; 32] };
+        write_device_keys_to(&d.0.join("device_keys.json"), &keys).unwrap();
+        assert_eq!(durable_syncs(), (1, 1), "write_device_keys_to");
     }
 }

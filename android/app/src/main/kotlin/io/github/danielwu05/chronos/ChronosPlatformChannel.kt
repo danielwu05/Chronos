@@ -206,6 +206,9 @@ class ChronosPlatformChannel private constructor(
                 }
                 result.success(apps.map { mapOf("package" to it.packageName, "host" to it.host) })
             }
+            "isScreenInUse" -> {
+                result.success(ChronosAccessibilityService.isScreenInUse(context))
+            }
             "startDnsVpn" -> {
                 startDnsVpn(result)
             }
@@ -1560,6 +1563,10 @@ class ChronosPlatformChannel private constructor(
                     "enabled" to enabled
                 )
             )
+        }
+
+        fun notifyScreenLockChanged(locked: Boolean) {
+            dispatchSystemEvent(mapOf("type" to if (locked) "screen_locked" else "screen_unlocked"))
         }
 
         fun notifyBlockOverlayDismissed(packageName: String?) {

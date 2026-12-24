@@ -321,17 +321,20 @@ fn read_tz_config(conn: &Connection) -> Option<String> {
     .ok()
 }
 
-fn write_tz_config(conn: &Connection, iana: &str) {
+/// `false` = banco ocupado, nada gravado: quem chamou não pode guardar o fuso como definitivo.
+fn write_tz_config(conn: &Connection, iana: &str) -> bool {
+    let _bt = crate::attempts::BusyTimeoutGuard::new(conn, 0);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let _ = conn.execute(
+    let saved = conn.execute(
         "INSERT INTO app_config (key, value, updated_at_utc)
          VALUES (?1, ?2, ?3)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_utc = excluded.updated_at_utc",
         (CONFIG_KEY, iana, now),
     );
+    !saved.is_err_and(|e| crate::attempts::is_sqlite_busy(&e))
 }
 
 #[cfg(test)]
@@ -359,20 +362,21 @@ where
     TimeZone::UTC
 }
 
-fn resolve_on_conn_inner(conn: &Connection, sys_name: Option<String>) -> TimeZone {
+/// Devolve o fuso e se ele já está gravado (só então pode ir para o cache).
+fn resolve_on_conn_inner(conn: &Connection, sys_name: Option<String>) -> (TimeZone, bool) {
     if let Some(raw) = read_tz_config(conn) {
         if let Some(tz) = parse_iana_tz(&raw) {
-            return tz;
+            return (tz, true);
         }
     }
     if let Some(sys) = sys_name {
         if let Some(tz) = parse_iana_tz(&sys) {
             let canonical = tz.iana_name().unwrap_or(sys.as_str()).to_string();
-            write_tz_config(conn, &canonical);
-            return tz;
+            let saved = write_tz_config(conn, &canonical);
+            return (tz, saved);
         }
     }
-    system_or_utc_tz()
+    (system_or_utc_tz(), true)
 }
 
 /// Returns the locked IANA `TimeZone` from `app_config["tz_locked"]`.
@@ -391,9 +395,9 @@ pub fn locked_tz() -> TimeZone {
     if let Some(conn_mutex) = db::try_get_conn() {
         // Use try_lock so callers holding DB_CONN (including SQLite UDFs) never deadlock.
         if let Some(conn) = conn_mutex.try_lock() {
-            let tz = resolve_on_conn_inner(&conn, system_tz_name());
+            let (tz, saved) = resolve_on_conn_inner(&conn, system_tz_name());
             drop(conn);
-            if tz.iana_name().is_some() {
+            if saved && tz.iana_name().is_some() {
                 *CACHED_LOCKED_TZ.write().unwrap_or_else(|e| e.into_inner()) = Some(tz.clone());
             }
             return tz;
@@ -404,7 +408,7 @@ pub fn locked_tz() -> TimeZone {
 
 /// Resolves the locked `TimeZone` on a specific SQLite connection (without touching `DB_CONN`).
 pub fn locked_tz_on_conn(conn: &Connection) -> TimeZone {
-    resolve_on_conn_inner(conn, system_tz_name())
+    resolve_on_conn_inner(conn, system_tz_name()).0
 }
 
 /// Returns the cached locked `TimeZone`, or reads `app_config["tz_locked"]` from `conn` if cold.
@@ -1115,5 +1119,31 @@ mod tests {
         set_android_system_tz_iana(Some("Asia/Tokyo"));
         invalidate_cache();
         assert_eq!(system_tz_name().as_deref(), Some("Asia/Tokyo"));
+    }
+
+    #[test]
+    fn db_lock_first_tz_save_does_not_hold_the_db_and_is_retried() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let file = std::env::temp_dir().join(format!("chronos_tz_locked_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        db::init_db(file.to_str().unwrap()).unwrap();
+        let _ = db::delete_config(CONFIG_KEY);
+        invalidate_cache();
+        let ext = Connection::open(&file).unwrap();
+        ext.execute_batch("BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('ext_lock', '1', 1);")
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        let tz = locked_tz();
+        eprintln!("[hold] locked_tz={:?}", t0.elapsed());
+        assert!(t0.elapsed() < std::time::Duration::from_millis(300), "{:?}", t0.elapsed());
+        crate::attempts::lock_probe::assert_busy_timeout_restored();
+        ext.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(locked_tz(), tz);
+        assert_eq!(
+            db::get_config(CONFIG_KEY).as_deref(),
+            tz.iana_name(),
+            "o fuso travado precisa ser gravado assim que o banco liberar"
+        );
+        let _ = std::fs::remove_file(&file);
     }
 }

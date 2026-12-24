@@ -13,6 +13,7 @@ pub const SUPPORTED_EXTENSION_FAMILIES: &[&str] =
     &["chrome", "edge", "brave", "chromium", "firefox"];
 
 pub const EXTENSION_REPORT_GRACE_MS: i64 = 20_000;
+pub const REOPEN_WITHOUT_EXTENSION_COOLDOWN_MS: i64 = 60_000;
 pub const INSTALLER_GRACE_MS: i64 = 60_000;
 pub const PROCESS_SIGTERM_GRACE_MS: i64 = 5_000;
 
@@ -40,7 +41,50 @@ pub trait ProcessFallbackBackend {
 #[derive(Debug, Default)]
 pub struct ProcessFallbackState {
     pub browser_opened_at_ms: HashMap<String, i64>,
+    pub last_closed_for_missing_ext_ms: HashMap<String, i64>,
     pub pending_sigterm_ms: HashMap<u32, i64>,
+}
+
+impl ProcessFallbackState {
+    pub fn sync_open_families(
+        &mut self,
+        open_families: &std::collections::HashSet<String>,
+        now_ms: i64,
+    ) {
+        self.browser_opened_at_ms
+            .retain(|fam, _| open_families.contains(fam));
+        for fam in open_families {
+            if let Some(opened) = self.browser_opened_at_ms.get_mut(fam) {
+                if *opened > now_ms {
+                    // Clock stepped backwards: reset to now so grace is never infinite.
+                    *opened = now_ms;
+                }
+                continue;
+            }
+            let in_reopen_cooldown = self
+                .last_closed_for_missing_ext_ms
+                .get(fam)
+                .is_some_and(|&closed_at| {
+                    closed_at <= now_ms
+                        && now_ms.saturating_sub(closed_at)
+                            <= REOPEN_WITHOUT_EXTENSION_COOLDOWN_MS
+                });
+            let initial_opened_at = if in_reopen_cooldown {
+                now_ms.saturating_sub(EXTENSION_REPORT_GRACE_MS + 1)
+            } else {
+                self.last_closed_for_missing_ext_ms.remove(fam);
+                now_ms
+            };
+            self.browser_opened_at_ms
+                .insert(fam.clone(), initial_opened_at);
+        }
+    }
+
+    pub fn record_closed_for_missing_extension(&mut self, fam: &str, now_ms: i64) {
+        self.browser_opened_at_ms.remove(fam);
+        self.last_closed_for_missing_ext_ms
+            .insert(fam.to_string(), now_ms);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,10 +159,25 @@ pub fn has_fresh_extension_report(now_ms: i64, last_report_at_ms: Option<i64>) -
     }
 }
 
+pub fn is_within_browser_open_grace_period(
+    now_ms: i64,
+    browser_opened_at_ms: Option<i64>,
+) -> bool {
+    let Some(opened_at) = browser_opened_at_ms else {
+        return false;
+    };
+    if opened_at > now_ms {
+        // Clock stepped backwards: never grant infinite grace.
+        return false;
+    }
+    now_ms.saturating_sub(opened_at) <= EXTENSION_REPORT_GRACE_MS
+}
+
 pub fn should_close_browser_for_pending_breath(
     browser_family: &str,
     now_ms: i64,
     last_report_at_ms: Option<i64>,
+    browser_opened_at_ms: Option<i64>,
     last_install_at_ms: Option<i64>,
     is_foreground_window: bool,
     has_pending_breath_site: bool,
@@ -132,7 +191,10 @@ pub fn should_close_browser_for_pending_breath(
     if is_within_installer_grace_period(now_ms, last_install_at_ms) {
         return false;
     }
-    !has_fresh_extension_report(now_ms, last_report_at_ms)
+    if has_fresh_extension_report(now_ms, last_report_at_ms) {
+        return false;
+    }
+    !is_within_browser_open_grace_period(now_ms, browser_opened_at_ms)
 }
 
 /// Pure decision function (parity with Dart `shouldCloseBrowserWithoutExtension`).
@@ -160,6 +222,7 @@ pub fn should_close_browser_without_extension_or_breath(
         browser_family,
         now_ms,
         last_report_at_ms,
+        browser_opened_at_ms,
         last_install_at_ms,
         is_foreground_window,
         has_pending_breath_site,
@@ -830,10 +893,14 @@ pub fn enforce_browser_guard_step_with_backends(
     proc_backend: &dyn ProcessFallbackBackend,
     state: &mut ProcessFallbackState,
 ) -> bool {
-    if !apply_policies || !enforcement_active {
+    if !apply_policies {
         state.browser_opened_at_ms.clear();
+        state.last_closed_for_missing_ext_ms.clear();
         state.pending_sigterm_ms.clear();
         return false;
+    }
+    if !enforcement_active {
+        state.pending_sigterm_ms.clear();
     }
     let focused = aw.focused_window().ok().flatten();
     let records = aw.all_windows().unwrap_or_default();
@@ -854,11 +921,9 @@ pub fn enforce_browser_guard_step_with_backends(
         for w in &open {
             open_families.insert(w.family.clone());
         }
-        state
-            .browser_opened_at_ms
-            .retain(|fam, _| open_families.contains(fam));
-        for fam in &open_families {
-            state.browser_opened_at_ms.entry(fam.clone()).or_insert(now_ms);
+        state.sync_open_families(&open_families, now_ms);
+        if !enforcement_active {
+            return false;
         }
         let mut acted = false;
         for fam in open_families {
@@ -893,7 +958,7 @@ pub fn enforce_browser_guard_step_with_backends(
                     }
                 }
                 if acted {
-                    state.browser_opened_at_ms.remove(&fam);
+                    state.record_closed_for_missing_extension(&fam, now_ms);
                 }
             }
         }
@@ -903,14 +968,18 @@ pub fn enforce_browser_guard_step_with_backends(
     let current_uid = proc_backend.current_uid();
     let procs = proc_backend.list_processes();
     let main_procs = find_main_browser_processes(&procs, current_uid, std::process::id());
-    let sigkilled = escalate_pending_sigkills_on(
-        proc_backend,
-        &main_procs,
-        state,
-        now_ms,
-        "navegador_sem_extensao",
-        "browser_guard::enforce_browser_guard_step",
-    );
+    let sigkilled = if enforcement_active {
+        escalate_pending_sigkills_on(
+            proc_backend,
+            &main_procs,
+            state,
+            now_ms,
+            "navegador_sem_extensao",
+            "browser_guard::enforce_browser_guard_step",
+        )
+    } else {
+        Vec::new()
+    };
     let mut acted = !sigkilled.is_empty();
 
     let remaining_main: Vec<(ProcessRecord, &'static str)> = main_procs
@@ -921,11 +990,9 @@ pub fn enforce_browser_guard_step_with_backends(
     for (_, fam) in &remaining_main {
         open_families.insert((*fam).to_string());
     }
-    state
-        .browser_opened_at_ms
-        .retain(|fam, _| open_families.contains(fam));
-    for fam in &open_families {
-        state.browser_opened_at_ms.entry(fam.clone()).or_insert(now_ms);
+    state.sync_open_families(&open_families, now_ms);
+    if !enforcement_active {
+        return false;
     }
 
     for fam in open_families {
@@ -958,7 +1025,7 @@ pub fn enforce_browser_guard_step_with_backends(
                 }
             }
             if sent_for_fam {
-                state.browser_opened_at_ms.remove(&fam);
+                state.record_closed_for_missing_extension(&fam, now_ms);
             }
         }
     }
@@ -1604,5 +1671,270 @@ mod tests {
                 (8000, ProcessSignal::SigKill),
             ]
         );
+    }
+
+    #[test]
+    fn breath_falseclose_pure_table_fails_before_fix() {
+        let now: i64 = 1_700_000_000_000;
+        let sec = 1_000_i64;
+        let hour = 3_600 * sec;
+
+        // 1. Aberto há 5 s, sem relato, respiro pendente -> não fecha
+        assert!(!should_close_browser_without_extension_or_breath(
+            false,
+            false,
+            "firefox",
+            now,
+            None,
+            Some(now - 5 * sec),
+            false,
+            None,
+            None,
+            true,
+            true,
+        ));
+
+        // 2. 19,9 s -> não fecha; 20,1 s -> fecha
+        assert!(!should_close_browser_without_extension_or_breath(
+            false,
+            false,
+            "firefox",
+            now,
+            None,
+            Some(now - 19_900),
+            false,
+            None,
+            None,
+            true,
+            true,
+        ));
+        assert!(should_close_browser_without_extension_or_breath(
+            false,
+            false,
+            "firefox",
+            now,
+            None,
+            Some(now - 20_100),
+            false,
+            None,
+            None,
+            true,
+            true,
+        ));
+
+        // 3. Aberto há 5 s com relato -> não fecha
+        assert!(!should_close_browser_without_extension_or_breath(
+            false,
+            false,
+            "firefox",
+            now,
+            Some(now - 2 * sec),
+            Some(now - 5 * sec),
+            false,
+            None,
+            None,
+            true,
+            true,
+        ));
+
+        // 4. Aberto há 1 h, relato vencido -> fecha
+        assert!(should_close_browser_without_extension_or_breath(
+            false,
+            false,
+            "firefox",
+            now,
+            Some(now - 25 * sec),
+            Some(now - hour),
+            false,
+            None,
+            None,
+            true,
+            true,
+        ));
+
+        // 5. Relógio para trás/para frente -> sem folga infinita
+        assert!(should_close_browser_without_extension_or_breath(
+            false,
+            false,
+            "firefox",
+            now,
+            None,
+            Some(now + hour),
+            false,
+            None,
+            None,
+            true,
+            true,
+        ));
+        assert!(should_close_browser_without_extension_or_breath(
+            false,
+            false,
+            "firefox",
+            now,
+            None,
+            Some(now - hour),
+            false,
+            None,
+            None,
+            true,
+            true,
+        ));
+
+        // 6. Hora de abertura desconhecida na função pura -> fecha
+        assert!(should_close_browser_without_extension_or_breath(
+            false,
+            false,
+            "firefox",
+            now,
+            None,
+            None,
+            false,
+            None,
+            None,
+            true,
+            true,
+        ));
+
+        // 11. AB ligado -> mantém tabela atual
+        assert!(!should_close_browser_without_extension_or_breath(
+            true,
+            false,
+            "firefox",
+            now,
+            None,
+            Some(now - 5 * sec),
+            false,
+            None,
+            None,
+            false,
+            false,
+        ));
+        assert!(should_close_browser_without_extension_or_breath(
+            true,
+            false,
+            "firefox",
+            now,
+            None,
+            Some(now - 21 * sec),
+            false,
+            None,
+            None,
+            false,
+            false,
+        ));
+
+        // 12. Navegador fora de foco -> não fecha (AB off)
+        assert!(!should_close_browser_without_extension_or_breath(
+            false,
+            false,
+            "firefox",
+            now,
+            None,
+            Some(now - 25 * sec),
+            false,
+            None,
+            None,
+            false,
+            true,
+        ));
+    }
+
+    #[test]
+    fn breath_falseclose_state_tracks_open_and_reopen_cooldown() {
+        let aw = FakeWindowBackend::gnome_wayland();
+        let pb = FakeProcessBackend::new(
+            1000,
+            vec![firefox_proc(
+                9000,
+                1,
+                1000,
+                "firefox",
+                "/usr/lib/firefox/firefox",
+            )],
+            true,
+        );
+        let mut state = ProcessFallbackState::default();
+        let reports = HashMap::new();
+
+        // 10. AB off: browser já aberto ao iniciar -> registra hora de abertura uma única vez
+        assert!(!enforce_browser_guard_step_with_backends(
+            false,
+            true,
+            1_000_000,
+            None,
+            &reports,
+            &aw,
+            &pb,
+            &mut state,
+        ));
+        assert_eq!(state.browser_opened_at_ms.get("firefox").copied(), Some(1_000_000));
+
+        // 7. Nova aba/janela aos 15 s não renova
+        assert!(!enforce_browser_guard_step_with_backends(
+            false,
+            true,
+            1_015_000,
+            None,
+            &reports,
+            &aw,
+            &pb,
+            &mut state,
+        ));
+        assert_eq!(state.browser_opened_at_ms.get("firefox").copied(), Some(1_000_000));
+
+        // 8. Dois navegadores: cada um com sua hora
+        pb.processes.borrow_mut().push(firefox_proc(
+            9001,
+            1,
+            1000,
+            "msedge",
+            "/usr/bin/msedge",
+        ));
+        assert!(!enforce_browser_guard_step_with_backends(
+            false,
+            true,
+            1_015_000,
+            None,
+            &reports,
+            &aw,
+            &pb,
+            &mut state,
+        ));
+        assert_eq!(state.browser_opened_at_ms.get("firefox").copied(), Some(1_000_000));
+        assert_eq!(state.browser_opened_at_ms.get("edge").copied(), Some(1_015_000));
+
+        // 9. Fechamento por falta de extensão + reabertura em 10 s (sem folga) vs 61 s (com folga)
+        state.record_closed_for_missing_extension("firefox", 1_021_000);
+        let open_ff: std::collections::HashSet<String> = ["firefox".to_string()].into_iter().collect();
+        state.sync_open_families(&open_ff, 1_031_000); // 10 s depois
+        let opened_reopen_10s = state.browser_opened_at_ms.get("firefox").copied();
+        assert!(should_close_browser_for_pending_breath(
+            "firefox",
+            1_031_000,
+            None,
+            opened_reopen_10s,
+            None,
+            true,
+            true,
+        ));
+
+        state.record_closed_for_missing_extension("firefox", 1_031_000);
+        state.sync_open_families(&std::collections::HashSet::new(), 1_040_000);
+        state.sync_open_families(&open_ff, 1_092_000); // 61 s depois
+        let opened_reopen_61s = state.browser_opened_at_ms.get("firefox").copied();
+        assert_eq!(opened_reopen_61s, Some(1_092_000));
+        assert!(!should_close_browser_for_pending_breath(
+            "firefox",
+            1_092_000,
+            None,
+            opened_reopen_61s,
+            None,
+            true,
+            true,
+        ));
+
+        // 5. Relógio para trás ajusta para o novo agora (sem folga infinita)
+        state.sync_open_families(&open_ff, 500_000);
+        assert_eq!(state.browser_opened_at_ms.get("firefox").copied(), Some(500_000));
     }
 }

@@ -1033,7 +1033,7 @@ mod tests {
         let _absent = db::DbAbsentGuard::new();
         // Monday 2026-06-08 14:00:00 local (non-holiday)
         let now = local_timestamp(2026, 6, 8, 14, 0, 0);
-        let pre = engine::EvalEnvPre::from_conn_isolated(&conn);
+        let pre = engine::EvalEnvPre::from_conn_isolated(&conn, now);
         let ctx = engine::EvalEnvContext::from_conn(&conn, now, pre);
 
         let targets = [

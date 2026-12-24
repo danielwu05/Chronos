@@ -47,7 +47,7 @@ class WebBlockServer {
   static bool _androidServer = Platform.isAndroid;
   static final StreamController<int> _sseController =
       StreamController<int>.broadcast();
-  static final Map<String, int> _breathGraces = {};
+  static final Map<String, ({int grantedAt, int until, Duration uptime})> _breathGraces = {};
   static const Duration _reinstallCooldown = Duration(seconds: 10);
   static final Map<String, DateTime> _lastExtensionReinstallAt = {};
   static const int _navTimelineMaxBytes = 256 * 1024;
@@ -64,16 +64,45 @@ class WebBlockServer {
   @visibleForTesting
   static void resetReinstallRateLimitForTest() => _lastExtensionReinstallAt.clear();
 
+  @visibleForTesting
+  static DateTime Function()? nowForTest;
+
+  /// Tempo ligado (não segue a hora do sistema), só para testes.
+  @visibleForTesting
+  static Duration Function()? uptimeForTest;
+
+  static DateTime _now() => (nowForTest ?? DateTime.now)();
+
+  static final Stopwatch _uptime = Stopwatch()..start();
+  static Duration _uptimeNow() => uptimeForTest?.call() ?? _uptime.elapsed;
+
+  static const int _breathGraceSeconds = 600;
+
+  /// Folga para ajustes pequenos do relógio; hora "no futuro" além disso = relógio atrasado.
+  static const Duration _clockSkew = Duration(seconds: 5);
+
+  static bool _isRecentContact(DateTime at) {
+    final age = _now().difference(at);
+    return age >= -_clockSkew && age < const Duration(seconds: 60);
+  }
+
+  /// Regra parada hoje (dia inativo ou liberada). O motor (`evaluate_rule_block_resolved`) bloqueia
+  /// toda regra ativa sem tempo, então 0 s sem bloqueio só acontece nesse caso.
+  static bool _isIdleRule(SiteStatusDto s) => !s.isBlocked && s.remainingSeconds <= 0;
+
   static int? _getBreathGrace(String entityId) {
     if (entityId.isEmpty) return null;
-    final exp = _breathGraces[entityId.toLowerCase()];
-    if (exp == null) return null;
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
-    if (now >= exp) {
+    final grace = _breathGraces[entityId.toLowerCase()];
+    if (grace == null) return null;
+    final now = _now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    // Atrasar a hora do sistema não estica a folga: o tempo ligado também conta.
+    if (now >= grace.until ||
+        now < grace.grantedAt - _clockSkew.inSeconds ||
+        (_uptimeNow() - grace.uptime).inSeconds >= _breathGraceSeconds) {
       _breathGraces.remove(entityId.toLowerCase());
       return null;
     }
-    return exp;
+    return grace.until;
   }
 
   static int get port => _port;
@@ -103,7 +132,7 @@ class WebBlockServer {
       return _testExtensionConnectedOverride!;
     }
     if (_lastExtensionContact == null) return false;
-    return DateTime.now().difference(_lastExtensionContact!) < const Duration(seconds: 60);
+    return _isRecentContact(_lastExtensionContact!);
   }
 
   /// Returns true if the extension for [browser] (`edge`, `chrome`, `firefox`, etc.)
@@ -113,12 +142,12 @@ class WebBlockServer {
     if (key.isEmpty) return false;
     final at = _connectedBrowsers[key];
     if (at == null) return false;
-    return DateTime.now().difference(at) < const Duration(seconds: 60);
+    return _isRecentContact(at);
   }
 
   /// Records an active contact/heartbeat from a connected browser extension.
   static void recordExtensionContact({String browser = '', String version = ''}) {
-    final now = DateTime.now();
+    final now = _now();
     _lastExtensionContact = now;
     final cleanBrowser = browser.trim().toLowerCase();
     if (cleanBrowser.isNotEmpty) {
@@ -130,8 +159,14 @@ class WebBlockServer {
   }
 
   /// Snapshot of last heartbeat timestamps keyed by browser family.
-  static Map<String, DateTime> connectedBrowserTimestamps() =>
-      Map<String, DateTime>.unmodifiable(_connectedBrowsers);
+  /// Contacts dated in the future (system clock set back) are left out.
+  static Map<String, DateTime> connectedBrowserTimestamps() {
+    final latest = _now().add(_clockSkew);
+    return Map<String, DateTime>.unmodifiable({
+      for (final e in _connectedBrowsers.entries)
+        if (!e.value.isAfter(latest)) e.key: e.value,
+    });
+  }
 
   /// Snapshot of incognito permission status keyed by browser family.
   static Map<String, bool> incognitoAllowedByBrowser() =>
@@ -622,7 +657,8 @@ class WebBlockServer {
       return;
     }
 
-    if (path.startsWith('/api/') && !path.startsWith('/api/pill/')) {
+    // `/api/ping` é o vigia do Guard (Windows) e o próprio app; a extensão nunca o usa.
+    if (path.startsWith('/api/') && !path.startsWith('/api/pill/') && path != '/api/ping') {
       recordExtensionContact();
     }
 
@@ -820,7 +856,7 @@ class WebBlockServer {
   );
 
   static List<String> _parseStringListField(dynamic raw) {
-    if (raw is! List) return const <String>[];
+    if (raw is! List) return <String>[];
     final out = <String>[];
     final seen = <String>{};
     for (final item in raw) {
@@ -1086,7 +1122,8 @@ class WebBlockServer {
     final list = sites.map((s) {
       final parsed = _parseGroupPatternDetails(s.pattern);
       final graceUntil = _getBreathGrace(s.entityId);
-      final requiresBreath = !s.isBlocked && s.breathSeconds > 0 && graceUntil == null;
+      final requiresBreath =
+          !s.isBlocked && !_isIdleRule(s) && s.breathSeconds > 0 && graceUntil == null;
       final isFocusBlock = pomo.active &&
           s.isBlocked &&
           !blockedCompletelyIds.contains(s.entityId.toLowerCase());
@@ -1604,6 +1641,183 @@ class WebBlockServer {
     await res.close();
   }
 
+  /// `launcher` devolvido por `lookup_steam_game_metadata` quando o provedor falhou e não há tags
+  /// conhecidas (`LOOKUP_FAILED_SOURCE` em `rust/src/steam_api.rs`).
+  static const String _launcherLookupFailedMarker = 'lookup_failed';
+  static const int _launcherTitleLookupLimit = 24;
+  static const int _launcherLookupWorkers = 6;
+  static const Duration _launcherLookupDeadline = Duration(seconds: 10);
+
+  static const Set<String> _launcherStoreHosts = {
+    'store.steampowered.com',
+    'steamcommunity.com',
+    'store.epicgames.com',
+    'epicgames.com',
+    'gog.com',
+    'itch.io',
+    'lutris.net',
+  };
+
+  /// URL relativa ou ausente vem de um cartão da própria loja; só um host alheio é "fora de loja".
+  static bool _isLauncherStoreUrl(String url) {
+    final host = (Uri.tryParse(url.trim())?.host ?? '').toLowerCase();
+    return host.isEmpty || _launcherStoreHosts.any((d) => host == d || host.endsWith('.$d'));
+  }
+
+  static const Set<String> _genericStorefrontTitles = {
+    '', 'steam', 'steam search', 'busca steam', 'resultados da busca', 'search',
+    'welcome to steam', 'bem-vindo ao steam', 'bem vindo ao steam', 'sign in',
+    'iniciar sessao', 'login', 'age verification', 'verificacao de idade', 'epic games',
+    'epic games store', 'gog', 'gog.com', 'gog com', 'itch', 'itch.io', 'itch io', 'lutris',
+    'lutris.net', 'games', 'games - lutris', 'top games', 'browse games', 'browse', 'store',
+    'home', 'explore',
+  };
+
+  /// Igual a `is_generic_storefront_title` do Rust.
+  static bool _isGenericStorefrontTitle(String title) {
+    final norm = _normalizeLauncherText(title);
+    return _genericStorefrontTitles.contains(norm) ||
+        norm.startsWith('top free ') ||
+        norm.startsWith('top paid ') ||
+        norm.startsWith('top games ') ||
+        norm.endsWith(' on itch.io') ||
+        norm.endsWith(' on itch io') ||
+        norm.endsWith(' - lutris');
+  }
+
+  /// Consulta as tags com poucos pedidos ao mesmo tempo e prazo total. O que falhar, passar do
+  /// limite ou não terminar a tempo fica marcado como `lookupFailed` (nunca como "sem tags").
+  static Future<void> _lookupLauncherItems(
+    List<_LauncherResolveItem> items,
+    FocusFiltersDto filters,
+    Map<String, String> canonical,
+  ) async {
+    final groups = <String, List<_LauncherResolveItem>>{};
+    var titleLookups = 0;
+    for (final item in items) {
+      final appId = item.appId;
+      if (appId == null) {
+        if (item.isSearchQuery || item.title.isEmpty) continue;
+        if (_decideLauncherBlock(item, filters, canonical).matchType != null) continue;
+      }
+      final key = appId != null ? 'app:$appId' : 't:${_normalizeLauncherText(item.title)}';
+      final known = groups[key];
+      if (known != null) {
+        known.add(item);
+      } else if (appId == null && titleLookups >= _launcherTitleLookupLimit) {
+        item.lookupFailed = true;
+      } else {
+        if (appId == null) titleLookups++;
+        groups[key] = [item];
+      }
+    }
+
+    final pending = groups.values.toList();
+    final elapsed = Stopwatch()..start();
+    var next = 0;
+    Future<void> worker() async {
+      while (next < pending.length) {
+        final group = pending[next++];
+        final left = _launcherLookupDeadline - elapsed.elapsed;
+        LauncherGameDto? meta;
+        var failed = left <= Duration.zero;
+        if (!failed) {
+          try {
+            meta = await lookupSteamGameMetadata(query: group.first.title, appId: group.first.appId)
+                .timeout(left);
+            failed = meta?.launcher == _launcherLookupFailedMarker;
+          } catch (_) {
+            failed = true;
+          }
+        }
+        for (final item in group) {
+          item.meta = meta;
+          item.lookupFailed = failed;
+        }
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < _launcherLookupWorkers; i++) worker()]);
+  }
+
+  /// Mesma decisão de `decide_app_block` (`rust/src/steam_api.rs`), usada no Linux.
+  static ({String? matchType, String? matchedTerm, String reason, bool transientError})
+      _decideLauncherBlock(
+    _LauncherResolveItem item,
+    FocusFiltersDto filters,
+    Map<String, String> canonical,
+  ) {
+    if (!filters.launcherFilterEnabled ||
+        (filters.launcherBlockedTags.isEmpty && filters.launcherBlockedNames.isEmpty)) {
+      return (matchType: null, matchedTerm: null, reason: '', transientError: false);
+    }
+    String compact(String s) => s.replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final meta = item.meta;
+
+    // O nome vale no título da página e no título do provedor.
+    final titles = [
+      _normalizeLauncherText(item.title),
+      if (meta != null) _normalizeLauncherText(meta.title),
+    ];
+    for (final bn in filters.launcherBlockedNames) {
+      final nn = _normalizeLauncherText(bn);
+      final nc = compact(nn);
+      if (nn.isNotEmpty &&
+          titles.any((t) => t.contains(nn) || (nc.length >= 3 && compact(t).contains(nc)))) {
+        return (
+          matchType: 'NOME',
+          matchedTerm: bn,
+          reason: 'Bloqueado pelo filtro de nome "$bn"',
+          transientError: false,
+        );
+      }
+    }
+
+    final terms = <String>{
+      for (final t in item.siteTags) ...[t, canonical[t] ?? t],
+      if (meta != null) ...meta.tags,
+      if (meta != null) ...meta.genres,
+      if (meta != null) ...meta.categories,
+    }.map(_normalizeLauncherText).where((t) => t.isNotEmpty).toList();
+    bool hits(String blocked) {
+      final nt = _normalizeLauncherText(blocked);
+      if (nt.isEmpty) return false;
+      final ct = compact(nt);
+      final umbrella = _isUmbrellaAdultTag(nt);
+      return terms.any((c) =>
+          c == nt ||
+          (umbrella && _isExplicitAdultTagCandidate(c)) ||
+          (ct.isNotEmpty && compact(c) == ct) ||
+          (nt.length >= 4 && c.contains(nt)));
+    }
+
+    for (final bt in filters.launcherBlockedTags) {
+      if (hits(bt) || hits(canonical[bt] ?? bt)) {
+        final label = meta?.launcher.trim() ?? '';
+        final source = (label.isEmpty || label == _launcherLookupFailedMarker) ? 'Página' : label;
+        return (
+          matchType: 'TAG',
+          matchedTerm: bt,
+          reason: 'Bloqueado pela tag "$bt" ($source)',
+          transientError: false,
+        );
+      }
+    }
+
+    if (item.lookupFailed &&
+        item.siteTags.isEmpty &&
+        filters.launcherBlockedTags.isNotEmpty &&
+        _isLauncherStoreUrl(item.url)) {
+      return (
+        matchType: 'FAIL_CLOSED',
+        matchedTerm: null,
+        reason: 'Tags não verificadas (falha ao consultar Steam/provedor; bloqueado por segurança)',
+        transientError: true,
+      );
+    }
+    return (matchType: null, matchedTerm: null, reason: '', transientError: item.lookupFailed);
+  }
+
   static Future<void> _handleLaunchersResolve(HttpRequest request, HttpResponse res) async {
     if (request.method != 'POST') {
       res.statusCode = HttpStatus.methodNotAllowed;
@@ -1626,86 +1840,68 @@ class WebBlockServer {
           (filters.launcherBlockedTags.isNotEmpty || filters.launcherBlockedNames.isNotEmpty);
       final forceLookup = decoded is Map && decoded['forceLookup'] == true;
 
-      final results = <Map<String, dynamic>>[];
-      var lookups = 0;
+      final items = <_LauncherResolveItem>[];
       for (var i = 0; i < rawItems.length && i < 120; i++) {
         final item = rawItems[i];
         if (item is! Map) continue;
-        final id = (item['id'] ?? i).toString();
         final url = (item['url'] ?? '').toString();
-        final title = (item['title'] ?? '').toString().trim();
-        final appId = (item['appId'] is num)
-            ? (item['appId'] as num).toInt()
-            : _extractSteamAppIdFromUrl(url);
+        var title = (item['title'] ?? '').toString().trim();
+        if (_isGenericStorefrontTitle(title)) title = '';
+        final rawAppId = item['appId'];
         final siteTags = _parseStringListField(item['siteTags']);
+        final isSearchQuery = item['isSearchQuery'] == true;
+        // Termo buscado na loja vale como nome OU tag, como no Rust.
+        if (isSearchQuery && title.isNotEmpty) siteTags.add(title);
+        items.add(_LauncherResolveItem(
+          id: (item['id'] ?? i).toString(),
+          url: url,
+          title: title,
+          appId: (rawAppId is num && rawAppId > 0) ? rawAppId.toInt() : _extractSteamAppIdFromUrl(url),
+          siteTags: siteTags,
+          isSearchQuery: isSearchQuery,
+        ));
+      }
 
-        LauncherGameDto? meta;
-        if ((hasRules || forceLookup) && (appId != null || (title.isNotEmpty && lookups < 6))) {
-          if (appId == null) lookups++;
-          try {
-            meta = await lookupSteamGameMetadata(query: title, appId: appId);
-          } catch (_) {}
-        }
-
-        final displayTitle = (meta != null && meta.title.trim().isNotEmpty) ? meta.title : title;
-        final allTerms = <String>{
-          ...siteTags,
-          if (meta != null) ...meta.tags,
-          if (meta != null) ...meta.genres,
-          if (meta != null) ...meta.categories,
+      // Tags da página e regras na mesma língua (inglês canônico), como no Rust.
+      final canonical = <String, String>{};
+      if (filters.launcherFilterEnabled && filters.launcherBlockedTags.isNotEmpty) {
+        final raw = <String>{
+          ...filters.launcherBlockedTags,
+          for (final item in items) ...item.siteTags,
         }.toList();
-
-        String? matchType;
-        String? matchedTerm;
-        String reason = '';
-        if (filters.launcherFilterEnabled) {
-          final normTitle = _normalizeLauncherText(displayTitle);
-          final compactTitle = normTitle.replaceAll(RegExp(r'[^a-z0-9]'), '');
-          for (final bn in filters.launcherBlockedNames) {
-            final nn = _normalizeLauncherText(bn);
-            final nc = nn.replaceAll(RegExp(r'[^a-z0-9]'), '');
-            if (nn.isNotEmpty &&
-                (normTitle.contains(nn) || (nc.length >= 3 && compactTitle.contains(nc)))) {
-              matchType = 'NOME';
-              matchedTerm = bn;
-              reason = 'Bloqueado pelo filtro de nome "$bn"';
-              break;
+        try {
+          final entries = await getTagDisplayMap(tags: raw);
+          if (entries.length == raw.length) {
+            for (var i = 0; i < raw.length; i++) {
+              canonical[raw[i]] = entries[i].canonicalEn;
             }
           }
-          if (matchType == null) {
-            final normTerms = allTerms.map(_normalizeLauncherText).toList();
-            for (final bt in filters.launcherBlockedTags) {
-              final nt = _normalizeLauncherText(bt);
-              final ct = nt.replaceAll(RegExp(r'[^a-z0-9]'), '');
-              final umbrella = _isUmbrellaAdultTag(nt);
-              final hit = normTerms.any((c) {
-                if (c == nt) return true;
-                if (umbrella && _isExplicitAdultTagCandidate(c)) return true;
-                final cc = c.replaceAll(RegExp(r'[^a-z0-9]'), '');
-                return ct.length >= 3 && (cc == ct || (c.contains(nt) && nt.length >= 4));
-              });
-              if (hit) {
-                matchType = 'TAG';
-                matchedTerm = bt;
-                final sourceLabel = (meta != null && meta.launcher.trim().isNotEmpty)
-                    ? meta.launcher.trim()
-                    : 'Página';
-                reason = 'Bloqueado pela tag "$bt" ($sourceLabel)';
-                break;
-              }
-            }
-          }
-        }
+        } catch (_) {}
+      }
 
+      if (hasRules || forceLookup) {
+        await _lookupLauncherItems(items, filters, canonical);
+      }
+
+      final results = <Map<String, dynamic>>[];
+      for (final item in items) {
+        final meta = item.meta;
+        final decision = _decideLauncherBlock(item, filters, canonical);
         results.add({
-          'id': id,
-          'appId': meta?.appId ?? appId,
-          'title': displayTitle,
-          'tags': allTerms,
-          'blocked': matchType != null,
-          'matchType': matchType,
-          'matchedTerm': matchedTerm,
-          'reason': reason,
+          'id': item.id,
+          'appId': meta?.appId ?? item.appId,
+          'title': (meta != null && meta.title.trim().isNotEmpty) ? meta.title : item.title,
+          'tags': <String>{
+            ...item.siteTags,
+            if (meta != null) ...meta.tags,
+            if (meta != null) ...meta.genres,
+            if (meta != null) ...meta.categories,
+          }.toList(),
+          'blocked': decision.matchType != null,
+          'matchType': decision.matchType,
+          'matchedTerm': decision.matchedTerm,
+          'reason': decision.reason,
+          'transientError': decision.transientError,
         });
       }
 
@@ -1781,23 +1977,36 @@ class WebBlockServer {
     return false;
   }
 
+  /// Entre as regras que casam com o site: a bloqueada vence; sem bloqueada, a que pede respiro;
+  /// senão, a de menor tempo restante. Regra parada hoje é ignorada, como no Rust.
+  /// Empate: a primeira da lista.
   static SiteStatusDto? _findMatchedSiteRule(
     List<SiteStatusDto> sites,
     String rawTarget,
     String title,
   ) {
+    int rank(SiteStatusDto s) {
+      if (s.isBlocked) return 0;
+      return s.breathSeconds > 0 && _getBreathGrace(s.entityId) == null ? 1 : 2;
+    }
+
+    SiteStatusDto? best;
     for (final s in sites) {
-      if (matchSiteRuleTarget(
+      if (_isIdleRule(s) || !matchSiteRuleTarget(
         entityId: s.entityId,
         targetType: s.targetType,
         pattern: s.pattern,
         target: rawTarget,
         title: title,
       )) {
-        return s;
+        continue;
+      }
+      final order = best == null ? -1 : rank(s).compareTo(rank(best));
+      if (order < 0 || (order == 0 && s.remainingSeconds < best!.remainingSeconds)) {
+        best = s;
       }
     }
-    return null;
+    return best;
   }
 
   static bool _isSelfProtectedTarget(String rawTarget) {
@@ -2202,11 +2411,12 @@ class WebBlockServer {
       message = e.toString();
     }
 
-    final nowSecs = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
-    final graceUntil = nowSecs + 600;
+    final nowSecs = _now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final graceUntil = nowSecs + _breathGraceSeconds;
     if (success) {
-      if (entityId.isNotEmpty) _breathGraces[entityId.toLowerCase()] = graceUntil;
-      if (entity.isNotEmpty) _breathGraces[entity.toLowerCase()] = graceUntil;
+      final grace = (grantedAt: nowSecs, until: graceUntil, uptime: _uptimeNow());
+      if (entityId.isNotEmpty) _breathGraces[entityId.toLowerCase()] = grace;
+      if (entity.isNotEmpty) _breathGraces[entity.toLowerCase()] = grace;
     }
 
     res.headers.contentType = ContentType.json;
@@ -2650,18 +2860,7 @@ class WebBlockServer {
         entityId != 'adult_filter' &&
         currentRule == null &&
         lookupTarget.isNotEmpty) {
-      currentRule = sites.cast<SiteStatusDto?>().firstWhere(
-        (s) =>
-            s != null &&
-            matchSiteRuleTarget(
-              entityId: s.entityId,
-              targetType: s.targetType,
-              pattern: s.pattern,
-              target: lookupTarget,
-              title: '',
-            ),
-        orElse: () => null,
-      );
+      currentRule = _findMatchedSiteRule(sites, lookupTarget, '');
     }
 
     final isAdultBlock = entityId == 'adult_filter';
@@ -3349,4 +3548,24 @@ ${readOnly ? '''        if (isFilterGuard) {
 </body>
 </html>''';
   }
+}
+
+class _LauncherResolveItem {
+  _LauncherResolveItem({
+    required this.id,
+    required this.url,
+    required this.title,
+    required this.appId,
+    required this.siteTags,
+    required this.isSearchQuery,
+  });
+
+  final String id;
+  final String url;
+  final String title;
+  final int? appId;
+  final List<String> siteTags;
+  final bool isSearchQuery;
+  LauncherGameDto? meta;
+  bool lookupFailed = false;
 }

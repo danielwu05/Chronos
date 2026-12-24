@@ -4,7 +4,7 @@
 //! "serviço parado" (batimento da rodada de sincronização). Lado do PAI: monta alertas, relatório
 //! dos últimos 7 dias e as notificações a mostrar, só com o que já chegou pela sincronização.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,8 @@ pub fn no_signal_secs() -> i64 {
 }
 
 const CFG_TAMPER_FORWARDED_UNTIL: &str = "s4_tamper_forwarded_until";
+/// Eventos já tratados com data igual ou posterior à marca (mesmo segundo, ou relógio adiantado).
+const CFG_TAMPER_FORWARDED_AHEAD: &str = "s4_tamper_forwarded_ahead";
 const CFG_HEARTBEAT: &str = "s4_heartbeat";
 const CFG_ALERTS_SEEN_AT: &str = "s4_alerts_seen_at";
 const CFG_ALERTS_NOTIFIED_AT: &str = "s4_alerts_notified_at";
@@ -87,24 +89,42 @@ pub fn forward_local_tamper_events(
     if !is_parental_child(conn) {
         return Ok(0);
     }
+    // A marca nunca passa de agora: um evento com data no futuro (relógio adiantado) calaria todos os seguintes.
+    let event_key = |e: &crate::vault::TamperEvent| format!("{}|{}|{}", e.at, e.kind, e.detail);
+    let save_mark = |mark: i64, sent: &BTreeSet<String>| -> Result<(), SyncError> {
+        let ahead: Vec<String> =
+            events.iter().filter(|e| e.at >= mark).map(event_key).filter(|k| sent.contains(k)).collect();
+        let json = serde_json::to_string(&ahead).map_err(|e| SyncError::Serialization(e.to_string()))?;
+        set_cfg(conn, CFG_TAMPER_FORWARDED_UNTIL, &mark.to_string(), now_utc)?;
+        set_cfg(conn, CFG_TAMPER_FORWARDED_AHEAD, &json, now_utc)
+    };
     let Some(until_raw) = get_cfg(conn, CFG_TAMPER_FORWARDED_UNTIL) else {
         // Primeira vez neste aparelho: o histórico anterior ao modo parental não vira alerta.
-        let newest = events.iter().map(|e| e.at).max().unwrap_or(now_utc).max(now_utc);
-        set_cfg(conn, CFG_TAMPER_FORWARDED_UNTIL, &newest.to_string(), now_utc)?;
+        save_mark(now_utc, &events.iter().map(event_key).collect())?;
         return Ok(0);
     };
     let until: i64 = until_raw.parse().unwrap_or(0);
+    let mark = until.min(now_utc);
+    let saved: Option<BTreeSet<String>> =
+        get_cfg(conn, CFG_TAMPER_FORWARDED_AHEAD).and_then(|v| serde_json::from_str(&v).ok());
+    let migrating = saved.is_none();
+    // Marca de versão anterior (sem a lista): tudo até ela já foi tratado.
+    let mut sent =
+        saved.unwrap_or_else(|| events.iter().filter(|e| e.at <= until).map(event_key).collect());
     let mut pending: Vec<&crate::vault::TamperEvent> = events
         .iter()
-        .filter(|e| e.at > until && !already_journaled(&e.kind))
+        .filter(|e| e.at >= mark && !already_journaled(&e.kind) && !sent.contains(&event_key(e)))
         .collect();
     pending.sort_by_key(|e| e.at);
     if pending.is_empty() {
+        if migrating {
+            save_mark(mark, &sent)?;
+        }
         return Ok(0);
     }
     let local_id = local_device_id_from_conn(conn);
     let ac = local_anti_cheat_active(conn, now_utc);
-    let mut newest = until;
+    let mut newest = mark;
     for ev in &pending {
         append_local_entry(
             conn,
@@ -118,9 +138,10 @@ pub fn forward_local_tamper_events(
                 detail: ev.detail.clone(),
             },
         )?;
-        newest = newest.max(ev.at);
+        newest = newest.max(ev.at.min(now_utc));
+        sent.insert(event_key(ev));
     }
-    set_cfg(conn, CFG_TAMPER_FORWARDED_UNTIL, &newest.to_string(), now_utc)?;
+    save_mark(newest, &sent)?;
     Ok(pending.len())
 }
 

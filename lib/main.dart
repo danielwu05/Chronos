@@ -52,6 +52,7 @@ import 'package:chronos_app/widgets/general_settings_view.dart';
 import 'package:chronos_app/widgets/focused_browser_screen.dart';
 import 'package:chronos_app/widgets/update_dialog.dart';
 import 'package:chronos_app/widgets/uninstall_dialog.dart';
+import 'package:chronos_app/widgets/accessibility_off_banner.dart';
 
 final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
 final ValueNotifier<int> homeTabNotifier = ValueNotifier<int>(0);
@@ -275,6 +276,7 @@ class _ChronosAppState extends State<ChronosApp> {
   Future<void> _onDaemonStateChanged() async {
     await _loadTheme();
     if (!_isOnboarded) return;
+    await _refreshMode();
     unawaited(_dispatchParentalNotifications());
     try {
       final lang = await getPrimaryLanguage();
@@ -285,6 +287,16 @@ class _ChronosAppState extends State<ChronosApp> {
           unawaited(AndroidEnforcementService.instance.syncForegroundNotificationTexts());
         }
       }
+    } catch (_) {}
+  }
+
+  /// O modo pode mudar com o app aberto: pareado como filho, ou o último responsável saiu.
+  Future<void> _refreshMode() async {
+    try {
+      final s = await getOnboardingState();
+      final old = _onboardingState;
+      if (!mounted || !s.isOnboarded || (old?.appMode == s.appMode && old?.deviceRole == s.deviceRole)) return;
+      setState(() => _onboardingState = s);
     } catch (_) {}
   }
 
@@ -2188,6 +2200,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     padding: EdgeInsets.all(context.space(5)),
                     child: Column(
                       children: [
+                        const AccessibilityOffBanner(),
                         portBusyBanner,
                         reconnectBanner,
                         onboardingBanner,
@@ -2229,6 +2242,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   padding: EdgeInsets.all(context.space(4)),
                   child: Column(
                     children: [
+                      const AccessibilityOffBanner(),
                       portBusyBanner,
                       reconnectBanner,
                       onboardingBanner,

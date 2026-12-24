@@ -2234,3 +2234,209 @@ fn m35c_parental_rule_between_two_guardians_and_child() {
         let _ = std::fs::remove_file(p);
     }
 }
+
+/// SWARM 23/12 (G-sync): regra sem lista de aparelhos (= vale em todos, ex.: importada de backup).
+/// Um par comum que manda a mesma regra só para ele não pode tirá-la daqui com Anti-Burla ligado.
+#[test]
+fn gsync_peer_cannot_scope_out_unscoped_rule_under_anti_cheat() {
+    let keys = DeviceKeys::generate().unwrap();
+    let now = 1_800_000_000i64;
+    let run = |local_ac: bool, origin_ac: bool, ratchet: Option<i64>, scope: Vec<&str>| -> (bool, usize) {
+        let (conn, path) = open_m2_db("DEV-A", "SELF_CONTROL", "NONE");
+        register_paired_device(&conn, "DEV-B", "Outro", "PEER", &keys.public_keys(), 10).unwrap();
+        conn.execute(
+            "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, mode, updated_at_utc, target_type, pattern, ratchet_locked_until_utc)
+             VALUES ('yt', 'yt', 900, 'SELF_CONTROL', ?1, 'SITE', 'yt', ?2)",
+            rusqlite::params![now, ratchet],
+        )
+        .unwrap();
+        if local_ac {
+            set_cfg(&conn, "anti_cheat_mode", "CHALLENGE");
+        }
+        let mut rule = sample_m2_rule("yt", 900, now + 10, scope);
+        rule.ratchet_locked_until_utc = ratchet;
+        let e = JournalEntry::sign(&keys, "DEV-B", 1, GENESIS_PREV_HASH, now + 10, origin_ac, JournalPayload::RuleUpsert { rule }).unwrap();
+        let rep = apply_remote_batch(&conn, &SyncBatch::new("DEV-B", 1, vec![e]).unwrap(), now + 11).unwrap();
+        let applies = super::merge::is_rule_active_on_local_device(&conn, "yt");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+        (applies, rep.rules_rejected)
+    };
+    assert_eq!(run(true, false, None, vec!["DEV-B"]), (true, 1), "Anti-Burla local");
+    assert_eq!(run(false, true, None, vec!["DEV-B"]), (true, 1), "Anti-Burla na origem");
+    assert_eq!(run(false, false, Some(now + 86_400), vec!["DEV-B"]), (true, 1), "catraca ativa");
+    // Sem proteção, ou com este aparelho na lista, segue como antes.
+    assert_eq!(run(false, false, None, vec!["DEV-B"]), (false, 0), "sem proteção");
+    assert_eq!(run(true, false, None, vec!["DEV-A", "DEV-B"]), (true, 0), "lista inclui este aparelho");
+}
+
+// ── G-sync rodada 2: datas no futuro (aparelho com relógio adiantado) ──
+
+const G2_NOW: i64 = 1_800_000_000;
+const G2_YEAR: i64 = 365 * 86_400;
+
+struct G2Pair {
+    a: (Connection, PathBuf, DeviceKeys),
+    b: (Connection, PathBuf, DeviceKeys),
+}
+
+impl G2Pair {
+    /// Regra `yt` criada em DEV-A com o relógio um ano adiantado e já recebida por DEV-B.
+    fn with_future_rule() -> Self {
+        let (ka, kb) = (DeviceKeys::generate().unwrap(), DeviceKeys::generate().unwrap());
+        let (ca, pa) = open_m2_db("DEV-A", "SELF_CONTROL", "PEER");
+        let (cb, pb) = open_m2_db("DEV-B", "SELF_CONTROL", "PEER");
+        register_paired_device(&ca, "DEV-B", "B", "PEER", &kb.public_keys(), 1).unwrap();
+        register_paired_device(&cb, "DEV-A", "A", "PEER", &ka.public_keys(), 1).unwrap();
+        ca.execute(
+            "INSERT INTO rules (entity_id, display_name, daily_quota_seconds, mode, updated_at_utc, target_type, pattern)
+             VALUES ('yt', 'YouTube', 1800, 'SELF_CONTROL', ?1, 'SITE', 'youtube.com')",
+            [G2_NOW + G2_YEAR],
+        )
+        .unwrap();
+        let s = Self { a: (ca, pa, ka), b: (cb, pb, kb) };
+        s.a_to_b(G2_NOW);
+        assert_eq!(s.quota(&s.b.0), Some(1800));
+        s
+    }
+    fn a_to_b(&self, now: i64) -> ApplyReport {
+        sync_step(&self.a.0, &self.a.2, "DEV-A", &self.b.0, now)
+    }
+    fn b_to_a(&self, now: i64) -> ApplyReport {
+        sync_step(&self.b.0, &self.b.2, "DEV-B", &self.a.0, now)
+    }
+    fn quota(&self, c: &Connection) -> Option<i64> {
+        c.query_row("SELECT daily_quota_seconds FROM rules WHERE entity_id = 'yt'", [], |r| r.get(0)).ok()
+    }
+    fn edit(&self, c: &Connection, quota: i64, at: i64) {
+        c.execute("UPDATE rules SET daily_quota_seconds = ?1, updated_at_utc = ?2 WHERE entity_id = 'yt'", [quota, at]).unwrap();
+    }
+}
+
+impl Drop for G2Pair {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.a.1);
+        let _ = std::fs::remove_file(&self.b.1);
+    }
+}
+
+#[test]
+fn gsync2_edit_made_after_seeing_future_dated_rule_is_applied() {
+    let s = G2Pair::with_future_rule();
+    s.edit(&s.b.0, 3600, G2_NOW + 60);
+    let report = s.b_to_a(G2_NOW + 60);
+    assert_eq!(s.quota(&s.a.0), Some(3600), "edição posterior ignorada por causa da data no futuro: {report:?}");
+}
+
+#[test]
+fn gsync2_delete_made_after_seeing_future_dated_rule_is_applied() {
+    let s = G2Pair::with_future_rule();
+    s.b.0.execute("DELETE FROM rules WHERE entity_id = 'yt'", []).unwrap();
+    s.b_to_a(G2_NOW + 60);
+    assert_eq!(s.quota(&s.a.0), None, "exclusão posterior ignorada por causa da data no futuro");
+}
+
+/// O conserto não abre burla: afrouxar ou apagar sob Anti-Burla continua recusado, com qualquer relógio, e quem
+/// não viu a edição não passa por cima dela.
+#[test]
+fn gsync2_future_date_fix_does_not_loosen_under_anti_cheat() {
+    for receiver_ac in [true, false] {
+        for clock in [G2_NOW + 60, G2_NOW + 3 * G2_YEAR] {
+            let s = G2Pair::with_future_rule();
+            set_cfg(if receiver_ac { &s.a.0 } else { &s.b.0 }, "anti_cheat_mode", "CHALLENGE");
+            s.edit(&s.b.0, 7200, clock);
+            assert_eq!(s.b_to_a(G2_NOW + 60).rules_rejected, 1);
+            assert_eq!(s.quota(&s.a.0), Some(1800));
+            s.b.0.execute("DELETE FROM rules WHERE entity_id = 'yt'", []).unwrap();
+            assert_eq!(s.b_to_a(G2_NOW + 120).rules_rejected, 1);
+            assert_eq!(s.quota(&s.a.0), Some(1800));
+        }
+    }
+    // Edição concorrente (B ainda não viu a de A): fica o mais restritivo.
+    let s = G2Pair::with_future_rule();
+    s.edit(&s.a.0, 600, G2_NOW + 30);
+    capture_local_outbox(&s.a.0, &s.a.2, "DEV-A", G2_NOW + 30).unwrap();
+    s.edit(&s.b.0, 7200, G2_NOW + 60);
+    s.b_to_a(G2_NOW + 60);
+    assert_eq!(s.quota(&s.a.0), Some(600));
+}
+
+#[test]
+fn gsync2_family_change_after_future_dated_one_reaches_other_guardian() {
+    use crate::sync::family_sync::{create_person_synced, rename_person_synced};
+    let (ka, kb, kc) = (DeviceKeys::generate().unwrap(), DeviceKeys::generate().unwrap(), DeviceKeys::generate().unwrap());
+    let (a, pa) = open_m2_db("DEV-A", "PARENTAL", "PARENT");
+    let (b, pb) = open_m2_db("DEV-B", "PARENTAL", "PARENT");
+    for (conn, peer, k) in [(&a, "DEV-B", &kb), (&b, "DEV-A", &ka)] {
+        crate::sync::people::ensure_schema(conn).unwrap();
+        register_paired_device(conn, peer, peer, "PARENT", &k.public_keys(), 1).unwrap();
+        register_paired_device(conn, "DEV-C", "C", "CHILD", &kc.public_keys(), 1).unwrap();
+    }
+    let future = G2_NOW + G2_YEAR;
+    let id = create_person_synced(&a, &ka, "Ana", "DEPENDENTE", future).unwrap();
+    crate::sync::family_sync::emit_member_joined(&a, &ka, "DEV-C", future).unwrap();
+    sync_step(&a, &ka, "DEV-A", &b, G2_NOW);
+    let name = || b.query_row("SELECT name FROM family_people WHERE person_id = ?1", [&id], |r| r.get::<_, String>(0)).unwrap();
+    assert_eq!(name(), "Ana");
+
+    // Relógio de A acertado: as mudanças seguintes têm de chegar.
+    rename_person_synced(&a, &ka, &id, "Bia", G2_NOW + 60).unwrap();
+    sync_step(&a, &ka, "DEV-A", &b, G2_NOW + 60);
+    assert_eq!(name(), "Bia", "nome novo ignorado pelo outro responsável");
+    let _ = std::fs::remove_file(pa);
+    let _ = std::fs::remove_file(pb);
+}
+
+#[test]
+fn gsync2_future_tamper_event_does_not_silence_later_alerts() {
+    use crate::sync::guardian::forward_local_tamper_events as forward;
+    let keys = DeviceKeys::generate().unwrap();
+    let ev = |at: i64, kind: &str| crate::vault::TamperEvent { at, kind: kind.into(), detail: String::new() };
+    let (c, path) = open_m2_db("DEV-F", "PARENTAL", "CHILD");
+    assert_eq!(forward(&c, &keys, &[ev(G2_NOW - 10, "velho")], G2_NOW).unwrap(), 0, "histórico não vira alerta");
+    // Relógio adiantado: o evento sai com data de daqui a um ano.
+    let mut log = vec![ev(G2_NOW - 10, "velho"), ev(G2_NOW + G2_YEAR, "clock_changed")];
+    assert_eq!(forward(&c, &keys, &log, G2_NOW + 10).unwrap(), 1);
+    assert_eq!(forward(&c, &keys, &log, G2_NOW + 20).unwrap(), 0, "não repete");
+    log.push(ev(G2_NOW + 30, "db_edit"));
+    assert_eq!(forward(&c, &keys, &log, G2_NOW + 40).unwrap(), 1, "alerta seguinte calado pela data no futuro");
+    // Dois eventos no mesmo segundo, em rodadas diferentes.
+    log.push(ev(G2_NOW + 30, "daemon_stopped"));
+    assert_eq!(forward(&c, &keys, &log, G2_NOW + 50).unwrap(), 1, "evento do mesmo segundo perdido");
+    assert_eq!(forward(&c, &keys, &log, G2_NOW + 60).unwrap(), 0);
+
+    // Marca já envenenada por uma versão anterior: volta a funcionar sem repetir o que já saiu.
+    c.execute("DELETE FROM app_config WHERE key LIKE 's4_tamper_forwarded%'", []).unwrap();
+    set_cfg(&c, "s4_tamper_forwarded_until", &(G2_NOW + G2_YEAR).to_string());
+    assert_eq!(forward(&c, &keys, &log, G2_NOW + 70).unwrap(), 0);
+    log.push(ev(G2_NOW + 80, "db_deleted"));
+    assert_eq!(forward(&c, &keys, &log, G2_NOW + 90).unwrap(), 1, "marca antiga no futuro continua calando");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn gsync2_lockouts_set_with_clock_ahead_do_not_last_forever() {
+    use crate::sync::auth::*;
+    let (c, path) = open_m2_db("DEV-F", "PARENTAL", "CHILD");
+    store_guardian_password_hash(&c, &hash_guardian_password("1234").unwrap(), G2_NOW).unwrap();
+    set_cfg(&c, CFG_GPW_LOCKED_UNTIL, &(G2_NOW + G2_YEAR).to_string());
+    let left = guardian_password_lockout_remaining_secs(&c, G2_NOW);
+    assert!((1..=3600).contains(&left), "espera de {left} s");
+    assert!(matches!(check_guardian_password_rate_limited(&c, "1234", G2_NOW + 10), GuardianPasswordCheck::RateLimited { .. }), "voltar o relógio não zera a espera");
+    assert!(matches!(check_guardian_password_rate_limited(&c, "1234", G2_NOW + 3601), GuardianPasswordCheck::Valid));
+
+    set_cfg(&c, "pairing_locked_until_utc", &(G2_NOW + G2_YEAR).to_string());
+    let left = crate::sync::pairing::pairing_lockout_remaining_secs(&c, G2_NOW);
+    assert!((1..=300).contains(&left), "pareamento: espera de {left} s");
+    assert_eq!(crate::sync::pairing::pairing_lockout_remaining_secs(&c, G2_NOW + 301), 0);
+    let _ = std::fs::remove_file(path);
+}
+
+/// O arquivo vem da nuvem: um número absurdo de voltas travaria o app por horas.
+#[test]
+fn gsync2_wrapped_group_key_with_absurd_iterations_is_refused() {
+    use crate::sync::registry::{unwrap_group_key, wrap_group_key_with_iterations};
+    let g = crate::sync::keys::GroupKeyState { group_key: GroupKey::generate().unwrap(), key_epoch: 3 };
+    let wrapped = wrap_group_key_with_iterations(&g, "senha-boa", 5_000_001).unwrap();
+    assert!(matches!(unwrap_group_key(&wrapped, "senha-boa"), Err(SyncError::InvalidPacket(_))));
+}

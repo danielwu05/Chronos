@@ -213,6 +213,9 @@ class AndroidEnforcementService {
     int totalSeconds,
     DateTime startedAt,
   })? _activeBreath;
+
+  /// Set while the device is locked: the breath countdown stands still.
+  DateTime? _breathPausedAt;
   String? _lastSyncedDnsKey;
   String? _lastSyncedAdultListKey;
   bool _promptedVpnThisSession = false;
@@ -660,6 +663,10 @@ class AndroidEnforcementService {
         allowedSet.addAll(
           af.allowlist.map((d) => AdultDomainList.normalizeHost(d)).where((d) => d.isNotEmpty),
         );
+        // The exceptions belong to the +18 filter: they must not release a site blocked by a rule
+        // (the VPN checks the allowed list first).
+        final ruleBlocked = allBlocked.toList();
+        allowedSet.removeWhere((a) => ruleBlocked.any((r) => a == r || a.endsWith('.$r')));
         await _platform.setDnsAllowedDomains(allowedSet.toList());
 
         if (af.dnsProtection) {
@@ -965,8 +972,35 @@ class AndroidEnforcementService {
 
   void _clearActiveBreath() {
     _activeBreath = null;
+    _breathPausedAt = null;
     _breathTimer?.cancel();
     _breathTimer = null;
+  }
+
+  /// Waiting with the screen off or locked is not breathing. Returns `true` while paused;
+  /// on return, moves the start forward by the time spent locked.
+  Future<bool> _syncBreathPause() async {
+    final inUse = await _platform.isScreenInUse();
+    final active = _activeBreath;
+    if (active == null) return false;
+    if (!inUse) {
+      _breathPausedAt ??= _now();
+      return true;
+    }
+    final pausedAt = _breathPausedAt;
+    if (pausedAt != null) {
+      _breathPausedAt = null;
+      _activeBreath = (
+        entityId: active.entityId,
+        identity: active.identity,
+        displayName: active.displayName,
+        packageName: active.packageName,
+        isSite: active.isSite,
+        totalSeconds: active.totalSeconds,
+        startedAt: active.startedAt.add(_now().difference(pausedAt)),
+      );
+    }
+    return false;
   }
 
   void _startBreathTimer() {
@@ -978,6 +1012,7 @@ class AndroidEnforcementService {
   }
 
   Future<void> _tickActiveBreath() async {
+    if (await _syncBreathPause()) return;
     final active = _activeBreath;
     if (active == null || !_running) {
       _breathTimer?.cancel();
@@ -1075,8 +1110,9 @@ class AndroidEnforcementService {
       unawaited(_startBreathFn(entityId));
       _startBreathTimer();
     }
+    final paused = await _syncBreathPause();
     final active = _activeBreath!;
-    final elapsed = now.difference(active.startedAt).inSeconds;
+    final elapsed = (paused ? _breathPausedAt! : now).difference(active.startedAt).inSeconds;
     final remaining = active.totalSeconds - elapsed;
     if (remaining <= 0) {
       debugPrint(
@@ -1328,11 +1364,18 @@ class AndroidEnforcementService {
     await _checkPomodoroTransitions();
     await _recordVisibleWindows();
 
+    // The foreground app stays the same with the screen off or locked: that is not usage.
+    final screenInUse = await _platform.isScreenInUse();
+    if (!screenInUse) {
+      _lastTickSec = null;
+      _lastSiteTickSec = null;
+    }
+
     final pkg = _currentPackageName;
     if (pkg != null && pkg.isNotEmpty && pkg != chronosPackageName) {
       final nowSec = _now().millisecondsSinceEpoch ~/ 1000;
 
-      if (!_isCurrentPackageBlocked && _currentHasActiveRule) {
+      if (screenInUse && !_isCurrentPackageBlocked && _currentHasActiveRule) {
         final startSec = _computeTickStartSec(_lastTickSec, nowSec);
         if (startSec != null) {
           _lastTickSec = nowSec;
@@ -1343,7 +1386,8 @@ class AndroidEnforcementService {
       }
 
       final siteHost = _currentSiteHost;
-      if (!_isCurrentPackageBlocked &&
+      if (screenInUse &&
+          !_isCurrentPackageBlocked &&
           !_isCurrentSiteBlocked &&
           _currentSiteHasActiveRule &&
           siteHost != null) {
@@ -2786,6 +2830,8 @@ class AndroidEnforcementService {
       if (!_accessibilityDisableLogged) {
         _accessibilityDisableLogged = true;
         _accessibilityReturnPenaltyPending = true;
+        // Already pending: the Kotlin service (or a previous Dart engine) recorded this event.
+        if (await _platform.isAccessibilityReturnPenaltyPending()) return;
         await _platform.setAccessibilityReturnPenaltyPending(true);
         try {
           await _recordTamperEventFn(
@@ -2815,6 +2861,23 @@ class AndroidEnforcementService {
         } catch (_) {}
       }
     }
+  }
+
+  /// The app or site that was in front when the device was locked is evaluated at once: no
+  /// dismiss cooldown, and the same block is not counted as a new attempt.
+  Future<void> _reblockAfterUnlock() async {
+    final dismissed = _lastDismissedSite;
+    if (dismissed != null && dismissed == _currentSiteHost && _shownBlockIdentity == null) {
+      _shownBlockIdentity = dismissed;
+      _shownBlockIsSite = true;
+      _lastBlockPageHost = dismissed;
+      _lastBlockPageAt = _lastDismissedSiteTime;
+    }
+    _lastDismissedSite = null;
+    _lastDismissedSiteTime = null;
+    final pkg = _currentPackageName;
+    if (pkg == null || isOwnPackage(pkg)) return;
+    await _applyAppDecision(pkg, await _evaluateForeground(pkg));
   }
 
   Future<void> _handleSystemEvent(Map<String, dynamic> event) async {
@@ -2882,6 +2945,13 @@ class AndroidEnforcementService {
         break;
       case 'accessibility_changed':
         await _checkAccessibilityAntiCheat();
+        break;
+      case 'screen_locked':
+        if (_activeBreath != null) _breathPausedAt ??= _now();
+        break;
+      case 'screen_unlocked':
+        await _syncBreathPause();
+        await _reblockAfterUnlock();
         break;
       case 'overlay_dismissed':
         if (_activeBreath != null) {

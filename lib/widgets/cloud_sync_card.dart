@@ -22,10 +22,14 @@ class CloudSyncCard extends StatefulWidget {
   final Future<ActionFeedback> Function()? syncNowFn;
   final Future<bool> Function(String url)? openUrlFn;
 
+  /// Mudou → relê o estado (o motivo que trava o Desconectar vem do núcleo).
+  final bool antiCheatActive;
+
   const CloudSyncCard({
     super.key,
     this.forceExpanded = false,
     this.initiallyExpanded = false,
+    this.antiCheatActive = false,
     this.getStatusFn,
     this.connectWebdavFn,
     this.oauthBeginFn,
@@ -52,6 +56,12 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
   void initState() {
     super.initState();
     _refresh();
+  }
+
+  @override
+  void didUpdateWidget(CloudSyncCard old) {
+    super.didUpdateWidget(old);
+    if (old.antiCheatActive != widget.antiCheatActive) _refresh();
   }
 
   @override

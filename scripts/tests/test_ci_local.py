@@ -1,6 +1,7 @@
 """Tests for scripts/ci_local.py (runs release.yml locally). Run: python3 -m unittest scripts/tests/test_ci_local.py"""
 import pathlib
 import sys
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -73,16 +74,42 @@ class Plan(unittest.TestCase):
     def test_tests_builds_and_tag_only_steps_run(self):
         want = {
             "linux-x64": ["Rust tests", "Flutter tests", "Build Linux bundle", "Build signed Chrome extension CRX",
-                          "Package, manifest and signature"],
+                          "Package Linux bundle"],
             "windows-x64": ["Rust tests", "Build Windows bundle", "Build chronos_guard_win.exe",
                             "Stage guard binary and build Inno Setup installer", "Package zip artifact"],
             "android": ["Require Android signing secrets on release tag", "Prepare Android keystore",
                         "Build and verify Android APK"],
+            "publish": ["Release notes", "Manifest and signature"],
         }
         for job, names in want.items():
             plan = self.plan(job)
             for n in names:
                 self.assertEqual(plan[n]["action"], "run", f"{job}: {n}")
+
+    def test_jobs_match_and_publish_is_last(self):
+        self.assertEqual(set(self.wf["jobs"]), set(ci.JOBS))
+        self.assertEqual(ci.JOBS[-1], "publish")
+        self.assertEqual(self.plan("publish")["Publish GitHub release"]["action"], "skip")
+
+    def test_needs_results_feed_the_conditions(self):
+        results = {"linux-x64": [("ok", "a", 0)], "windows-x64": [("ok", "a", 0), ("FALHA", "b", 0)]}
+        self.assertEqual(ci.job_results(results), {
+            "needs.linux-x64.result": "success", "needs.windows-x64.result": "failure", "needs.android.result": "skipped"})
+
+    def test_artifacts_go_from_one_job_to_the_other(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            box = ci.Host.__new__(ci.Host)
+            box.ws = t / "a"
+            (box.ws / "dist").mkdir(parents=True)
+            (box.ws / "dist/x-1.tar.gz").write_text("pkg")
+            self.assertTrue(box.collect("dist/y-*", t / "art/y"))
+            self.assertFalse(box.collect("dist/x-*.tar.gz", t / "art/x"))
+            box.ws = t / "b"
+            box.provide(t / "art/x", "dist")
+            self.assertEqual((t / "b/dist/x-1.tar.gz").read_text(), "pkg")
+            with self.assertRaises(ci.CiError):
+                box.provide(t / "art/y", "dist")
 
     def test_unknown_action_is_an_error(self):
         wf = {"jobs": {"linux-x64": {"runs-on": "x", "steps": [{"uses": "foo/bar@v1"}]}}}

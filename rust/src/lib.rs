@@ -13,13 +13,14 @@ pub mod engine;
 pub mod filter_guard;
 pub mod reminders;
 pub mod rules_snapshot;
+pub mod guardian_release;
 pub mod rules_vault;
 #[cfg(target_os = "linux")]
 pub mod firefox_updates;
 pub mod grayscale;
 pub mod holidays;
 pub mod i18n;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod launchers;
 pub mod local_api;
 pub mod locked_tz;
@@ -52,7 +53,7 @@ pub mod firefox_updates {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub mod launchers {
     pub struct InstalledGame {
         pub id: String,

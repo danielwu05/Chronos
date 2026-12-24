@@ -1,8 +1,11 @@
 // Chronos Focus Engine - Background Script (Firefox MV2, v1.1.0)
-const CHRONOS_SERVER_CANDIDATES = ["http://127.0.0.1:4545", "http://127.0.0.1:5545"];
-let CHRONOS_SERVER_URL = CHRONOS_SERVER_CANDIDATES[0];
+// Only the installed app, never the dev one. scripts/dev.sh --browser makes the dev copy of this
+// extension by rewriting this address.
+const CHRONOS_SERVER_URL = "http://127.0.0.1:4545";
 const SYNC_BASE_INTERVAL_MS = 1500;
 const SYNC_MAX_INTERVAL_MS = 15000;
+// App down: a short ceiling, so blocking is back within 5 s of the app returning.
+const SYNC_OFFLINE_MAX_MS = 3000;
 const SYNC_TIMEOUT_MS = 5000;
 let syncInFlightPromise = null;
 let syncPending = false;
@@ -270,17 +273,10 @@ function broadcastFocusFilters(filters) {
   } catch (_) {}
 }
 
-function setActiveServerUrl(nextUrl) {
-  if (!CHRONOS_SERVER_CANDIDATES.includes(nextUrl) || CHRONOS_SERVER_URL === nextUrl) return;
-  CHRONOS_SERVER_URL = nextUrl;
-  try {
-    chrome.storage.local.set({ chronosServerUrl: nextUrl });
-  } catch (_) {}
-}
-
 const NAV_TIMELINE_MAX_BUFFER = 200;
 const NAV_TIMELINE_BATCH_SIZE = 25;
 const NAV_TIMELINE_FLUSH_MS = 250;
+const NAV_TIMELINE_RETRY_MAX_MS = 4000;
 const NAV_TIMELINE_DEBUG_MAX = 100;
 const NAV_TIMELINE_DEBUG_WRITE_MS = 1000;
 let navTimelineSeq = 0;
@@ -288,6 +284,7 @@ let navTimelineBuffer = [];
 let navTimelineFlushTimer = null;
 let navTimelineMicrotaskScheduled = false;
 let navTimelineFlushing = false;
+let navTimelineRetryMs = 0; // > 0 after a failed send: only the timer sends, ever more slowly
 let navTimelineDisabledUntil = 0;
 let navTimelineDebugBuffer = [];
 let navTimelineDebugLastWriteAt = 0;
@@ -377,7 +374,7 @@ function getOrCreateNavContext(tabId, url, source) {
 
 function scheduleNavTimelineFlush(deferTimerOnly = false) {
   if (Date.now() < navTimelineDisabledUntil) return;
-  if (!deferTimerOnly && !navTimelineMicrotaskScheduled) {
+  if (!deferTimerOnly && !navTimelineRetryMs && !navTimelineMicrotaskScheduled) {
     navTimelineMicrotaskScheduled = true;
     Promise.resolve().then(() => {
       navTimelineMicrotaskScheduled = false;
@@ -388,7 +385,7 @@ function scheduleNavTimelineFlush(deferTimerOnly = false) {
     navTimelineFlushTimer = setTimeout(() => {
       navTimelineFlushTimer = null;
       flushNavTimeline();
-    }, NAV_TIMELINE_FLUSH_MS);
+    }, navTimelineRetryMs || NAV_TIMELINE_FLUSH_MS);
   }
 }
 
@@ -417,7 +414,7 @@ function recordNavTimelineEvent(eventName, navCtx, extra = {}) {
     navTimelineDebugBuffer.splice(0, navTimelineDebugBuffer.length - NAV_TIMELINE_DEBUG_MAX);
   }
   scheduleNavTimelineDebugWrite();
-  if (navTimelineBuffer.length >= NAV_TIMELINE_BATCH_SIZE) {
+  if (navTimelineBuffer.length >= NAV_TIMELINE_BATCH_SIZE && !navTimelineRetryMs) {
     flushNavTimeline();
   } else {
     scheduleNavTimelineFlush();
@@ -445,6 +442,7 @@ async function flushNavTimeline() {
       keepalive: true,
       skipTimeline: true,
     });
+    navTimelineRetryMs = 0;
     if (resp && resp.status === 404) {
       navTimelineDisabledUntil = Date.now() + 60000;
     }
@@ -459,6 +457,7 @@ async function flushNavTimeline() {
     } catch (_) {}
   } catch (err) {
     hadError = true;
+    navTimelineRetryMs = Math.min(NAV_TIMELINE_RETRY_MAX_MS, navTimelineRetryMs * 2 || NAV_TIMELINE_FLUSH_MS);
     try {
       chrome.storage.local.set({
         navTimelineLastFlush: {
@@ -479,17 +478,6 @@ async function flushNavTimeline() {
   }
 }
 
-function replaceServerOrigin(url, targetOrigin) {
-  if (typeof url !== "string") return url;
-  for (const origin of CHRONOS_SERVER_CANDIDATES) {
-    if (url.startsWith(origin)) {
-      return targetOrigin + url.slice(origin.length);
-    }
-  }
-  if (url.startsWith("/")) return targetOrigin + url;
-  return url;
-}
-
 async function chronosFetch(url, options = {}) {
   if (!isStorageHydrated) {
     await storageHydrated;
@@ -505,109 +493,46 @@ async function chronosFetch(url, options = {}) {
   const navCtx = options.navCtx || null;
   const shouldLogTimeline =
     !options.skipTimeline && (!!navCtx || String(url || "").includes("/api/check"));
-  const primaryOrigin = CHRONOS_SERVER_URL;
-  const primaryUrl = replaceServerOrigin(url, primaryOrigin);
   const fetchStart = Date.now();
   if (shouldLogTimeline) {
     recordNavTimelineEvent("chronosFetch_start", navCtx, {
-      requestUrl: primaryUrl,
-      port: portFromOriginOrUrl(primaryOrigin),
+      requestUrl: url,
+      port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
     });
   }
 
   let resp;
-  let finalErr = null;
-  const primaryAttemptStart = Date.now();
   try {
-    resp = await fetch(primaryUrl, fetchOpts);
+    resp = await fetch(url, fetchOpts);
     if (shouldLogTimeline) {
       recordNavTimelineEvent("chronosFetch_attempt", navCtx, {
-        port: portFromOriginOrUrl(primaryOrigin),
+        port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
         ok: !!(resp && resp.ok),
         status: resp ? resp.status : null,
-        durationMs: Date.now() - primaryAttemptStart,
+        durationMs: Date.now() - fetchStart,
         error: null,
       });
     }
-  } catch (primaryErr) {
-    finalErr = primaryErr;
+  } catch (err) {
     if (shouldLogTimeline || !options.skipTimeline) {
       recordNavTimelineEvent("chronosFetch_attempt", navCtx, {
-        port: portFromOriginOrUrl(primaryOrigin),
+        port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
         ok: false,
         status: null,
-        durationMs: Date.now() - primaryAttemptStart,
-        error: String((primaryErr && primaryErr.message) || primaryErr),
+        durationMs: Date.now() - fetchStart,
+        error: String((err && err.message) || err),
       });
     }
-    if (options.signal && options.signal.aborted) {
-      if (shouldLogTimeline) {
-        recordNavTimelineEvent("chronosFetch_end", navCtx, {
-          port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
-          ok: false,
-          status: null,
-          durationMs: Date.now() - fetchStart,
-          error: String((primaryErr && primaryErr.message) || primaryErr),
-        });
-      }
-      throw primaryErr;
+    if (shouldLogTimeline) {
+      recordNavTimelineEvent("chronosFetch_end", navCtx, {
+        port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
+        ok: false,
+        status: null,
+        durationMs: Date.now() - fetchStart,
+        error: String((err && err.message) || err),
+      });
     }
-    const fallbacks = CHRONOS_SERVER_CANDIDATES.filter((c) => c !== primaryOrigin);
-    let lastErr = primaryErr;
-    for (const candidate of fallbacks) {
-      if (options.signal && options.signal.aborted) {
-        if (shouldLogTimeline) {
-          recordNavTimelineEvent("chronosFetch_end", navCtx, {
-            port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
-            ok: false,
-            status: null,
-            durationMs: Date.now() - fetchStart,
-            error: String((lastErr && lastErr.message) || lastErr),
-          });
-        }
-        throw lastErr;
-      }
-      const candStart = Date.now();
-      try {
-        resp = await fetch(replaceServerOrigin(url, candidate), fetchOpts);
-        if (shouldLogTimeline || !options.skipTimeline) {
-          recordNavTimelineEvent("chronosFetch_attempt", navCtx, {
-            port: portFromOriginOrUrl(candidate),
-            ok: !!(resp && resp.ok),
-            status: resp ? resp.status : null,
-            durationMs: Date.now() - candStart,
-            error: null,
-          });
-        }
-        setActiveServerUrl(candidate);
-        finalErr = null;
-        break;
-      } catch (err) {
-        lastErr = err;
-        finalErr = err;
-        if (shouldLogTimeline || !options.skipTimeline) {
-          recordNavTimelineEvent("chronosFetch_attempt", navCtx, {
-            port: portFromOriginOrUrl(candidate),
-            ok: false,
-            status: null,
-            durationMs: Date.now() - candStart,
-            error: String((err && err.message) || err),
-          });
-        }
-      }
-    }
-    if (!resp) {
-      if (shouldLogTimeline) {
-        recordNavTimelineEvent("chronosFetch_end", navCtx, {
-          port: portFromOriginOrUrl(CHRONOS_SERVER_URL),
-          ok: false,
-          status: null,
-          durationMs: Date.now() - fetchStart,
-          error: String((lastErr && lastErr.message) || lastErr),
-        });
-      }
-      throw lastErr;
-    }
+    throw err;
   }
 
   if (shouldLogTimeline) {
@@ -616,7 +541,7 @@ async function chronosFetch(url, options = {}) {
       ok: !!(resp && resp.ok),
       status: resp ? resp.status : null,
       durationMs: Date.now() - fetchStart,
-      error: finalErr ? String((finalErr && finalErr.message) || finalErr) : null,
+      error: null,
     });
   }
 
@@ -669,13 +594,16 @@ chrome.storage.local.get(
     "filterRevision",
     "antiCheatActive",
     "antiCheatMode",
+    "adultFilter",
     "chronosServerUrl",
     "navTimelineDebug",
   ],
   (result) => {
-    if (result && typeof result.chronosServerUrl === "string" && CHRONOS_SERVER_CANDIDATES.includes(result.chronosServerUrl)) {
-      CHRONOS_SERVER_URL = result.chronosServerUrl;
-      writeNavTimelineBoot();
+    if (result && result.chronosServerUrl !== undefined) {
+      // Old versions remembered a port here and could stay on the dev app.
+      try {
+        chrome.storage.local.remove(["chronosServerUrl"]);
+      } catch (_) {}
     }
     if (result && Array.isArray(result.navTimelineDebug)) {
       navTimelineDebugBuffer = result.navTimelineDebug
@@ -707,6 +635,9 @@ chrome.storage.local.get(
     }
     if (result && typeof result.antiCheatMode === "string") {
       antiCheatMode = result.antiCheatMode;
+    }
+    if (result && result.adultFilter && typeof result.adultFilter === "object") {
+      cachedAdultFilter = result.adultFilter;
     }
     isStorageHydrated = true;
     if (storageHydratedResolve) storageHydratedResolve();
@@ -902,6 +833,7 @@ function handleSseEventBlock(rawBlock) {
       }
       if (data.adultFilter !== undefined) {
         cachedAdultFilter = data.adultFilter;
+        chrome.storage.local.set({ adultFilter: cachedAdultFilter });
         syncYoutubeRestrictRule(Boolean(cachedAdultFilter && cachedAdultFilter.safeSearch));
       }
       cachedQuotaNotice = data.quotaNotice || null;
@@ -1057,6 +989,20 @@ function syncWithChronos() {
   return syncInFlightPromise;
 }
 
+// Grace windows granted here, by order. A /api/status asked before "Open" and answered after it
+// still says "needs breath" and would send the tab that has just opened back to the breath page.
+const breathGrants = new Map();
+let breathGrantSeq = 0;
+
+function keepNewerBreathGrants(sites, seqAtRequest) {
+  return sites.map((s) => {
+    const grant = s && breathGrants.get(s.entityId);
+    return grant && grant.seq > seqAtRequest
+      ? Object.assign({}, s, { breathGraceUntil: grant.graceUntil })
+      : s;
+  });
+}
+
 async function performSyncWithChronos() {
   await storageHydrated;
   if (!sseRunning && !sseReconnectTimer) {
@@ -1094,14 +1040,23 @@ async function performSyncWithChronos() {
 
     let resp;
     const syncStartMs = Date.now();
+    const grantSeqAtRequest = breathGrantSeq;
+    let refused = false;
     try {
       resp = await chronosFetch(statusUrl, {
         signal: controller.signal,
       });
+    } catch (err) {
+      refused = !controller.signal.aborted;
+      throw err;
     } finally {
       clearTimeout(timeoutId);
       const elapsedMs = Date.now() - syncStartMs;
-      if (elapsedMs > SYNC_BASE_INTERVAL_MS) {
+      if (refused) {
+        syncIntervalMs = isConnected
+          ? SYNC_BASE_INTERVAL_MS
+          : Math.min(SYNC_OFFLINE_MAX_MS, syncIntervalMs * 2);
+      } else if (elapsedMs > SYNC_BASE_INTERVAL_MS) {
         syncIntervalMs = Math.min(SYNC_MAX_INTERVAL_MS, syncIntervalMs * 2);
       } else {
         syncIntervalMs = SYNC_BASE_INTERVAL_MS;
@@ -1110,7 +1065,7 @@ async function performSyncWithChronos() {
 
     if (resp.ok) {
       const data = await resp.json();
-      cachedSites = data.sites || [];
+      cachedSites = keepNewerBreathGrants(data.sites || [], grantSeqAtRequest);
       antiCheatActive = data.antiCheatActive === true;
       antiCheatMode =
         typeof data.antiCheatMode === "string"
@@ -1148,6 +1103,7 @@ async function performSyncWithChronos() {
         antiCheatActive,
         antiCheatMode,
         focusFilters: cachedFocusFilters,
+        adultFilter: cachedAdultFilter,
         tagDisplayMap: cachedTagDisplayMap,
         primaryLanguage: cachedPrimaryLanguage,
         filterRevision,
@@ -1159,11 +1115,12 @@ async function performSyncWithChronos() {
       updateBadge();
     }
   } catch (err) {
+    const wasConnected = isConnected;
     isConnected = false;
     if (!cachedFocusFilters) {
       cachedFocusFilters = { ...DEFAULT_FOCUS_FILTERS };
     }
-    chrome.storage.local.set({ isConnected: false });
+    if (wasConnected) chrome.storage.local.set({ isConnected: false });
     updateBadge();
   }
 }
@@ -1247,30 +1204,69 @@ function matchAnyRule(urlStr, titleStr = "") {
 
     if (host === "127.0.0.1" || host === "localhost") return null;
 
-    for (const site of cachedSites) {
-      const patterns = extractSitePatterns(site);
-      if (patterns.length === 0) continue;
-
-      for (const pat of patterns) {
-        if (matchesSiteOrKeyword(pat, parsed, urlStr, titleStr)) {
-          return site;
-        }
-      }
-    }
+    return pickRule(
+      cachedSites.filter((site) =>
+        extractSitePatterns(site).some((pat) => matchesSiteOrKeyword(pat, parsed, urlStr, titleStr))
+      )
+    );
   } catch (_) {}
 
   return null;
 }
 
-function matchBlockedRule(urlStr, titleStr = "") {
-  if (isChronosOwnUrl(urlStr)) return null;
-  const matched = matchAnyRule(urlStr, titleStr);
-  if (!matched) return null;
+// The server decides: a rule outside its active days (or whitelisted as a whole) comes with
+// isBlocked=false even with no time left. remainingSeconds only matters without isBlocked.
+function isRuleBlocked(rule) {
+  if (typeof rule.isBlocked === "boolean") return rule.isBlocked;
+  return rule.remainingSeconds !== undefined && rule.remainingSeconds <= 0;
+}
 
-  const isBlocked =
-    matched.isBlocked ||
-    (matched.remainingSeconds !== undefined && matched.remainingSeconds <= 0);
-  return isBlocked ? matched : null;
+// Several rules for the same site, same order as the server (_findMatchedSiteRule): blocked;
+// asking for a breath (not in its grace window); least time left. A rule that is idle today
+// (0 s, not blocked) only counts alone. Tie: the first one.
+function pickRule(rules) {
+  const left = (r) => (typeof r.remainingSeconds === "number" ? r.remainingSeconds : Infinity);
+  const rank = (r) => (isRuleBlocked(r) ? 0 : left(r) <= 0 ? 3 : needsBreath(r) ? 1 : 2);
+  let best = null;
+  for (const r of rules) {
+    const order = best ? rank(r) - rank(best) : -1;
+    if (order < 0 || (order === 0 && left(r) < left(best))) best = r;
+  }
+  return best;
+}
+
+function needsBreath(rule) {
+  if (!rule.requiresBreath || Number(rule.breathSeconds || 0) <= 0) return false;
+  return !(Number(rule.breathGraceUntil || 0) > Math.floor(Date.now() / 1000));
+}
+
+// URLs the server said are whitelisted (url -> last confirmation). /api/status carries only
+// the rules, so without this the cached rule keeps blocking a site the user has allowed.
+// Every entry comes from /api/check; open tabs are asked again by the poll.
+const whitelistedUrls = new Map();
+const WHITELIST_RECHECK_MS = 5000;
+
+function rememberWhitelistVerdict(tabId, urlStr, whitelisted) {
+  whitelistedUrls.delete(urlStr);
+  if (!whitelisted) return;
+  whitelistedUrls.set(urlStr, Date.now());
+  if (whitelistedUrls.size > 300) whitelistedUrls.delete(whitelistedUrls.keys().next().value);
+  // The cached rule may have sent this tab to /blocked (or breath) before the answer arrived.
+  getTabStateForCheck(tabId).then((tab) => {
+    const current = (tab && (tab.pendingUrl || tab.url)) || "";
+    if (getChronosPageTargetUrl(current) !== urlStr) return;
+    if (/[?&]entity=(?:adult_filter|launcher_filter|filter_guard)(?:&|$)/.test(current)) return;
+    try {
+      const p = chrome.tabs.update(tabId, { url: urlStr });
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (_) {}
+  });
+}
+
+function matchBlockedRule(urlStr, titleStr = "") {
+  if (isChronosOwnUrl(urlStr) || whitelistedUrls.has(urlStr)) return null;
+  const matched = matchAnyRule(urlStr, titleStr);
+  return matched && isRuleBlocked(matched) ? matched : null;
 }
 
 function isExtensionBreathUrl(urlStr) {
@@ -1286,20 +1282,9 @@ function isExtensionBreathUrl(urlStr) {
 }
 
 function matchBreathRule(urlStr, titleStr = "") {
-  if (!urlStr || isChronosOwnUrl(urlStr)) return null;
+  if (!urlStr || isChronosOwnUrl(urlStr) || whitelistedUrls.has(urlStr)) return null;
   const matched = matchAnyRule(urlStr, titleStr);
-  if (!matched) return null;
-  const isBlocked =
-    matched.isBlocked ||
-    (matched.remainingSeconds !== undefined && matched.remainingSeconds <= 0);
-  if (isBlocked) return null;
-  const secs = Number(matched.breathSeconds || 0);
-  if (secs <= 0 || !matched.requiresBreath) return null;
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (matched.breathGraceUntil && nowSec < Number(matched.breathGraceUntil)) {
-    return null;
-  }
-  return matched;
+  return matched && !isRuleBlocked(matched) && needsBreath(matched) ? matched : null;
 }
 
 function buildBreathPageUrl(originalUrl, matchedRule) {
@@ -1342,16 +1327,12 @@ function updateBadge() {
     const currentTab = tabs[0];
     const matched = matchAnyRule(currentTab.url, currentTab.title);
 
-    if (!matched) {
+    if (!matched || whitelistedUrls.has(currentTab.url)) {
       browserAction.setBadgeText({ text: "" });
       return;
     }
 
-    const isBlocked =
-      matched.isBlocked ||
-      (matched.remainingSeconds !== undefined && matched.remainingSeconds <= 0);
-
-    if (isBlocked) {
+    if (isRuleBlocked(matched)) {
       browserAction.setBadgeText({ text: "BLOQ" });
       if (browserAction.setBadgeBackgroundColor) {
         browserAction.setBadgeBackgroundColor({ color: "#E53935" });
@@ -1523,14 +1504,17 @@ function checkLauncherNavigationRedirect(tabId, urlStr, pathPrefix = "unknown", 
         .then((resData) => {
           const hit = resData && Array.isArray(resData.results) ? resData.results[0] : null;
           if (hit && hit.blocked) {
-            redirectToLauncherBlockPage(
-              tabId,
-              urlStr,
-              hit.title || info.title || host,
-              hit.reason || "Filtro de launcher ativo",
-              `${pathPrefix}:launcher_filter_async`,
-              navCtx
-            );
+            // The lookup may take seconds: only block if the tab is still on that page.
+            withTabOnExpectedUrl(tabId, urlStr, () => {
+              redirectToLauncherBlockPage(
+                tabId,
+                urlStr,
+                hit.title || info.title || host,
+                hit.reason || "Filtro de launcher ativo",
+                `${pathPrefix}:launcher_filter_async`,
+                navCtx
+              );
+            }, navCtx);
           }
         })
         .catch(() => {})
@@ -1573,6 +1557,14 @@ function checkOpenTabsAgainstBlockedRules() {
       if (!tab.url || !tab.id) continue;
       if (isChronosOwnUrl(tab.url)) continue;
       if (maybeBlockProtectedBrowserPage(tab.id, tab.url)) continue;
+      const allowedAt = whitelistedUrls.get(tab.url);
+      if (
+        allowedAt !== undefined &&
+        Date.now() - allowedAt >= WHITELIST_RECHECK_MS &&
+        matchAnyRule(tab.url, tab.title)
+      ) {
+        requestServerCheck(tab.id, tab.url, { title: tab.title || "", source: "poll_whitelist" });
+      }
 
       const matched = matchBlockedRule(tab.url, tab.title);
       if (matched) {
@@ -1864,6 +1856,7 @@ function applyServerVerdict(tabId, urlStr, data, source = "verdict", navCtx = nu
   if (!urlStr || isChronosOwnUrl(urlStr)) {
     return false;
   }
+  rememberWhitelistVerdict(tabId, urlStr, data.whitelisted === true);
   if (data.whitelisted === true) return false;
 
   const ctx = navCtx || getOrCreateNavContext(tabId, urlStr, source);
@@ -2044,19 +2037,19 @@ function computeSafeSearchRedirect(urlStr) {
   } catch (_) {
     return null;
   }
-  const host = (u.hostname || "").toLowerCase().replace(/^www\./, "");
+  const host = (u.hostname || "").toLowerCase().replace(/^www\./, "").replace(/\.+$/, "");
   let param = "";
   let val = "";
-  if ((host.startsWith("google.") || host.includes(".google.")) && u.pathname.includes("/search")) {
+  if (/(?:^|\.)google\.(?:com?\.)?[a-z]{2,3}$/.test(host) && u.pathname.includes("/search")) {
     param = "safe";
     val = "active";
-  } else if (host.endsWith("bing.com") && u.pathname.includes("/search")) {
+  } else if (hostMatchesDomain(host, "bing.com") && u.pathname.includes("/search")) {
     param = "adlt";
     val = "strict";
-  } else if (host.endsWith("duckduckgo.com") && (u.search.includes("q=") || u.pathname.includes("/html"))) {
+  } else if (hostMatchesDomain(host, "duckduckgo.com") && (u.search.includes("q=") || u.pathname.includes("/html"))) {
     param = "kp";
     val = "1";
-  } else if (host.endsWith("yahoo.com") && u.pathname.includes("/search")) {
+  } else if (hostMatchesDomain(host, "yahoo.com") && u.pathname.includes("/search")) {
     param = "vm";
     val = "r";
   } else {
@@ -2513,10 +2506,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const anyRule = matchAnyRule(msg.url, msg.title);
       const blockedRule = matchBlockedRule(msg.url, msg.title);
       const breathRule = !blockedRule ? matchBreathRule(msg.url, msg.title) : null;
+      if (breathRule && sender && sender.tab) {
+        // Only the extension may open breath.html: when the page navigates there itself the
+        // browser shows chrome-extension://invalid (it is not web accessible, on purpose).
+        const tabId = sender.tab.id;
+        const ctx = getOrCreateNavContext(tabId, msg.url, "content_breath");
+        withTabOnExpectedUrl(tabId, msg.url, () => {
+          redirectToBreathPage(tabId, msg.url, breathRule, "content:cache_breath", ctx);
+        }, ctx);
+      }
       sendResponse({
         blocked: !!blockedRule,
         requiresBreath: !!breathRule,
-        breathUrl: breathRule ? buildBreathPageUrl(msg.url, breathRule) : null,
         rule: blockedRule || anyRule,
         matched: !!anyRule,
         focusFilters: cachedFocusFilters || DEFAULT_FOCUS_FILTERS,
@@ -2548,6 +2549,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   } else if (msg.type === "CHRONOS_BREATH_COMPLETE") {
     const entityId = String(msg.entityId || "").trim();
     const entity = String(msg.entity || entityId).trim();
+    // Second tab of the same rule: the first one already earned the grace window (the server
+    // closes the breath when it grants it, so asking again would fail).
+    const opened = (cachedSites || []).find((s) => s && s.entityId === entityId);
+    const activeGrace = Number((opened && opened.breathGraceUntil) || 0);
+    if (activeGrace > Math.floor(Date.now() / 1000)) {
+      sendResponse({ success: true, graceUntil: activeGrace });
+      return false;
+    }
     chronosFetch(`${CHRONOS_SERVER_URL}/api/breath/complete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2560,6 +2569,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
         const graceUntil = Number(data.graceUntil);
+        breathGrantSeq += 1;
+        breathGrants.set(entityId, { graceUntil, seq: breathGrantSeq });
         cachedSites = (cachedSites || []).map((s) =>
           s.entityId === entityId
             ? Object.assign({}, s, { breathGraceUntil: graceUntil })

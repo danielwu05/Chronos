@@ -45,6 +45,7 @@ mod win_service {
 
     static STOP_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
     static STATUS_HANDLE_RAW: AtomicIsize = AtomicIsize::new(0);
+    static SERVICE_FAILED: AtomicBool = AtomicBool::new(false);
 
     fn stop_flag() -> &'static Arc<AtomicBool> {
         STOP_FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))
@@ -126,7 +127,8 @@ mod win_service {
                 }
             }
         });
-        let res = run_pipe_server_loop(stop);
+        let res = run_pipe_server_loop(Arc::clone(&stop));
+        stop.store(true, Ordering::SeqCst);
         let _ = ticker.join();
         res
     }
@@ -142,6 +144,7 @@ mod win_service {
         };
         STATUS_HANDLE_RAW.store(handle.0, Ordering::SeqCst);
         stop_flag().store(false, Ordering::SeqCst);
+        SERVICE_FAILED.store(false, Ordering::SeqCst);
         report_service_status(SERVICE_START_PENDING, NO_ERROR.0, 3000);
         report_service_status(SERVICE_RUNNING, NO_ERROR.0, 0);
 
@@ -149,6 +152,7 @@ mod win_service {
             Ok(()) => NO_ERROR.0,
             Err(e) => {
                 eprintln!("chronos-guard pipe server error: {e}");
+                SERVICE_FAILED.store(true, Ordering::SeqCst);
                 1
             }
         };
@@ -184,7 +188,8 @@ mod win_service {
         let cmd = args.get(1).map(String::as_str).unwrap_or("");
         match cmd {
             "" | "--service" => match run_scm_or_console() {
-                Ok(()) => 0,
+                Ok(()) if !SERVICE_FAILED.load(Ordering::SeqCst) => 0,
+                Ok(()) => 1,
                 Err(e) => {
                     eprintln!("chronos-guard: {e}");
                     1

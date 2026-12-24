@@ -189,6 +189,8 @@ pub trait PillFrontend {
     fn tick(&mut self, now: std::time::Instant);
     fn poll_timeout_ms(&self, now: std::time::Instant) -> i32;
     fn take_pending_redraw(&mut self, frame_pending: Option<std::time::Instant>, now: std::time::Instant) -> bool;
+    /// Part of the screen not taken by the taskbar, relative to the screen. Only the default corner respects it.
+    fn set_usable_area(&mut self, _area: ScreenRect) {}
     fn plan_surface(&mut self, output_size: (i32, i32)) -> Option<PillSurfacePlan>;
     fn needs_redraw_pixels(&self, scale: u32) -> bool;
     fn draw(&mut self, buf: &mut [u8], width: u32, height: u32, scale: u32);

@@ -152,6 +152,9 @@ pub enum WireMessage {
         sig_hex: String,
         #[serde(default)]
         reason: Option<String>,
+        /// PB-5: responsável saindo; o filho guarda a prova para o Guard aceitar o Anti-Burla desligado.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<crate::guardian_release::ReleaseProof>,
     },
     UnpairAck,
     PeerLeftParental,
@@ -475,11 +478,7 @@ pub async fn handle_incoming_connection(
         WireMessage::PairInit(req) => {
             // PARENTAL-GROUP-JOIN: grupo e nuvem ANTIGOS, para deixar o convite dos irmãos antes de trocar para os do pai.
             let old_group = GroupKeyState::load_at(&ctx.group_key_path).ok().flatten();
-            let old_backend = ctx
-                .db
-                .with_conn(|conn| {
-                    super::cloud::resolve_cloud_backend_for_mode(conn, &ctx.group_key_path, now_utc)
-                })
+            let old_backend = super::cloud::resolve_cloud_backend(&ctx.db, &ctx.group_key_path, now_utc)
                 .ok()
                 .flatten();
             let resp = ctx.db.with_conn(|conn| {
@@ -509,9 +508,7 @@ pub async fn handle_incoming_connection(
                             }
                         }
                         if let Some(ref account) = req.cloud_account {
-                            let _ = ctx.db.with_conn(|conn| {
-                                super::cloud::save_cloud_account_for_mode(conn, &ctx.group_key_path, account, now_utc)
-                            });
+                            let _ = super::cloud::save_cloud_account(&ctx.db, &ctx.group_key_path, account, now_utc);
                         }
                         ctx.notify_remote_applied();
                     }
@@ -763,9 +760,7 @@ pub async fn handle_incoming_connection(
 
             if applied_anything {
                 // S3-1: conta de nuvem nova do responsável entregue nesta sessão.
-                let _ = ctx.db.with_conn(|conn| {
-                    super::cloud::apply_guardian_account_update(conn, &ctx.group_key_path, now_utc)
-                });
+                let _ = super::cloud::apply_guardian_account(&ctx.db, &ctx.group_key_path, now_utc);
                 ctx.notify_remote_applied();
             }
         }
@@ -774,6 +769,7 @@ pub async fn handle_incoming_connection(
             at_utc,
             sig_hex,
             reason,
+            release,
         } => {
             let res = ctx.db.with_conn(|conn| {
                 let Some(peer) = find_paired_device_by_x25519(conn, &remote_x25519)? else {
@@ -788,23 +784,22 @@ pub async fn handle_incoming_connection(
                 verify_unpair_sig(&peer.ed25519_public, &hh, &sender_device_id, at_utc, &sig_hex)?;
                 if reason.as_deref() == Some("child_left_parental") {
                     let _ = mark_peer_left_parental(conn, &peer.device_id, &ctx.group_key_path)?;
+                } else if peer.role.eq_ignore_ascii_case("PARENT") {
+                    let now = crate::trusted_time::now_secs();
+                    return crate::guardian_release::guardian_left(conn, &peer, &ctx.group_key_path, release.as_ref(), now);
                 } else {
                     let _ = unpair_device_and_rotate(conn, &peer.device_id, &ctx.group_key_path)?;
                 }
-                let local_role = local_device_role(conn);
-                if local_role.eq_ignore_ascii_case("CHILD") {
-                    let _ = conn.execute(
-                        "UPDATE rules SET guardian_managed = 0, origin_device_id = NULL",
-                        [],
-                    );
-                }
-                Ok(())
+                Ok(false)
             });
             match res {
-                Ok(()) => {
+                Ok(released) => {
                     let _ =
                         noise_send_message(&mut stream, &mut transport, &WireMessage::UnpairAck)
                             .await;
+                    if released {
+                        crate::guardian_release::finish_release(&ctx, crate::trusted_time::now_secs());
+                    }
                     ctx.notify_remote_applied();
                 }
                 Err(e) => {
@@ -1359,6 +1354,10 @@ pub async fn unpair_device_over_tcp(
     })?;
 
     let local_keys = ctx.device_keys();
+    let release = peer
+        .role
+        .eq_ignore_ascii_case("CHILD")
+        .then(|| crate::guardian_release::ReleaseProof::sign(&local_keys, &local_id, target_device_id, now_utc));
     let mut notified_peer = false;
     if !peer.revoked {
         if let Some(addr_str) = peer.peer_addr.as_deref() {
@@ -1381,6 +1380,7 @@ pub async fn unpair_device_over_tcp(
                                     at_utc: now_utc,
                                     sig_hex,
                                     reason: None,
+                                    release: release.clone(),
                                 },
                             )
                             .await
@@ -1399,20 +1399,29 @@ pub async fn unpair_device_over_tcp(
         }
     }
 
+    let mut freed = false;
     ctx.db.with_conn(|conn| {
-        let _ = unpair_device_and_rotate(conn, target_device_id, &ctx.group_key_path)?;
-        // M3-5a: filho tirado por um responsável → os outros responsáveis também tiram.
-        if peer.role.eq_ignore_ascii_case("CHILD") {
-            let _ = super::family_sync::emit_member_removed(conn, &local_keys, target_device_id, now_utc);
-        }
-        if local_device_role(conn).eq_ignore_ascii_case("CHILD") {
-            let _ = conn.execute(
-                "UPDATE rules SET guardian_managed = 0, origin_device_id = NULL",
-                [],
-            );
+        if peer.role.eq_ignore_ascii_case("PARENT") {
+            freed = crate::guardian_release::guardian_left(conn, &peer, &ctx.group_key_path, None, now_utc)?;
+        } else {
+            // Outro responsável ainda na família: o filho segue com ele, então ninguém troca a chave do grupo.
+            let other_guardian = local_device_role(conn).eq_ignore_ascii_case("PARENT")
+                && peer.role.eq_ignore_ascii_case("CHILD")
+                && list_paired_devices(conn)?.iter().any(|d| !d.revoked && d.role.eq_ignore_ascii_case("PARENT"));
+            if other_guardian {
+                super::merge::remove_paired_device(conn, target_device_id)?;
+            } else {
+                let _ = unpair_device_and_rotate(conn, target_device_id, &ctx.group_key_path)?;
+            }
         }
         Ok(())
     })?;
+    if let Some(proof) = release.filter(|_| !notified_peer) {
+        crate::guardian_release::publish_to_cloud(ctx, &proof, now_utc).await;
+    }
+    if freed {
+        crate::guardian_release::finish_release(ctx, now_utc);
+    }
     ctx.notify_remote_applied();
     Ok(notified_peer)
 }
@@ -1483,6 +1492,7 @@ pub async fn notify_child_left_parental_over_tcp(
                     at_utc: now_utc,
                     sig_hex,
                     reason: Some("child_left_parental".to_string()),
+                    release: None,
                 },
             )
             .await

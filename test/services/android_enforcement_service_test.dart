@@ -74,6 +74,7 @@ void main() {
   late bool pendingTimeChanged;
   late bool navigateBrowserResult;
   late Object? visibleApps;
+  late Object? screenInUse;
 
   setUp(() {
     PlatformServices.setTestOverride(AndroidPlatformServices());
@@ -89,6 +90,7 @@ void main() {
     pendingTimeChanged = false;
     navigateBrowserResult = false;
     visibleApps = <Map<String, dynamic>>[];
+    screenInUse = true;
     permissionsStatus = <String, bool>{
       'usageStats': true,
       'notifications': true,
@@ -111,6 +113,9 @@ void main() {
         case 'getVisibleApps':
           if (visibleApps is Exception) throw visibleApps as Exception;
           return visibleApps;
+        case 'isScreenInUse':
+          if (screenInUse is Exception) throw screenInUse as Exception;
+          return screenInUse;
         case 'getPermissionsStatus':
           return permissionsStatus;
         case 'openPermissionScreen':
@@ -1914,6 +1919,170 @@ const assert = require("assert");
     await service.stop();
   });
 
+  group('travar e destravar o aparelho', () {
+    test('respiro congela com a tela travada e continua de onde parou', () async {
+      var nowUtc = DateTime.utc(2026, 12, 24, 12);
+      var completed = 0;
+      var started = 0;
+      var gaveUp = 0;
+      void Function()? breathTick;
+      final service = AndroidEnforcementService(
+        platform: AndroidPlatformServices(),
+        tickInterval: const Duration(hours: 1),
+        now: () => nowUtc,
+        breathTimerFactory: (_, onTick) {
+          breathTick = onTick;
+          return Timer(const Duration(hours: 1), () {});
+        },
+        evaluateForegroundFn: (id) async => ForegroundDecisionDto(
+          identity: id,
+          isBlocked: false,
+          isWhitelisted: false,
+          matchedEntityId: 'r_clock',
+          displayName: 'Clock',
+          reason: '',
+          customReason: null,
+          secondsUntilUnlock: null,
+          remainingSeconds: 3600,
+          dailyQuotaSeconds: 3600,
+          consumedSeconds: 0,
+          breathSeconds: 10,
+          requiresBreath: completed == 0,
+          breathGraceUntilUtc: null,
+        ),
+        startBreathFn: (_) async => started++,
+        completeBreathFn: (_, _) async => completed++,
+        giveUpBreathFn: (_, _) async => gaveUp++,
+        startLocalApiServerWithTokenFn: (_) async => true,
+      );
+      addTearDown(service.stop);
+      await service.start();
+      await service.handleForegroundApp('com.google.android.deskclock');
+      nowUtc = nowUtc.add(const Duration(seconds: 4));
+
+      // Trava com 6 s faltando; a CPU dorme e nenhum tick roda na hora.
+      screenInUse = false;
+      systemEventsController.add({'type': 'screen_locked'});
+      await pumpEventQueue();
+      nowUtc = nowUtc.add(const Duration(minutes: 5));
+      breathTick!();
+      await pumpEventQueue();
+      await service.tick();
+      expect(completed, 0, reason: 'esperar com a tela travada não conclui o respiro');
+
+      screenInUse = true;
+      systemEventsController.add({'type': 'screen_unlocked'});
+      await pumpEventQueue();
+      nowUtc = nowUtc.add(const Duration(seconds: 5));
+      breathTick!();
+      await pumpEventQueue();
+      expect(completed, 0);
+      nowUtc = nowUtc.add(const Duration(seconds: 1));
+      breathTick!();
+      await pumpEventQueue();
+      expect(completed, 1);
+      expect(started, 1);
+      expect(gaveUp, 0);
+    });
+
+    test('destravar rebloqueia na hora, sem os 5 s de espera e sem tentativa em dobro', () async {
+      var nowUtc = DateTime.utc(2026, 12, 24, 12);
+      final attempts = <String>[];
+      navigateBrowserResult = false;
+      final service = AndroidEnforcementService(
+        platform: AndroidPlatformServices(),
+        tickInterval: const Duration(hours: 1),
+        now: () => nowUtc,
+        evaluateForegroundFn: (id) async => ForegroundDecisionDto(
+          identity: id,
+          isBlocked: id == 'example.com',
+          isWhitelisted: id != 'example.com',
+          matchedEntityId: id == 'example.com' ? 'rule_example' : null,
+          displayName: id,
+          reason: 'forced',
+          customReason: null,
+          secondsUntilUnlock: null,
+          remainingSeconds: 0,
+          dailyQuotaSeconds: 0,
+          consumedSeconds: 0,
+          breathSeconds: 0,
+          requiresBreath: false,
+          breathGraceUntilUtc: null,
+        ),
+        recordOpenAttemptFn: ({required String entity, required String ruleId, required String kind}) async {
+          attempts.add(entity);
+          return true;
+        },
+        getTodayAttemptsCountFn: (_) async => attempts.length,
+        startLocalApiServerWithTokenFn: (_) async => true,
+      );
+      addTearDown(service.stop);
+      await service.start();
+      await service.handleForegroundApp('com.android.chrome');
+      await service.handleForegroundSite('https://example.com');
+      expect(attempts, ['example.com']);
+
+      for (final navigates in [false, true]) {
+        systemEventsController.add({'type': 'overlay_dismissed', 'packageName': 'com.android.chrome'});
+        systemEventsController.add({'type': 'screen_locked'});
+        await pumpEventQueue();
+        nowUtc = nowUtc.add(const Duration(seconds: 1));
+        navigateBrowserResult = navigates;
+        methodCalls.clear();
+        systemEventsController.add({'type': 'screen_unlocked'});
+        await pumpEventQueue();
+        expect(
+          methodCalls.where((c) => c.method == (navigates ? 'navigateBrowserTo' : 'showBlockScreen')),
+          hasLength(1),
+        );
+        expect(attempts, ['example.com']);
+      }
+    });
+
+    test('bloqueio que venceu com o aparelho travado some ao destravar', () async {
+      var blocked = true;
+      var attempts = 0;
+      final service = AndroidEnforcementService(
+        platform: AndroidPlatformServices(),
+        tickInterval: const Duration(hours: 1),
+        evaluateForegroundFn: (id) async => ForegroundDecisionDto(
+          identity: id,
+          isBlocked: blocked,
+          isWhitelisted: false,
+          matchedEntityId: 'r_clock',
+          displayName: 'Clock',
+          reason: 'forced',
+          customReason: null,
+          secondsUntilUnlock: null,
+          remainingSeconds: 0,
+          dailyQuotaSeconds: 0,
+          consumedSeconds: 0,
+          breathSeconds: 0,
+          requiresBreath: false,
+          breathGraceUntilUtc: null,
+        ),
+        recordOpenAttemptFn: ({required String entity, required String ruleId, required String kind}) async {
+          attempts++;
+          return true;
+        },
+        getTodayAttemptsCountFn: (_) async => attempts,
+        startLocalApiServerWithTokenFn: (_) async => true,
+      );
+      addTearDown(service.stop);
+      await service.start();
+      await service.handleForegroundApp('com.google.android.deskclock');
+      systemEventsController.add({'type': 'screen_locked'});
+      systemEventsController.add({'type': 'screen_unlocked'});
+      await pumpEventQueue();
+      expect(attempts, 1, reason: 'travar e destravar não é tentativa nova');
+      blocked = false;
+      methodCalls.clear();
+      systemEventsController.add({'type': 'screen_unlocked'});
+      await pumpEventQueue();
+      expect(methodCalls.where((c) => c.method == 'hideBlockScreen'), hasLength(1));
+    });
+  });
+
   test('B-2: overlay_dismissed cancela respiro imediatamente e grace externa limpa respiro pendente', () async {
     var breathRequired = true;
     var gaveUpCalls = 0;
@@ -3536,6 +3705,140 @@ const assert = require("assert");
     },
   );
   // ---- VISIBLE-COUNT (EC-U6; gabarito docs/gabarito/visible-count.md 15) ----
+  group('tela apagada ou bloqueada', () {
+    test('app e site em primeiro plano não gastam cota; ao voltar, não cobra o intervalo apagado', () async {
+      var clock = DateTime(2026, 12, 23, 23, 0, 0);
+      final recorded = <String>[];
+      final service = AndroidEnforcementService(
+        platform: AndroidPlatformServices(),
+        now: () => clock,
+        evaluateForegroundFn: (id) async => makeDecision(
+          identity: id,
+          matchedEntityId: 'r_$id',
+          displayName: id,
+          remainingSeconds: 600,
+          dailyQuotaSeconds: 600,
+        ),
+        recordUsageIntervalFn: (identity, startUtc, endUtc) async {
+          recorded.add('$identity:${endUtc - startUtc}');
+          return true;
+        },
+      );
+      await service.handleForegroundApp('com.android.chrome');
+      await service.handleForegroundSite('example.org');
+      Future<void> second() {
+        clock = clock.add(const Duration(seconds: 1));
+        return service.tick();
+      }
+
+      await second();
+      expect(recorded, ['com.android.chrome:1', 'example.org:1']);
+
+      recorded.clear();
+      screenInUse = false;
+      for (var i = 0; i < 30; i++) {
+        await second();
+      }
+      expect(recorded, isEmpty, reason: 'tela apagada (carregando ou com música) não é uso');
+
+      clock = clock.add(const Duration(hours: 2));
+      screenInUse = true;
+      await second();
+      await second();
+      expect(recorded, ['com.android.chrome:1', 'example.org:1', 'com.android.chrome:1', 'example.org:1']);
+
+      // Canal antigo ou com erro: conta como sempre (nunca deixa de contar por falha).
+      for (final failure in <Object?>[null, PlatformException(code: 'x')]) {
+        recorded.clear();
+        screenInUse = failure;
+        await second();
+        expect(recorded, hasLength(2));
+      }
+    });
+  });
+
+  test('Acessibilidade desligada já registrada pelo Kotlin não vira segunda burla no Dart', () async {
+    final tampers = <String>[];
+    var penalties = 0;
+    final service = AndroidEnforcementService(
+      platform: AndroidPlatformServices(),
+      tickInterval: const Duration(hours: 1),
+      evaluateForegroundFn: (id) async => makeDecision(identity: id),
+      getAntiCheatStateFn: () async => const AntiCheatStateDto(
+        isActive: true,
+        mode: 'CHALLENGE',
+        nukeRemainingSeconds: 0,
+        challengeText: '',
+      ),
+      recordTamperEventFn: ({
+        required String kind,
+        required String detail,
+        required bool applyPenaltyIfConfigured,
+      }) async {
+        tampers.add(kind);
+        return true;
+      },
+      applyTamperPenaltyFn: () async {
+        penalties++;
+        return true;
+      },
+      startLocalApiServerWithTokenFn: (_) async => true,
+    );
+    await service.start();
+
+    // Ordem real do serviço Kotlin: marca a pendência, manda o tamper e depois avisa a mudança.
+    permissionsStatus['accessibility'] = false;
+    a11yReturnPenaltyPending = true;
+    systemEventsController.add({
+      'type': 'tamper',
+      'kind': 'accessibility_disabled',
+      'detail': 'Acessibilidade do Chronos desligada com Anti-Burla ativo',
+      'applyPenaltyIfConfigured': false,
+    });
+    systemEventsController.add({'type': 'accessibility_changed', 'enabled': false});
+    await pumpEventQueue();
+    await service.tick();
+    expect(tampers, ['accessibility_disabled']);
+
+    // A penalidade da volta continua valendo, uma vez.
+    permissionsStatus['accessibility'] = true;
+    systemEventsController.add({'type': 'accessibility_changed', 'enabled': true});
+    await pumpEventQueue();
+    await service.tick();
+    expect(penalties, 1);
+    expect(a11yReturnPenaltyPending, isFalse);
+    await service.stop();
+  });
+
+  test('exceção do filtro +18 não libera no DNS um site bloqueado por regra', () async {
+    final service = AndroidEnforcementService(
+      getDnsBlockedDomainsFn: () async => ['reddit.com'],
+      getAdultFilterFn: () => const AdultFilterDto(
+        enabled: true,
+        useDomainList: false,
+        safeSearch: true,
+        logAttempts: true,
+        allowlist: ['reddit.com', 'old.reddit.com', 'notreddit.com', 'excecao.com'],
+        dnsProtection: false,
+        dnsProvider: 'adguard',
+        imageAi: false,
+        screenAi: false,
+        screenMode: 'cover',
+        screenSensitivity: 'balanced',
+        screenThresholdPorn: 0.50,
+        screenThresholdHentai: 0.50,
+        screenThresholdSexy: 0.60,
+        screenThresholdCombined: 0.70,
+        parentalForced: false,
+        domainListSize: 0,
+      ),
+      hasSiteRulesFn: () async => true,
+    );
+    await service.syncDnsBlockedDomains(force: true);
+    final allowed = methodCalls.lastWhere((c) => c.method == 'setDnsAllowedDomains');
+    expect(allowed.arguments['domains'], unorderedEquals(['notreddit.com', 'excecao.com']));
+  });
+
   group('VISIBLE-COUNT', () {
     late DateTime clock;
     late List<String> recorded;

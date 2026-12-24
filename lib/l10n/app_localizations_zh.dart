@@ -953,6 +953,10 @@ class AppLocalizationsZh extends AppLocalizations {
       '过滤已开启，但没有任何拦截：请开启成人网站列表、安全搜索或 DNS。';
 
   @override
+  String get filtroLigadoMasNadaEstaBloqueandoWindows =>
+      'Filtro ligado, mas nada está bloqueando: ligue a lista de sites adultos ou o SafeSearch.';
+
+  @override
   String get listaDeSitesAdultos => '成人网站列表';
 
   @override
@@ -983,6 +987,17 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get usaUmDnsFamiliaEmTodo =>
       '在整个系统使用家庭 DNS：适用于所有浏览器和应用。由 Chronos Guard 应用（关闭需要管理员密码）。';
+
+  @override
+  String get dnsFamiliaIndisponivelWindows =>
+      'Ainda não disponível no Windows: o DNS deste computador não é alterado.';
+
+  @override
+  String get dnsFamiliaSalvaSemEfeitoWindows =>
+      'Esta opção está salva como ligada, mas não protege este computador.';
+
+  @override
+  String get dnsFamiliaDesligarOpcaoSalva => 'Desligar opção salva';
 
   @override
   String get servicoDeDnsFamilia => '家庭 DNS 服务';
@@ -2497,6 +2512,24 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String voceEstaNaVersaoP0BaixeNaPagina(Object p0) {
+    return 'Você está na versão $p0. Para atualizar, baixe o instalador na página da versão nova.';
+  }
+
+  @override
+  String get abrirPaginaDaVersao => 'Abrir página da versão';
+
+  @override
+  String navegadorNaoAbriuUseOEnderecoP0(Object p0) {
+    return 'Não foi possível abrir o navegador. Use este endereço: $p0';
+  }
+
+  @override
+  String naoDeuParaConfirmarVersaoNovaP0(Object p0) {
+    return 'Não foi possível confirmar se há uma versão nova. Você está na versão $p0. Tente de novo mais tarde.';
+  }
+
+  @override
   String falhaNaAtualizacaoP0(Object p0) {
     return '更新失败：$p0';
   }
@@ -2637,6 +2670,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String contaSemAdministrador(String user) {
     return '账户“$user”已不是管理员：无法移除 Chronos。';
   }
+
+  @override
+  String get contaDaCriancaTitulo => 'Conta da criança';
+
+  @override
+  String get contaDaCriancaNaoVerificadaWindows =>
+      'Não verificado no Windows. O Chronos ainda não confere aqui se esta conta é administradora.';
 
   @override
   String get protegerEstaConta => '保护此账户';
@@ -4198,6 +4238,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desparearConfirmarDesc => '将在两台设备上移除关联，并轮换群组密钥。';
 
   @override
+  String get desparearFilhoConfirmarDesc =>
+      'Desfaz só o seu vínculo com este aparelho. Se houver outro responsável, ele continua cuidando. Quando o último sair, o aparelho fica livre: o Anti-Burla desliga e as regras ficam, mas podem ser editadas.';
+
+  @override
   String get definidaPeloResponsavel => '由监护人设定';
 
   @override
@@ -5264,6 +5308,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get erroNomeRegraDuplicado => 'Já existe outra regra com esse nome.';
+
+  @override
+  String get acessibilidadeDesligadaFaixa =>
+      'O bloqueio de apps não está funcionando: a Acessibilidade do Chronos está desligada.';
+
+  @override
+  String get acessibilidadeLigar => 'Ligar';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).

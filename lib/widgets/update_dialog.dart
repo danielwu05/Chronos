@@ -2,6 +2,7 @@ import 'package:chronos_app/services/app_locale.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import '../platform/platform_services.dart';
 import '../theme/theme_context.dart';
 
 import '../services/app_version.dart';
@@ -9,22 +10,28 @@ import '../services/update_service.dart';
 
 /// Checks GitHub Releases and, when a newer signed version exists, asks the user to update.
 /// "Depois" stores nothing, so the question comes back on the next app start.
-Future<void> checkAndPromptForUpdate(BuildContext context, {bool manual = false}) async {
+/// Where the app cannot install (Windows), it only answers when asked ([manual]). [service] is given by tests.
+Future<void> checkAndPromptForUpdate(BuildContext context, {bool manual = false, UpdateService? service}) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
-  if (!manual && !isReleaseBuild) return;
-  if (manual && !isReleaseBuild) {
+  final enabled = service != null || isReleaseBuild;
+  if (!manual && !enabled) return;
+  if (manual && !enabled) {
     messenger?.showSnackBar(SnackBar(
       content: Text(tr.atualizacaoAutomaticaSoFuncionaNaVersao),
     ));
     return;
   }
 
-  final service = UpdateService();
-  final info = await service.checkForUpdate();
+  final updates = service ?? UpdateService();
+  if (!manual && !updates.canInstall) return;
+  final (:info, :upToDate) = await updates.check();
   if (!context.mounted) return;
   if (info == null) {
     if (manual) {
-      messenger?.showSnackBar(SnackBar(content: Text(tr.oChronosJaEstaNaVersao(appVersion))));
+      final unsure = updates.platformKey == 'windows-x64' && !upToDate;
+      messenger?.showSnackBar(SnackBar(
+        content: Text(unsure ? tr.naoDeuParaConfirmarVersaoNovaP0(appVersion) : tr.oChronosJaEstaNaVersao(appVersion)),
+      ));
     }
     return;
   }
@@ -32,15 +39,16 @@ Future<void> checkAndPromptForUpdate(BuildContext context, {bool manual = false}
   await showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => UpdateDialog(info: info, service: service),
+    builder: (_) => UpdateDialog(info: info, service: updates),
   );
 }
 
 class UpdateDialog extends StatefulWidget {
   final UpdateInfo info;
   final UpdateService service;
+  final Future<bool> Function(String url)? openUrl;
 
-  const UpdateDialog({super.key, required this.info, required this.service});
+  const UpdateDialog({super.key, required this.info, required this.service, this.openUrl});
 
   @override
   State<UpdateDialog> createState() => _UpdateDialogState();
@@ -60,6 +68,20 @@ class _UpdateDialogState extends State<UpdateDialog> {
         UpdateStage.guard => tr.atualizandoAProtecaoDoSistemaPode,
         UpdateStage.restarting => tr.reiniciandoOChronos,
       };
+
+  /// Only opens the browser: downloads nothing and keeps Chronos running.
+  Future<void> _openPage() async {
+    var opened = false;
+    try {
+      opened = await (widget.openUrl ?? PlatformServices.current.openUrl)(widget.info.pageUrl);
+    } catch (_) {}
+    if (!mounted) return;
+    if (opened) {
+      Navigator.of(context).pop();
+    } else {
+      setState(() => _error = tr.navegadorNaoAbriuUseOEnderecoP0(widget.info.pageUrl));
+    }
+  }
 
   Future<void> _update() async {
     setState(() {
@@ -93,7 +115,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
       if (mounted) {
         setState(() {
           _running = false;
-          _error = e is StateError ? e.message : e.toString();
+          _error = tr.falhaNaAtualizacaoP0(e is StateError ? e.message : e.toString());
         });
       }
     }
@@ -102,6 +124,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final info = widget.info;
+    final canInstall = widget.service.canInstall;
     return AlertDialog(
       title: Text(tr.novaVersaoDoChronosP0(info.version)),
       content: SizedBox(
@@ -110,7 +133,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(tr.voceEstaNaVersaoP0Deseja(appVersion)),
+            Text(canInstall ? tr.voceEstaNaVersaoP0Deseja(appVersion) : tr.voceEstaNaVersaoP0BaixeNaPagina(appVersion)),
             if (info.notes.trim().isNotEmpty) ...[
               const SizedBox(height: 12),
               ConstrainedBox(
@@ -132,7 +155,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
             ],
             if (_error != null) ...[
               const SizedBox(height: 12),
-              Text(tr.falhaNaAtualizacaoP0(_error ?? ""), style: TextStyle(color: context.tokens.danger)),
+              SelectableText(_error!, style: TextStyle(color: context.tokens.danger)),
             ],
           ],
         ),
@@ -143,8 +166,12 @@ class _UpdateDialogState extends State<UpdateDialog> {
           child: Text(tr.depois),
         ),
         FilledButton(
-          onPressed: _running ? null : _update,
-          child: Text(_error != null ? tr.tentarNovamente : tr.atualizarAgora),
+          onPressed: _running ? null : (canInstall ? _update : _openPage),
+          child: Text(!canInstall
+              ? tr.abrirPaginaDaVersao
+              : _error != null
+                  ? tr.tentarNovamente
+                  : tr.atualizarAgora),
         ),
       ],
     );

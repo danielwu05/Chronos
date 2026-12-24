@@ -136,6 +136,9 @@ class _AnalyticsViewState extends State<AnalyticsView> {
     }
   }
 
+  /// Day labels shrink instead of wrapping letter by letter in the narrow bars.
+  static Widget _oneLine(Text text) => FittedBox(fit: BoxFit.scaleDown, child: text);
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
@@ -570,7 +573,7 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                                         SizedBox(height: context.space(2)),
 
                                         // Rótulo do Dia da Semana
-                                        Text(
+                                        _oneLine(Text(
                                           item.dayLabel,
                                           style: context.text.labelSmall
                                               ?.copyWith(
@@ -581,16 +584,16 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                                                 ? tokens.primary
                                                 : tokens.text,
                                           ),
-                                        ),
+                                        )),
                                         if (item.dateStr.isNotEmpty)
-                                          Text(
+                                          _oneLine(Text(
                                             item.dateStr,
                                             style: context.text.labelSmall
                                                 ?.copyWith(
                                               color: tokens.mutedText,
                                               fontFamily: tokens.fontMono,
                                             ),
-                                          ),
+                                          )),
                                       ],
                                     ),
                                   ),

@@ -368,7 +368,10 @@ void main() {
             ),
           ),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 300));
+        for (var i = 0; i < 100 && find.byKey(const ValueKey('focus_dnd_switch')).evaluate().isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await tester.pump();
+        }
       });
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));

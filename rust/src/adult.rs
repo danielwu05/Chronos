@@ -726,6 +726,39 @@ pub fn check(url: &str, title: &str) -> Option<AdultHit> {
     Some(hit)
 }
 
+fn is_domain_or_subdomain(host: &str, domain: &str) -> bool {
+    if host.is_empty() || host.starts_with('.') || host.contains("..") {
+        return false;
+    }
+    host == domain
+        || (host.len() > domain.len()
+            && host.ends_with(domain)
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+
+/// Exact Google search domain or valid subdomain (`google.com`, `google.com.br`,
+/// `images.google.com`, `www.google.co.uk`), matching the TLD rule from `proxy::is_google_web_host`.
+fn is_google_search_host(host: &str) -> bool {
+    if host.is_empty() || host.starts_with('.') || host.contains("..") {
+        return false;
+    }
+    let suffix = if let Some(s) = host.strip_prefix("google.") {
+        s
+    } else if let Some((prefix, s)) = host.rsplit_once(".google.") {
+        if prefix.is_empty() || prefix.split('.').any(str::is_empty) {
+            return false;
+        }
+        s
+    } else {
+        return false;
+    };
+    let country = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic());
+    match suffix.split_once('.') {
+        None => suffix == "com" || suffix == "cat" || country(suffix),
+        Some((second, last)) => matches!(second, "com" | "co") && country(last),
+    }
+}
+
 /// Proxy interception hint (no logging): adult host, or a search engine needing SafeSearch.
 pub fn should_intercept_host(host: &str) -> bool {
     let s = settings();
@@ -734,7 +767,9 @@ pub fn should_intercept_host(host: &str) -> bool {
     }
     let h = norm_host(host);
     if s.safe_search
-        && (h.starts_with("google.") || h.contains(".google.") || h.ends_with("bing.com") || h.ends_with("duckduckgo.com"))
+        && (is_google_search_host(&h)
+            || is_domain_or_subdomain(&h, "bing.com")
+            || is_domain_or_subdomain(&h, "duckduckgo.com"))
     {
         return true;
     }
@@ -903,11 +938,11 @@ pub fn safe_search_target(url: &str) -> Option<String> {
 /// Returns the SafeSearch version of a search URL, or `None` if already safe / not a search.
 pub fn safe_search_redirect(url: &str) -> Option<String> {
     let host = norm_host(url);
-    let (param, value) = if (host.starts_with("google.") || host.contains(".google.")) && url.contains("/search") {
+    let (param, value) = if is_google_search_host(&host) && url.contains("/search") {
         ("safe", "active")
-    } else if host.ends_with("bing.com") && url.contains("/search") {
+    } else if is_domain_or_subdomain(&host, "bing.com") && url.contains("/search") {
         ("adlt", "strict")
-    } else if host.ends_with("duckduckgo.com") && (url.contains("q=") || url.contains("/html")) {
+    } else if is_domain_or_subdomain(&host, "duckduckgo.com") && (url.contains("q=") || url.contains("/html")) {
         ("kp", "1")
     } else {
         return None;
@@ -1184,5 +1219,94 @@ mod tests {
     fn adult1_proxy_check_with_uses_seeds_when_list_missing() {
         let s = AdultFilterSettings { enabled: true, use_domain_list: true, ..AdultFilterSettings::default() };
         assert!(check_with(&s, "https://www.pornhub.com/", "", &HashSet::new()).is_some());
+    }
+
+    #[test]
+    fn safesearch_and_intercept_match_exact_or_subdomain_only() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db_file = std::env::temp_dir().join(format!("chronos_adult_host_{nanos}.db"));
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(db_file.to_str().unwrap()).unwrap();
+        save_settings(
+            AdultFilterSettings {
+                enabled: true,
+                safe_search: true,
+                use_domain_list: false,
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+        for valid_host in [
+            "google.com",
+            "www.google.com",
+            "google.com.",
+            "WWW.GOOGLE.COM.:443",
+            "images.google.com",
+            "IMAGES.GOOGLE.COM:8443",
+            "google.com.br",
+            "www.google.co.uk.",
+            "bing.com",
+            "www.bing.com.:443",
+            "cn.bing.com",
+            "duckduckgo.com",
+            "html.duckduckgo.com.",
+        ] {
+            assert!(should_intercept_host(valid_host), "deveria interceptar {valid_host:?}");
+        }
+
+        for invalid_host in [
+            "",
+            "   ",
+            ":443",
+            ".google.com",
+            "notbing.com",
+            "NOTBING.COM:443",
+            "evilduckduckgo.com",
+            "google.example.net",
+            "www.google.example.net",
+            "x.google.com.evil.net",
+            "google.com.evil.net",
+            "notgoogle.com",
+            "bing.com.evil.net",
+            "duckduckgo.com.evil.net",
+        ] {
+            assert!(!should_intercept_host(invalid_host), "nao deveria interceptar {invalid_host:?}");
+        }
+
+        for url in [
+            "https://images.google.com/search?q=gatos",
+            "https://www.google.com.br/search?q=gatos",
+            "https://GOOGLE.COM.:443/search?q=gatos",
+            "https://IMAGES.GOOGLE.COM.:8443/search?q=gatos",
+            "https://www.bing.com.:443/search?q=gatos",
+            "https://CN.BING.COM/search?q=gatos",
+            "https://HTML.DUCKDUCKGO.COM./?q=gatos",
+        ] {
+            assert!(safe_search_redirect(url).is_some(), "busca segura esperada em {url}");
+        }
+
+        for url in [
+            "",
+            "https://notbing.com/search?q=gatos",
+            "https://evilduckduckgo.com/?q=gatos",
+            "https://google.example.net/search?q=gatos",
+            "https://www.google.example.net/search?q=gatos",
+            "https://x.google.com.evil.net/search?q=gatos",
+            "https://google.com.evil.net/search?q=gatos",
+            "https://notgoogle.com/search?q=gatos",
+            "https://bing.com.evil.net/search?q=gatos",
+            "https://duckduckgo.com.evil.net/?q=gatos",
+            "https://.google.com/search?q=gatos",
+        ] {
+            assert!(safe_search_redirect(url).is_none(), "busca segura nao devia aplicar em {url:?}");
+        }
+
+        let _ = std::fs::remove_file(db_file);
     }
 }

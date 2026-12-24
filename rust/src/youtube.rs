@@ -485,12 +485,21 @@ pub async fn warm_classification(url: &str) {
     let Some(yt) = parse_youtube_url(url) else {
         return;
     };
-    if load_cached_video(&yt.video_id).is_some()
-        && yt.list_id.as_deref().map_or(true, |l| load_cached_playlist(l).is_some())
-    {
-        return;
-    }
-    if whitelist_exemptions().is_empty() {
+    let yt_for_db = yt.clone();
+    let should_classify = tokio::task::spawn_blocking(move || {
+        let cached = load_cached_video(&yt_for_db.video_id).is_some()
+            && yt_for_db
+                .list_id
+                .as_deref()
+                .map_or(true, |l| load_cached_playlist(l).is_some());
+        if cached {
+            return false;
+        }
+        !whitelist_exemptions().is_empty()
+    })
+    .await
+    .unwrap_or(false);
+    if !should_classify {
         return;
     }
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), classify(&yt)).await;
@@ -785,31 +794,201 @@ pub fn exempt_type_for(yt: &YtRef) -> Option<String> {
 
 static LAST_EXEMPT_SECOND: AtomicI64 = AtomicI64::new(0);
 
-/// Logs one exempt second for `yt_type` (deduplicated across entities ticking the same second).
-pub fn record_exempt_second(yt_type: &str) {
-    let now = now_utc();
-    if LAST_EXEMPT_SECOND.swap(now, Ordering::SeqCst) == now {
+#[derive(Clone, Debug)]
+struct PendingExemptSecond {
+    yt_type: String,
+    sec: i64,
+    db_path: Option<std::path::PathBuf>,
+}
+
+const MAX_PENDING_EXEMPT_SECONDS: usize = 3600;
+static PENDING_EXEMPT: std::sync::OnceLock<(
+    Mutex<std::collections::VecDeque<PendingExemptSecond>>,
+    parking_lot::Condvar,
+)> = std::sync::OnceLock::new();
+static EXEMPT_FLUSHER_STARTED: std::sync::Once = std::sync::Once::new();
+
+fn pending_exempt() -> &'static (
+    Mutex<std::collections::VecDeque<PendingExemptSecond>>,
+    parking_lot::Condvar,
+) {
+    PENDING_EXEMPT.get_or_init(|| {
+        (
+            Mutex::new(std::collections::VecDeque::new()),
+            parking_lot::Condvar::new(),
+        )
+    })
+}
+
+fn write_exempt_second_on_conn(
+    conn: &rusqlite::Connection,
+    yt_type: &str,
+    sec: i64,
+) -> rusqlite::Result<()> {
+    let active: Option<(String, i64)> = match conn.query_row(
+        "SELECT interval_id, ended_at_utc FROM yt_exempt_intervals
+         WHERE yt_type = ?1 AND ended_at_utc >= ?2 AND started_at_utc <= ?3
+         ORDER BY ended_at_utc DESC LIMIT 1",
+        (yt_type, sec - 3, sec),
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ) {
+        Ok(row) => Some(row),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(e),
+    };
+    if let Some((id, ended)) = active {
+        if ended >= sec {
+            return Ok(());
+        }
+        conn.execute(
+            "UPDATE yt_exempt_intervals SET ended_at_utc = ?1 WHERE interval_id = ?2",
+            (sec, id),
+        )?;
+    } else {
+        conn.execute(
+            "INSERT OR IGNORE INTO yt_exempt_intervals (interval_id, yt_type, started_at_utc, ended_at_utc)
+             VALUES (?1, ?2, ?3, ?4)",
+            (format!("yt_{yt_type}_{sec}"), yt_type, sec - 1, sec),
+        )?;
+    }
+    Ok(())
+}
+
+fn flush_pending_exempt_on_conn(
+    conn: &rusqlite::Connection,
+    current_path: &Option<std::path::PathBuf>,
+) -> rusqlite::Result<()> {
+    let (lock, _) = pending_exempt();
+    loop {
+        let front = {
+            let mut q = lock.lock();
+            while q.front().is_some_and(|item| &item.db_path != current_path) {
+                q.pop_front();
+            }
+            q.front().cloned()
+        };
+        let Some(item) = front else {
+            return Ok(());
+        };
+        match write_exempt_second_on_conn(conn, &item.yt_type, item.sec) {
+            Ok(()) => {
+                let mut q = lock.lock();
+                if q.front().is_some_and(|f| {
+                    f.sec == item.sec && f.yt_type == item.yt_type && &f.db_path == current_path
+                }) {
+                    q.pop_front();
+                }
+            }
+            Err(e) if crate::attempts::is_sqlite_busy(&e) => return Err(e),
+            Err(_) => {
+                let mut q = lock.lock();
+                if q.front().is_some_and(|f| {
+                    f.sec == item.sec && f.yt_type == item.yt_type && &f.db_path == current_path
+                }) {
+                    q.pop_front();
+                }
+            }
+        }
+    }
+}
+
+fn run_exempt_flusher() {
+    let (lock, cvar) = pending_exempt();
+    loop {
+        {
+            let mut q = lock.lock();
+            while q.is_empty() {
+                cvar.wait(&mut q);
+            }
+        }
+        let Some(conn_mutex) = db::try_get_conn() else {
+            let mut q = lock.lock();
+            if !q.is_empty() {
+                cvar.wait_for(&mut q, std::time::Duration::from_millis(50));
+            }
+            continue;
+        };
+        let Some(conn) = conn_mutex.try_lock_for(std::time::Duration::from_millis(20)) else {
+            let mut q = lock.lock();
+            if !q.is_empty() {
+                cvar.wait_for(&mut q, std::time::Duration::from_millis(40));
+            }
+            continue;
+        };
+        let current_path = db::db_file_path();
+        let res = {
+            let _bt = crate::attempts::BusyTimeoutGuard::new(&conn, 0);
+            flush_pending_exempt_on_conn(&conn, &current_path)
+        };
+        drop(conn);
+        if res.is_err() {
+            let mut q = lock.lock();
+            if !q.is_empty() {
+                cvar.wait_for(&mut q, std::time::Duration::from_millis(40));
+            }
+        }
+    }
+}
+
+fn enqueue_exempt_second(yt_type: &str, sec: i64, db_path: Option<std::path::PathBuf>) {
+    EXEMPT_FLUSHER_STARTED.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("chronos-yt-exempt-flusher".into())
+            .spawn(run_exempt_flusher);
+    });
+    let (lock, cvar) = pending_exempt();
+    let mut q = lock.lock();
+    q.retain(|item| item.db_path == db_path);
+    if q.iter().any(|item| item.sec == sec) {
         return;
     }
+    if q.len() >= MAX_PENDING_EXEMPT_SECONDS {
+        q.pop_front();
+    }
+    let pos = q.partition_point(|item| item.sec < sec);
+    q.insert(
+        pos,
+        PendingExemptSecond {
+            yt_type: yt_type.to_string(),
+            sec,
+            db_path,
+        },
+    );
+    cvar.notify_one();
+}
+
+/// Each second counts once. A clock set back (more than 5 s) starts over instead of recording nothing until it catches up.
+fn claim_exempt_second(last: &AtomicI64, now: i64) -> bool {
+    last.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
+        (now > prev || now < prev - 5).then_some(now)
+    })
+    .is_ok()
+}
+
+/// Logs one exempt second for `yt_type` (deduplicated across entities ticking the same second).
+pub fn record_exempt_second(yt_type: &str) {
     let Some(c) = db::try_get_conn() else {
         return;
     };
-    let conn = c.lock();
-    let active: Option<String> = conn
-        .query_row(
-            "SELECT interval_id FROM yt_exempt_intervals WHERE yt_type = ?1 AND ended_at_utc >= ?2
-             ORDER BY ended_at_utc DESC LIMIT 1",
-            (yt_type, now - 3),
-            |r| r.get(0),
-        )
-        .ok();
-    if let Some(id) = active {
-        let _ = conn.execute("UPDATE yt_exempt_intervals SET ended_at_utc = ?1 WHERE interval_id = ?2", (now, id));
-    } else {
-        let _ = conn.execute(
-            "INSERT INTO yt_exempt_intervals (interval_id, yt_type, started_at_utc, ended_at_utc) VALUES (?1, ?2, ?3, ?4)",
-            (format!("yt_{yt_type}_{now}"), yt_type, now - 1, now),
-        );
+    let now = now_utc();
+    if !claim_exempt_second(&LAST_EXEMPT_SECOND, now) {
+        return;
+    }
+    let path = db::db_file_path();
+    let Some(conn) = c.try_lock_for(std::time::Duration::from_millis(20)) else {
+        enqueue_exempt_second(yt_type, now, path);
+        return;
+    };
+    let res = {
+        let _bt = crate::attempts::BusyTimeoutGuard::new(&conn, 0);
+        flush_pending_exempt_on_conn(&conn, &path)
+            .and_then(|()| write_exempt_second_on_conn(&conn, yt_type, now))
+    };
+    drop(conn);
+    if let Err(e) = res {
+        if crate::attempts::is_sqlite_busy(&e) {
+            enqueue_exempt_second(yt_type, now, path);
+        }
     }
 }
 
@@ -1070,5 +1249,171 @@ mod tests {
         assert_eq!(pick_exempt_type(&types, &ex, |_| 0).as_deref(), Some("educacional"));
         assert_eq!(pick_exempt_type(&types, &ex, |_| 180 * 60), None, "cap reached -> counts again");
         assert_eq!(pick_exempt_type(&["musica".into()], &ex, |_| 999_999).as_deref(), Some("musica"), "no cap");
+    }
+
+    fn init_yt_lock_db(tag: &str) -> std::path::PathBuf {
+        LAST_EXEMPT_SECOND.store(0, Ordering::SeqCst);
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let db_file = std::env::temp_dir().join(format!("chronos_yt_lock_{tag}_{nanos}.db"));
+        let _ = std::fs::remove_file(&db_file);
+        db::init_db(db_file.to_str().unwrap()).unwrap();
+        db_file
+    }
+
+    fn lock_yt_writes(db_file: &std::path::Path) -> rusqlite::Connection {
+        let ext = rusqlite::Connection::open(db_file).unwrap();
+        ext.execute_batch(
+            "BEGIN IMMEDIATE; INSERT OR REPLACE INTO app_config (key, value, updated_at_utc) VALUES ('ext_lock', '1', 1);",
+        )
+        .unwrap();
+        ext
+    }
+
+    fn wait_next_second() -> i64 {
+        let s0 = now_utc();
+        while now_utc() == s0 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        now_utc()
+    }
+
+    #[test]
+    fn db_lock_record_exempt_second_uninitialized_db_returns_fast() {
+        let _absent = crate::db::DbAbsentGuard::new();
+        LAST_EXEMPT_SECOND.store(0, Ordering::SeqCst);
+        let t0 = std::time::Instant::now();
+        record_exempt_second("educacional");
+        assert!(t0.elapsed() < std::time::Duration::from_millis(100));
+        LAST_EXEMPT_SECOND.store(0, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn db_lock_record_exempt_second_locked_6s_records_once_after_release() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = init_yt_lock_db("6s");
+        let ext = lock_yt_writes(&db_file);
+
+        let (hold, elapsed) = crate::attempts::lock_probe::max_conn_wait_while(|| {
+            let s = std::time::Instant::now();
+            record_exempt_second("educacional");
+            s.elapsed()
+        });
+        assert!(hold < std::time::Duration::from_millis(500), "segurou conexao por {hold:?}");
+        assert!(elapsed < std::time::Duration::from_millis(500), "demorou {elapsed:?}");
+
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        ext.execute_batch("ROLLBACK;").unwrap();
+        drop(ext);
+
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < dl {
+            if exempt_seconds_today("educacional") == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(exempt_seconds_today("educacional"), 1);
+        crate::attempts::lock_probe::assert_busy_timeout_restored();
+        LAST_EXEMPT_SECOND.store(0, Ordering::SeqCst);
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn db_lock_record_exempt_second_two_threads_same_second_counts_once() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = init_yt_lock_db("2threads");
+        let ext = lock_yt_writes(&db_file);
+        let _ = wait_next_second();
+
+        let barrier = std::sync::Barrier::new(2);
+        let b_ref = &barrier;
+        let (e1, e2) = std::thread::scope(|s| {
+            let h1 = s.spawn(move || {
+                b_ref.wait();
+                let t = std::time::Instant::now();
+                record_exempt_second("educacional");
+                t.elapsed()
+            });
+            let h2 = s.spawn(move || {
+                b_ref.wait();
+                let t = std::time::Instant::now();
+                record_exempt_second("educacional");
+                t.elapsed()
+            });
+            (h1.join().unwrap(), h2.join().unwrap())
+        });
+        assert!(e1 < std::time::Duration::from_millis(500), "thread 1 demorou {e1:?}");
+        assert!(e2 < std::time::Duration::from_millis(500), "thread 2 demorou {e2:?}");
+
+        ext.execute_batch("ROLLBACK;").unwrap();
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < dl {
+            if exempt_seconds_today("educacional") >= 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert_eq!(exempt_seconds_today("educacional"), 1, "mesmo segundo nao pode contar 2x");
+        crate::attempts::lock_probe::assert_busy_timeout_restored();
+        LAST_EXEMPT_SECOND.store(0, Ordering::SeqCst);
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn db_lock_record_exempt_second_second_rollover_counts_each_second_once() {
+        let _lock = crate::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = init_yt_lock_db("rollover");
+        let ext = lock_yt_writes(&db_file);
+
+        // Virada de segundo com banco preso: dois segundos distintos contam 2 (sem duplicar nenhum).
+        let _ = wait_next_second();
+        record_exempt_second("educacional");
+        record_exempt_second("educacional");
+        let _ = wait_next_second();
+        record_exempt_second("educacional");
+        record_exempt_second("educacional");
+
+        ext.execute_batch("ROLLBACK;").unwrap();
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < dl {
+            if exempt_seconds_today("educacional") == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(exempt_seconds_today("educacional"), 2);
+
+        // Preso no segundo S e liberado antes da chamada no segundo S+1: nao perde S nem regride o intervalo.
+        let ext2 = lock_yt_writes(&db_file);
+        let _ = wait_next_second();
+        record_exempt_second("educacional");
+        ext2.execute_batch("ROLLBACK;").unwrap();
+        let _ = wait_next_second();
+        record_exempt_second("educacional");
+
+        let dl2 = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < dl2 {
+            if exempt_seconds_today("educacional") == 4 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(exempt_seconds_today("educacional"), 4);
+        crate::attempts::lock_probe::assert_busy_timeout_restored();
+        LAST_EXEMPT_SECOND.store(0, Ordering::SeqCst);
+        let _ = std::fs::remove_file(db_file);
+    }
+
+    #[test]
+    fn exempt_second_counts_once_and_survives_clock_set_back() {
+        let last = AtomicI64::new(0);
+        assert!(claim_exempt_second(&last, 1_000));
+        assert!(!claim_exempt_second(&last, 1_000), "same second");
+        assert!(!claim_exempt_second(&last, 997), "late thread / small clock correction");
+        assert!(claim_exempt_second(&last, 1_001));
+        assert!(claim_exempt_second(&last, 1_001 - 3_600), "clock set back one hour");
+        assert!(!claim_exempt_second(&last, 1_001 - 3_600));
+        assert!(claim_exempt_second(&last, 1_002 - 3_600));
     }
 }

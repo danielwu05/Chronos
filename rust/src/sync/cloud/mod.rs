@@ -36,7 +36,7 @@ use super::merge::{
     local_journal_head, record_tamper_kind, remote_journal_head, update_paired_device_sync_status,
     PairedDevice,
 };
-use super::net::SyncContext;
+use super::net::{SyncContext, SyncDb};
 use super::packet::{open_batch, seal_batch, SyncBatch};
 use super::SyncError;
 
@@ -86,6 +86,14 @@ pub struct CloudState {
     /// avança e a faixa é relida toda rodada: alerta (tamper) só na primeira vez; o aviso da rodada continua.
     #[serde(default)]
     pub reported_stale: std::collections::BTreeSet<String>,
+    /// Lotes sumidos já alertados ("aparelho:início-fim") que ainda não voltaram à nuvem: alerta uma vez
+    /// por sumiço, não a cada rodada; sai daqui quando o lote volta.
+    #[serde(default)]
+    pub reported_missing: std::collections::BTreeSet<String>,
+    /// Evita repetir `cloud_token_revoked` a cada rodada enquanto a conta seguir revogada;
+    /// volta a `false` quando a conta voltar a responder.
+    #[serde(default)]
+    pub token_revoked_reported: bool,
 }
 
 pub fn load_state(conn: &Connection) -> CloudState {
@@ -111,7 +119,44 @@ pub fn save_state(conn: &Connection, state: &CloudState, now_utc: i64) -> Result
     Ok(())
 }
 
+/// Muda a cada `clear_state` (conta trocada/desconectada): uma rodada que começou antes não pode regravar
+/// o estado da nuvem antiga sobre a conta nova.
+const STATE_GEN_KEY: &str = "cloud_sync_state_gen";
+
+fn state_generation(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT CAST(value AS INTEGER) FROM app_config WHERE key = ?1",
+        [STATE_GEN_KEY],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// Grava o estado só se ninguém o limpou desde `generation` (comparação e gravação numa instrução só,
+/// porque app e daemon usam o mesmo banco).
+fn save_state_if_current(
+    conn: &Connection,
+    state: &CloudState,
+    generation: i64,
+    now_utc: i64,
+) -> Result<bool, SyncError> {
+    let json = serde_json::to_string(state).map_err(|e| SyncError::Serialization(e.to_string()))?;
+    let n = conn.execute(
+        "INSERT INTO app_config (key, value, updated_at_utc)
+         SELECT ?1, ?2, ?3
+         WHERE COALESCE((SELECT CAST(value AS INTEGER) FROM app_config WHERE key = ?4), 0) = ?5
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_utc = excluded.updated_at_utc",
+        rusqlite::params![STATE_KEY, json, now_utc, STATE_GEN_KEY, generation],
+    )?;
+    Ok(n > 0)
+}
+
 pub fn clear_state(conn: &Connection) {
+    let _ = conn.execute(
+        "INSERT INTO app_config (key, value, updated_at_utc) VALUES (?1, '1', 0)
+         ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
+        [STATE_GEN_KEY],
+    );
     let _ = conn.execute("DELETE FROM app_config WHERE key = ?1", [STATE_KEY]);
     super::registry::clear_cloud_group_devices(conn);
 }
@@ -191,6 +236,26 @@ fn record_cloud_tamper(
     if ac {
         out.reserve_engaged = true;
     }
+}
+
+/// Lote já alertado que continua sumido: sem alerta novo, mas a reserva de tempo vale em toda rodada.
+fn engage_reserve_under_anti_cheat(ctx: &SyncContext, now_utc: i64, out: &mut CloudSyncOutcome) {
+    if ctx.db.with_conn(|conn| Ok(local_anti_cheat_active(conn, now_utc))).unwrap_or(false) {
+        out.reserve_engaged = true;
+    }
+}
+
+fn missing_key(device_id: &str, a: u64, b: u64) -> String {
+    format!("{device_id}:{a}-{b}")
+}
+
+/// Anota os lotes sumidos; `true` se algum ainda não tinha sido alertado.
+fn mark_missing(state: &mut CloudState, device_id: &str, ranges: &[(u64, u64)]) -> bool {
+    let mut new = false;
+    for (a, b) in ranges {
+        new |= state.reported_missing.insert(missing_key(device_id, *a, *b));
+    }
+    new
 }
 
 fn describe_ranges(ranges: &[(u64, u64)]) -> String {
@@ -327,6 +392,7 @@ pub(crate) async fn cloud_sync_once_with_lock_timeout(
     now_utc: i64,
     lock_wait_timeout: std::time::Duration,
 ) -> CloudSyncOutcome {
+    let generation = ctx.db.with_conn(|c| Ok(state_generation(c))).unwrap_or(0);
     let _os_lock = match acquire_cloud_lock(ctx, lock_wait_timeout).await {
         Ok(Some(guard)) => guard,
         Ok(None) => {
@@ -343,6 +409,14 @@ pub(crate) async fn cloud_sync_once_with_lock_timeout(
         }
     };
 
+    // Conta trocada enquanto esperava a trava: `backend` é da conta antiga; a próxima rodada usa a nova.
+    if ctx.db.with_conn(|c| Ok(state_generation(c))).unwrap_or(generation) != generation {
+        return CloudSyncOutcome {
+            skipped_busy: true,
+            ..Default::default()
+        };
+    }
+
     let mut out = CloudSyncOutcome::default();
     // M35-KEYS-REGEN: antes de registrar o aparelho e de ler `own_uploaded` (o aparelho novo recomeça em seq 1).
     let keys = ctx.device_keys();
@@ -356,7 +430,7 @@ pub(crate) async fn cloud_sync_once_with_lock_timeout(
     if let Err(e) = res {
         if matches!(e, SyncError::Unauthorized(_)) {
             out.unauthorized = true;
-            if state.verified {
+            if state.verified && !state.token_revoked_reported {
                 let local_id = ctx
                     .db
                     .with_conn(|c| Ok(local_device_id_from_conn(c)))
@@ -370,6 +444,7 @@ pub(crate) async fn cloud_sync_once_with_lock_timeout(
                     &mut state,
                     &mut out,
                 );
+                state.token_revoked_reported = true;
             }
         }
         out.error = Some(e.to_string());
@@ -380,7 +455,7 @@ pub(crate) async fn cloud_sync_once_with_lock_timeout(
     }
     state.last_error = out.error.clone();
     state.last_warnings = out.warnings.iter().take(5).cloned().collect();
-    let _ = ctx.db.with_conn(|c| save_state(c, &state, now_utc));
+    let _ = ctx.db.with_conn(|c| save_state_if_current(c, &state, generation, now_utc));
     if out.downloaded_entries > 0 {
         if let Some(cb) = &ctx.on_remote_change {
             cb();
@@ -397,6 +472,12 @@ async fn run_cloud_sync(
     state: &mut CloudState,
     out: &mut CloudSyncOutcome,
 ) -> Result<(), SyncError> {
+    // Antes do registro: quem saiu já trocou a chave do grupo e este aparelho não o leria mais.
+    if crate::guardian_release::drop_guardian_cloud(ctx, now_utc)
+        || crate::guardian_release::check_cloud(ctx, backend, now_utc).await
+    {
+        return Ok(());
+    }
     let Some(group) = GroupKeyState::load_at(&ctx.group_key_path)? else {
         // Ainda sem grupo (nenhum pareamento): nada a trocar.
         return Ok(());
@@ -404,6 +485,7 @@ async fn run_cloud_sync(
     // MULTI: publica o próprio registro e traz aparelhos novos do grupo antes de listar os pares.
     match super::registry::refresh_registry_checked(ctx, backend, now_utc).await {
         Ok((_added, true)) => {
+            state.token_revoked_reported = false;
             out.warnings.push(
                 "Esta nuvem já pertence a outro grupo de aparelhos; entre no grupo com a senha antes de sincronizar."
                     .into(),
@@ -411,7 +493,7 @@ async fn run_cloud_sync(
             return Ok(());
         }
         Ok((added, false)) => out.new_devices += added,
-        Err(e @ SyncError::Unauthorized(_)) => return Err(e),
+        Err(e @ (SyncError::Unauthorized(_) | SyncError::ProviderUnavailable(_))) => return Err(e),
         Err(e) => out.warnings.push(format!("registro de aparelhos: {e}")),
     }
     let keys = ctx.device_keys();
@@ -437,11 +519,13 @@ async fn run_cloud_sync(
         state.own_uploaded.clear();
         state.own_digests.clear();
         state.seen.clear();
+        state.reported_missing.clear();
     }
 
     // 1. Pasta própria: lotes sumidos, truncados ou adulterados → registra e reenvia.
     let own = backend.list(&local_id).await?;
     state.verified = true;
+    state.token_revoked_reported = false;
     let own_names: BTreeSet<&str> = own.names.iter().map(String::as_str).collect();
     let missing: Vec<(u64, u64)> = state
         .own_uploaded
@@ -460,9 +544,14 @@ async fn run_cloud_sync(
             missing.len(),
             describe_ranges(&missing)
         );
-        record_cloud_tamper(ctx, &local_id, now_utc, kind, &detail, state, out);
+        if mark_missing(state, &local_id, &missing) {
+            record_cloud_tamper(ctx, &local_id, now_utc, kind, &detail, state, out);
+        } else {
+            engage_reserve_under_anti_cheat(ctx, now_utc, out);
+        }
         for (a, b) in &missing {
             let (_, digest) = upload_own_range(ctx, backend, &group, &local_id, *a, *b).await?;
+            state.reported_missing.remove(&missing_key(&local_id, *a, *b));
             state.own_digests.insert(batch_name(*a, *b), digest);
             out.reuploaded_batches += 1;
         }
@@ -478,7 +567,9 @@ async fn run_cloud_sync(
         let name = batch_name(a, b);
         let bytes = match backend.get(&local_id, &name).await {
             Ok(bytes) => bytes,
-            Err(e @ SyncError::Unauthorized(_)) => return Err(e),
+            Err(e @ (SyncError::Unauthorized(_) | SyncError::ProviderUnavailable(_))) => {
+                return Err(e)
+            }
             Err(SyncError::Network(m)) if m.contains("404") => {
                 let detail = format!("Lote {name} deste aparelho sumiu da nuvem; reenviando.");
                 record_cloud_tamper(ctx, &local_id, now_utc, TAMPER_BATCH_MISSING, &detail, state, out);
@@ -547,7 +638,9 @@ async fn run_cloud_sync(
     for peer in peers {
         let listing = match backend.list(&peer.device_id).await {
             Ok(l) => l,
-            Err(e @ SyncError::Unauthorized(_)) => return Err(e),
+            Err(e @ (SyncError::Unauthorized(_) | SyncError::ProviderUnavailable(_))) => {
+                return Err(e)
+            }
             Err(e) => {
                 out.warnings.push(format!("{}: {e}", peer.device_id));
                 continue;
@@ -576,6 +669,7 @@ async fn run_cloud_sync(
             if !seen.contains(&(*a, *b)) {
                 seen.push((*a, *b));
             }
+            state.reported_missing.remove(&missing_key(&peer.device_id, *a, *b));
         }
         if !vanished.is_empty() {
             let kind = if listing.names.is_empty() {
@@ -589,7 +683,11 @@ async fn run_cloud_sync(
                 peer.device_id,
                 describe_ranges(&vanished)
             );
-            record_cloud_tamper(ctx, &local_id, now_utc, kind, &detail, state, out);
+            if mark_missing(state, &peer.device_id, &vanished) {
+                record_cloud_tamper(ctx, &local_id, now_utc, kind, &detail, state, out);
+            } else {
+                engage_reserve_under_anti_cheat(ctx, now_utc, out);
+            }
             for (a, b) in &vanished {
                 let sealed = ctx.db.with_conn(|conn| {
                     match export_remote_batch_range(conn, &peer.device_id, *a, *b, group.key_epoch)? {
@@ -602,6 +700,7 @@ async fn run_cloud_sync(
                         backend
                             .put(&peer.device_id, &batch_name(*a, *b), bytes)
                             .await?;
+                        state.reported_missing.remove(&missing_key(&peer.device_id, *a, *b));
                         out.reuploaded_batches += 1;
                     }
                     None => out.warnings.push(format!(
@@ -665,7 +764,7 @@ async fn fetch_peer_batch(
 ) -> Result<FetchedBatch, SyncError> {
     let bytes = match backend.get(peer_id, name).await {
         Ok(b) => b,
-        Err(e @ SyncError::Unauthorized(_)) => return Err(e),
+        Err(e @ (SyncError::Unauthorized(_) | SyncError::ProviderUnavailable(_))) => return Err(e),
         Err(e) => return Ok(FetchedBatch::GetError(e.to_string())),
     };
     match open_batch(&group.group_key, Some(group.key_epoch), &bytes) {
@@ -1042,14 +1141,12 @@ pub fn requires_privileged_cloud_storage(conn: &Connection, now_utc: i64) -> boo
     )
 }
 
-pub fn save_cloud_account_for_mode(
-    conn: &Connection,
-    group_key_path: &Path,
-    account: &account::CloudAccount,
-    now_utc: i64,
-) -> Result<(), SyncError> {
+/// Uma operação de conta por vez neste processo. Vale para quem NÃO está com a trava do banco: nunca pegar com ela presa.
+static ACCOUNT_OP: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+
+fn save_account_to(privileged: bool, group_key_path: &Path, account: &account::CloudAccount) -> Result<(), SyncError> {
     let user_path = account_path(group_key_path);
-    if !requires_privileged_cloud_storage(conn, now_utc) {
+    if !privileged {
         return account::save_account(&user_path, account);
     }
     guard_ipc::default_guard_client()
@@ -1059,40 +1156,56 @@ pub fn save_cloud_account_for_mode(
     Ok(())
 }
 
-pub fn migrate_user_cloud_account_if_needed(
+/// Versão para quem já está com a trava do banco (transações de pareamento). Fora disso, [`save_cloud_account`].
+pub fn save_cloud_account_for_mode(
     conn: &Connection,
     group_key_path: &Path,
+    account: &account::CloudAccount,
     now_utc: i64,
-) -> Result<bool, SyncError> {
-    if !requires_privileged_cloud_storage(conn, now_utc) {
-        return Ok(false);
-    }
-    let user_path = account_path(group_key_path);
-    if !user_path.exists() {
-        return Ok(false);
-    }
-    let guard = guard_ipc::default_guard_client();
-    let status = guard.status().map_err(SyncError::from)?;
-    if status.connected {
-        account::clear_account(&user_path)?;
-        return Ok(true);
-    }
-    let Some(acc) = account::load_account(&user_path)? else {
-        return Ok(false);
-    };
-    guard.set_account(&acc).map_err(SyncError::from)?;
-    account::clear_account(&user_path)?;
-    Ok(true)
+) -> Result<(), SyncError> {
+    save_account_to(requires_privileged_cloud_storage(conn, now_utc), group_key_path, account)
 }
 
-pub fn resolve_cloud_status_for_mode(
-    conn: &Connection,
+/// O Guard pode demorar a responder: lê do banco se a conta fica no serviço, SOLTA a trava e só então fala com ele
+/// (com a trava presa, bloqueio e telas esperariam junto). Se o modo mudar no meio, a próxima rodada migra a conta.
+fn privileged_storage(db: &SyncDb, now_utc: i64) -> Result<bool, SyncError> {
+    db.with_conn(|conn| Ok(requires_privileged_cloud_storage(conn, now_utc)))
+}
+
+pub fn save_cloud_account(
+    db: &SyncDb,
     group_key_path: &Path,
+    account: &account::CloudAccount,
     now_utc: i64,
-) -> Result<Option<account::CloudAccountSummary>, SyncError> {
+) -> Result<(), SyncError> {
+    let _op = ACCOUNT_OP.lock();
+    save_account_to(privileged_storage(db, now_utc)?, group_key_path, account)
+}
+
+/// Leva a conta do arquivo do usuário para o serviço (só quando ele é quem guarda a conta).
+fn migrate_user_account(group_key_path: &Path) -> Result<(), SyncError> {
     let user_path = account_path(group_key_path);
-    if !requires_privileged_cloud_storage(conn, now_utc) {
-        if let Some(acc) = account::load_account(&user_path)? {
+    if !user_path.exists() {
+        return Ok(());
+    }
+    let guard = guard_ipc::default_guard_client();
+    if guard.status().map_err(SyncError::from)?.connected {
+        return account::clear_account(&user_path);
+    }
+    let Some(acc) = account::load_account(&user_path)? else {
+        return Ok(());
+    };
+    guard.set_account(&acc).map_err(SyncError::from)?;
+    // Trocada no meio (outro processo): a nova fica e migra na próxima rodada.
+    if account::load_account(&user_path)?.is_none_or(|disk| disk == acc) {
+        account::clear_account(&user_path)?;
+    }
+    Ok(())
+}
+
+fn cloud_status_from(privileged: bool, group_key_path: &Path) -> Result<Option<account::CloudAccountSummary>, SyncError> {
+    if !privileged {
+        if let Some(acc) = account::load_account(&account_path(group_key_path))? {
             return Ok(Some(acc.summary()));
         }
         if !cfg!(target_os = "android") {
@@ -1104,20 +1217,39 @@ pub fn resolve_cloud_status_for_mode(
         }
         return Ok(None);
     }
-    let _ = migrate_user_cloud_account_if_needed(conn, group_key_path, now_utc)?;
+    migrate_user_account(group_key_path)?;
     let summary = guard_ipc::default_guard_client()
         .status()
         .map_err(SyncError::from)?;
     Ok(summary.connected.then_some(summary))
 }
 
-pub fn resolve_cloud_backend_for_mode(
+#[cfg(test)]
+pub fn resolve_cloud_status_for_mode(
     conn: &Connection,
     group_key_path: &Path,
     now_utc: i64,
+) -> Result<Option<account::CloudAccountSummary>, SyncError> {
+    cloud_status_from(requires_privileged_cloud_storage(conn, now_utc), group_key_path)
+}
+
+pub fn resolve_cloud_status(
+    db: &SyncDb,
+    group_key_path: &Path,
+    now_utc: i64,
+) -> Result<Option<account::CloudAccountSummary>, SyncError> {
+    let _op = ACCOUNT_OP.lock();
+    cloud_status_from(privileged_storage(db, now_utc)?, group_key_path)
+}
+
+pub fn resolve_cloud_backend(
+    db: &SyncDb,
+    group_key_path: &Path,
+    now_utc: i64,
 ) -> Result<Option<CloudBackend>, SyncError> {
-    let user_path = account_path(group_key_path);
-    if !requires_privileged_cloud_storage(conn, now_utc) {
+    let _op = ACCOUNT_OP.lock();
+    if !privileged_storage(db, now_utc)? {
+        let user_path = account_path(group_key_path);
         if let Some(acc) = account::load_account(&user_path)? {
             return Ok(Some(CloudBackend::new(acc, Some(user_path))));
         }
@@ -1131,7 +1263,7 @@ pub fn resolve_cloud_backend_for_mode(
         }
         return Ok(None);
     }
-    let _ = migrate_user_cloud_account_if_needed(conn, group_key_path, now_utc)?;
+    migrate_user_account(group_key_path)?;
     let guard = guard_ipc::default_guard_client();
     let summary = guard.status().map_err(SyncError::from)?;
     Ok(summary
@@ -1144,9 +1276,7 @@ pub async fn sync_with_cloud_for_mode(
     skip_download: &HashSet<String>,
     now_utc: i64,
 ) -> CloudSyncOutcome {
-    let resolved = ctx
-        .db
-        .with_conn(|conn| resolve_cloud_backend_for_mode(conn, &ctx.group_key_path, now_utc));
+    let resolved = resolve_cloud_backend(&ctx.db, &ctx.group_key_path, now_utc);
     match resolved {
         Ok(Some(backend)) => cloud_sync_once(ctx, &backend, skip_download, now_utc).await,
         Ok(None) => CloudSyncOutcome::default(),
@@ -1174,7 +1304,9 @@ pub async fn sync_with_cloud_for_mode(
         }
         Err(e) => {
             let msg = match e {
-                SyncError::Network(m) | SyncError::Unauthorized(m) => m,
+                SyncError::Network(m)
+                | SyncError::Unauthorized(m)
+                | SyncError::ProviderUnavailable(m) => m,
                 other => other.to_string(),
             };
             let mut state = ctx.db.with_conn(|c| Ok(load_state(c))).unwrap_or_default();
@@ -1263,13 +1395,103 @@ pub fn publish_account_update(
 
 /// S3-1 (lado do filho): aplica a conta mais recente publicada por um responsável pareado, se for
 /// mais nova que a última aplicada (ou que o pareamento). Devolve `true` se a conta mudou.
-pub fn apply_guardian_account_update(
-    conn: &Connection,
-    group_key_path: &Path,
-    now_utc: i64,
-) -> Result<bool, SyncError> {
-    if !is_parental_child(conn) {
+///
+/// Lê a revisão pendente, solta a trava do banco, grava a conta (Guard ou arquivo) e só então anota a revisão, se ela
+/// ainda for a pendente.
+pub fn apply_guardian_account(db: &SyncDb, group_key_path: &Path, now_utc: i64) -> Result<bool, SyncError> {
+    let _op = ACCOUNT_OP.lock();
+    let pending = db.with_conn(|conn| {
+        Ok(pending_guardian_account(conn)?.map(|p| (p, requires_privileged_cloud_storage(conn, now_utc))))
+    })?;
+    let Some(((rev, new_account), privileged)) = pending else {
         return Ok(false);
+    };
+    deliver_guardian_account(privileged, group_key_path, new_account.as_ref())?;
+    db.with_conn(|conn| commit_guardian_account(conn, rev, now_utc))
+}
+
+/// O mesmo para quem já tem a conexão na mão (testes).
+#[cfg(test)]
+pub fn apply_guardian_account_update(conn: &Connection, group_key_path: &Path, now_utc: i64) -> Result<bool, SyncError> {
+    let Some((rev, new_account)) = pending_guardian_account(conn)? else {
+        return Ok(false);
+    };
+    let privileged = requires_privileged_cloud_storage(conn, now_utc);
+    deliver_guardian_account(privileged, group_key_path, new_account.as_ref())?;
+    commit_guardian_account(conn, rev, now_utc)
+}
+
+fn deliver_guardian_account(
+    privileged: bool,
+    group_key_path: &Path,
+    account: Option<&account::CloudAccount>,
+) -> Result<(), SyncError> {
+    if let Some(acc) = account {
+        return save_account_to(privileged, group_key_path, acc);
+    }
+    if !cfg!(target_os = "android") {
+        match guard_ipc::default_guard_client().disconnect(None, true) {
+            Ok(()) | Err(guard_ipc::GuardClientError::ServiceAbsent(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    account::clear_account(&account_path(group_key_path))
+}
+
+fn commit_guardian_account(conn: &Connection, rev: i64, now_utc: i64) -> Result<bool, SyncError> {
+    // Já anotada por outro processo, ou o aparelho deixou de ser filho: não mexe no estado de agora. Se chegou uma
+    // revisão ainda mais nova, anota esta e a próxima chamada aplica a outra.
+    if pending_guardian_account(conn)?.is_none_or(|(pending, _)| pending < rev) {
+        return Ok(false);
+    }
+    clear_state(conn);
+    upsert_cfg(conn, ACCOUNT_PARENT_REV_KEY, &rev.to_string(), now_utc)?;
+    upsert_cfg(conn, ACCOUNT_REV_APPLIED_KEY, &rev.to_string(), now_utc)?;
+    Ok(true)
+}
+
+/// Contas publicadas pelos responsáveis ativos deste filho: `(revisão, conta)`. "Desconectei" (`None`) só entra se a última
+/// conta enviada veio do MESMO responsável: quem desliga a própria nuvem não corta o filho da conta de outro responsável.
+fn guardian_account_updates(conn: &Connection) -> Result<Vec<(i64, Option<account::CloudAccount>)>, SyncError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.device_id, r.payload_json FROM sync_journal_remote r
+         JOIN paired_devices d ON d.device_id = r.device_id
+         WHERE r.payload_type = ?1 AND r.applied = 1 AND d.revoked = 0
+           AND UPPER(d.role) = 'PARENT'",
+    )?;
+    let rows = stmt.query_map([super::journal::PAYLOAD_CLOUD_ACCOUNT_UPDATE], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let all: Vec<(String, i64, Option<account::CloudAccount>)> = rows
+        .flatten()
+        .filter_map(|(from, raw)| match serde_json::from_str::<JournalPayload>(&raw) {
+            Ok(JournalPayload::CloudAccountUpdate { revision_utc, account }) => Some((from, revision_utc, account)),
+            _ => None,
+        })
+        .collect();
+    let sent: Vec<(String, i64)> = all.iter().filter(|(_, _, a)| a.is_some()).map(|(f, r, _)| (f.clone(), *r)).collect();
+    Ok(all
+        .into_iter()
+        .filter(|(from, rev, account)| {
+            account.is_some()
+                || sent.iter().filter(|(_, r)| r < rev).max_by_key(|(_, r)| *r).is_some_and(|(owner, _)| owner == from)
+        })
+        .map(|(_, rev, account)| (rev, account))
+        .collect())
+}
+
+/// Guard: a última ordem dos responsáveis é mesmo "desconectar"?
+pub(crate) fn guardian_ordered_disconnect(conn: &Connection) -> bool {
+    guardian_account_updates(conn)
+        .ok()
+        .and_then(|u| u.into_iter().max_by_key(|(rev, _)| *rev))
+        .is_some_and(|(_, account)| account.is_none())
+}
+
+/// Conta mais recente publicada por um responsável e ainda não aplicada neste filho: `(revisão, conta)`.
+fn pending_guardian_account(conn: &Connection) -> Result<Option<(i64, Option<account::CloudAccount>)>, SyncError> {
+    if !is_parental_child(conn) {
+        return Ok(None);
     }
     let parent_rev: Option<i64> = conn
         .query_row(
@@ -1279,24 +1501,7 @@ pub fn apply_guardian_account_update(
         )
         .optional()?
         .and_then(|v| v.parse().ok());
-    let mut stmt = conn.prepare(
-        "SELECT r.payload_json FROM sync_journal_remote r
-         JOIN paired_devices d ON d.device_id = r.device_id
-         WHERE r.payload_type = ?1 AND r.applied = 1 AND d.revoked = 0
-           AND UPPER(d.role) = 'PARENT'",
-    )?;
-    let rows = stmt.query_map([super::journal::PAYLOAD_CLOUD_ACCOUNT_UPDATE], |r| {
-        r.get::<_, String>(0)
-    })?;
-    let updates: Vec<(i64, Option<account::CloudAccount>)> = rows
-        .flatten()
-        .filter_map(|raw| match serde_json::from_str::<JournalPayload>(&raw) {
-            Ok(JournalPayload::CloudAccountUpdate { revision_utc, account }) => {
-                Some((revision_utc, account))
-            }
-            _ => None,
-        })
-        .collect();
+    let updates = guardian_account_updates(conn)?;
     let applied_rev: i64 = match parent_rev {
         Some(rev) => rev,
         None => {
@@ -1325,26 +1530,7 @@ pub fn apply_guardian_account_update(
             best = Some((revision_utc, account));
         }
     }
-    let Some((rev, new_account)) = best else {
-        return Ok(false);
-    };
-    let path = account_path(group_key_path);
-    match new_account {
-        Some(ref acc) => save_cloud_account_for_mode(conn, group_key_path, acc, now_utc)?,
-        None => {
-            if !cfg!(target_os = "android") {
-                match guard_ipc::default_guard_client().disconnect(None, true) {
-                    Ok(()) | Err(guard_ipc::GuardClientError::ServiceAbsent(_)) => {}
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            account::clear_account(&path)?;
-        }
-    }
-    clear_state(conn);
-    upsert_cfg(conn, ACCOUNT_PARENT_REV_KEY, &rev.to_string(), now_utc)?;
-    upsert_cfg(conn, ACCOUNT_REV_APPLIED_KEY, &rev.to_string(), now_utc)?;
-    Ok(true)
+    Ok(best)
 }
 
 /// Desconectar a conta de nuvem. Recusado com Anti-Burla ativo e, como filho no modo parental,
