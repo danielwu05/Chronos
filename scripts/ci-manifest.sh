@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Builds and signs latest.json for a release (publish job of .github/workflows/release.yml).
-# Usage: SIGNING_KEY=<Ed25519 PEM> scripts/ci-manifest.sh <version> <dist-dir> <windows-job-result>
+# Usage: SIGNING_KEY=<Ed25519 PEM> scripts/ci-manifest.sh <version> <dist-dir> <windows-job-result> <android-job-result>
 #
-# Reads from <dist-dir>: chronos-linux-x64-<version>.tar.gz, notes.md and, when the Windows job succeeded,
-# Chronos-Setup-<version>.exe. Writes latest.json and latest.json.sig there.
-# If the Windows job did not succeed the manifest lists only linux-x64: Linux keeps updating and Windows is offered
-# nothing. "Re-run failed jobs" then publishes the manifest with both.
+# Reads from <dist-dir>: chronos-linux-x64-<version>.tar.gz, notes.md and, when their jobs succeeded,
+# Chronos-Setup-<version>.exe and chronos-android-<version>.apk. Writes latest.json and latest.json.sig there.
+# A platform whose job did not succeed stays out of the manifest: the others keep updating and it is offered nothing.
+# "Re-run failed jobs" then publishes the complete manifest.
 set -euo pipefail
 
-VERSION="$1" DIST="$2" WINDOWS_RESULT="$3"
+VERSION="$1" DIST="$2" WINDOWS_RESULT="$3" ANDROID_RESULT="${4:-}"
 fail() { echo "::error::$*" >&2; exit 1; }
 
 rm -f "$DIST/latest.json" "$DIST/latest.json.sig"
@@ -26,6 +26,13 @@ if [ "$WINDOWS_RESULT" = success ]; then
   add_asset windows-x64 "Chronos-Setup-$VERSION.exe"
 else
   echo "::warning::Job do Windows: $WINDOWS_RESULT. Manifesto só com linux-x64; refaça os jobs que falharam para incluir o Windows."
+fi
+
+# Same key the Android app looks for (lib/services/update_service.dart).
+if [ "$ANDROID_RESULT" = success ]; then
+  add_asset android-apk "chronos-android-$VERSION.apk"
+else
+  echo "::warning::Job do Android: ${ANDROID_RESULT:-sem resultado}. Manifesto sem o APK; refaça os jobs que falharam para incluir o Android."
 fi
 
 GUARD_SHA="$(sha256sum "$(dirname "$0")/../system/guard/chronos-guard" | cut -d' ' -f1)"

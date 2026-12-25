@@ -428,6 +428,31 @@ pub fn write_guard_conf_at(
     Ok(conf_path)
 }
 
+/// LocalSystem, LocalService and NetworkService: accounts of services, never of the person who uses Chronos.
+fn is_service_account_sid(sid: &str) -> bool {
+    matches!(sid.trim(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20")
+}
+
+/// `write-conf` as the Setup calls it. In an update started by the service the Setup runs as LocalSystem, without a
+/// desktop: the user it finds is SYSTEM and "Documents" is the one of SYSTEM. Recording that would lock the app out of
+/// the service, so the owner, database and session of the installed version stay.
+pub fn write_guard_conf_for_setup(
+    store_dir: &Path,
+    owner_sid: &str,
+    db_path: Option<&str>,
+    owner_session_id: Option<u32>,
+) -> Result<PathBuf, String> {
+    if !is_service_account_sid(owner_sid) {
+        return write_guard_conf_at(store_dir, owner_sid, db_path, owner_session_id);
+    }
+    let conf_path = store_dir.join("guard.conf");
+    let current = std::fs::read_to_string(&conf_path).unwrap_or_default();
+    match parse_conf_value(&current, "OWNER_SID") {
+        Some(sid) if is_valid_windows_sid(&sid) && !is_service_account_sid(&sid) => Ok(conf_path),
+        _ => Err(format!("no user to record as the owner in {}", conf_path.display())),
+    }
+}
+
 /// Resolves `(owner_sid, owner_session_id)` for `chronos_guard_win write-conf`:
 /// 1. Explicit `--owner-sid` override (if valid).
 /// 2. Interactive desktop shell `(sid, session_id)` (prefers logged-in user over UAC admin).
@@ -8115,6 +8140,41 @@ mod tests {
             }));
             assert_eq!(protection_state_outside_db(), "none");
         }
+    }
+
+    #[test]
+    fn write_conf_run_by_the_service_keeps_owner_database_and_session() {
+        const USER: &str = "S-1-5-21-100-200-300-1001";
+        const SYS_DB: &str = r"C:\Windows\System32\config\systemprofile\Documents\chronos.db";
+        let dir = std::env::temp_dir().join(format!("chronos_write_conf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conf = dir.join("guard.conf");
+        let install = |sid: &str, db: &str, sess| write_guard_conf_for_setup(&dir, sid, Some(db), sess);
+
+        // No previous configuration: SYSTEM is never recorded as the owner.
+        for sid in ["S-1-5-18", "S-1-5-19", "S-1-5-20"] {
+            assert!(install(sid, SYS_DB, None).is_err());
+            assert!(!conf.exists());
+        }
+        // Normal install, then a silent update started by the service (LocalSystem).
+        install(USER, r"D:\Docs\chronos.db", Some(2)).unwrap();
+        let before = std::fs::read_to_string(&conf).unwrap();
+        for sid in ["S-1-5-18", " S-1-5-18 "] {
+            install(sid, SYS_DB, None).unwrap();
+            assert_eq!(std::fs::read_to_string(&conf).unwrap(), before);
+        }
+        // A manual reinstall by a person still updates it.
+        install("S-1-5-21-100-200-300-1002", r"E:\x.db", Some(3)).unwrap();
+        let now = std::fs::read_to_string(&conf).unwrap();
+        assert_eq!(parse_conf_value(&now, "OWNER_SID").as_deref(), Some("S-1-5-21-100-200-300-1002"));
+        assert_eq!(parse_conf_value(&now, "DB_PATH").as_deref(), Some(r"E:\x.db"));
+        // Damaged previous files are not trusted, and are left as they were.
+        for bad in ["", "OWNER_SID=\"x\"", "OWNER_SID=\"S-1-5-18\""] {
+            std::fs::write(&conf, bad).unwrap();
+            assert!(install("S-1-5-18", SYS_DB, None).is_err(), "{bad:?}");
+            assert_eq!(std::fs::read_to_string(&conf).unwrap(), bad);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

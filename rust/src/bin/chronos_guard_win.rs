@@ -39,7 +39,7 @@ mod win_service {
         read_private_block_conf, register_guard_service_with, resolve_write_conf_owner,
         sync_windows_clock, sync_windows_db_guard, uninstall_guard_service_with,
         win_pipe_server::{run_pipe_server_loop, unblock_pipe_server},
-        windows_program_data_dir, write_guard_conf_at, AntiCheatUninstallState, GuardRequest,
+        windows_program_data_dir, write_guard_conf_for_setup, AntiCheatUninstallState, GuardRequest,
         GuardResponse, RealGuardEnv, GUARD_SERVICE_NAME,
     };
 
@@ -316,7 +316,7 @@ mod win_service {
                         return 1;
                     }
                 };
-                match write_guard_conf_at(&store_dir, &owner_sid, db_path.as_deref(), session_id) {
+                match write_guard_conf_for_setup(&store_dir, &owner_sid, db_path.as_deref(), session_id) {
                     Ok(path) => {
                         println!("{}", path.display());
                         0

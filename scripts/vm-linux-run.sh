@@ -31,10 +31,10 @@ case "${1:-}" in
     python3 "$ROOT/scripts/gen-changelog.py" --repo "$ROOT" --out "$ROOT/assets/changelog.json" --current "$VERSION0" >/dev/null || true  # CHANGELOG-TAB
     rsync -a --delete --exclude build/ --exclude .dart_tool/ --exclude rust/target/ --exclude .git/ --exclude android/.gradle/ \
       "$ROOT/" "tester@$(ip_of):chronos/"
-    VERSION="$(grep '^version:' "$ROOT/pubspec.yaml" | awk '{print $2}' | cut -d+ -f1)"
-    S "set -e; export PATH=\$HOME/flutter/bin:\$HOME/.cargo/bin:\$PATH; cd chronos;
+    VERSION="${VERSION:-$VERSION0}"   # VERSION=1.3.1-rc.1 bash … build: finge uma versão antiga (teste da atualização)
+    S "set -e; export CHRONOS_VERSION=$VERSION PATH=\$HOME/flutter/bin:\$HOME/.cargo/bin:\$PATH; cd chronos;
        (cd rust && cargo build --release --bin chronos_proxy --bin chronos_vault 2>&1 | tail -2);
-       flutter pub get >/dev/null; flutter build linux --release --no-tree-shake-icons --build-name $VERSION --dart-define=CHRONOS_VERSION=$VERSION 2>&1 | tail -3;
+       flutter pub get >/dev/null; flutter build linux --release --no-tree-shake-icons --build-name ${VERSION%%[-+]*} --dart-define=CHRONOS_VERSION=$VERSION 2>&1 | tail -3;
        test -x build/linux/x64/release/bundle/chronos_app; mkdir -p dist; tar -czf dist/chronos-linux-x64-$VERSION.tar.gz -C build/linux/x64/release/bundle .; ls -la dist" ;;
   install)
     # Mesmos passos do scripts/install.sh, mas com o pacote local (a chave de assinatura só existe na CI).

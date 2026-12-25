@@ -156,6 +156,7 @@ polkit.addRule(function(action, subject) {
     var cmd = action.lookup("command_line") || "";
     if (cmd === "/usr/local/lib/chronos/chronos-guard apply" ||
         cmd === "/usr/local/lib/chronos/chronos-guard apply --quiet" ||
+        /^\/usr\/local\/lib\/chronos\/chronos-guard update-app ${ESCAPED_HOME}\/\.local\/share\/chronos\/app\/\.download\/chronos-linux-x64-[0-9A-Za-z.+-]+\.tar\.gz$/.test(cmd) ||
         /^\/usr\/local\/lib\/chronos\/chronos-guard update-crx ${ESCAPED_HOME}\/\.local\/share\/chronos\/guard\/build\/chronos\.crx [0-9.]+$/.test(cmd) ||
         cmd === "/usr/local/lib/chronos/chronos-guard update-ca ${TARGET_HOME}/.local/share/chronos/ca/chronos-proxy-ca.crt ${TARGET_HOME}/.local/share/chronos/proxy.pac" ||
         /^\/usr\/local\/lib\/chronos\/chronos-guard set-dns (adguard|cloudflare|opendns) 1$/.test(cmd) ||

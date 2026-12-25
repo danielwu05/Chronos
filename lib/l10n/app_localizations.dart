@@ -4553,11 +4553,35 @@ abstract class AppLocalizations {
   /// **'Você está na versão {p0}. Para atualizar, baixe o instalador na página da versão nova.'**
   String voceEstaNaVersaoP0BaixeNaPagina(Object p0);
 
-  /// No description provided for @abrirPaginaDaVersao.
+  /// No description provided for @verNoGithub.
   ///
   /// In pt, this message translates to:
-  /// **'Abrir página da versão'**
-  String get abrirPaginaDaVersao;
+  /// **'Ver no GitHub'**
+  String get verNoGithub;
+
+  /// No description provided for @confirmeNoInstaladorDoAndroid.
+  ///
+  /// In pt, this message translates to:
+  /// **'Confirme na janela do Android. Na primeira vez, ele pede para permitir instalações pelo Chronos.'**
+  String get confirmeNoInstaladorDoAndroid;
+
+  /// No description provided for @instaladorDoAndroidNaoAbriu.
+  ///
+  /// In pt, this message translates to:
+  /// **'O instalador do Android não abriu.'**
+  String get instaladorDoAndroidNaoAbriu;
+
+  /// No description provided for @chronosVaiFecharEReabrir.
+  ///
+  /// In pt, this message translates to:
+  /// **'O Chronos vai fechar e reabrir sozinho, na bandeja, quando terminar.'**
+  String get chronosVaiFecharEReabrir;
+
+  /// No description provided for @instalacaoNaoTerminou.
+  ///
+  /// In pt, this message translates to:
+  /// **'a instalação não terminou. Tente de novo ou baixe pelo GitHub.'**
+  String get instalacaoNaoTerminou;
 
   /// No description provided for @navegadorNaoAbriuUseOEnderecoP0.
   ///

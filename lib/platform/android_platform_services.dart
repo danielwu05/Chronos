@@ -241,6 +241,15 @@ class AndroidPlatformServices extends PlatformServices {
     }
   }
 
+  /// Opens the system installer for an APK in the app's cache folder. `false` = it could not be opened.
+  Future<bool> installApk(String path) async {
+    try {
+      return await _channel.invokeMethod<bool>('installApk', {'path': path}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Future<bool> openFile(String path) async {
     final trimmed = path.trim();

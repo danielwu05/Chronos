@@ -253,7 +253,7 @@ begin
   end;
 
   { Fallback: write %ProgramData%\Chronos\guard.conf directly if write-conf did not create it. }
-  if (not FileExists(ConfPath)) and (UserSid <> '') then
+  if (not FileExists(ConfPath)) and (UserSid <> '') and (UserSid <> 'S-1-5-18') then
   begin
     ConfContent :=
       '# Chronos Guard Service Configuration' + #13#10 +

@@ -324,6 +324,9 @@ class ChronosPlatformChannel private constructor(
                 val url = call.argument<String>("url") ?: ""
                 result.success(openUrl(url))
             }
+            "installApk" -> {
+                result.success(installApk(call.argument<String>("path") ?: ""))
+            }
             "openFile" -> {
                 val path = call.argument<String>("path") ?: ""
                 result.success(openFile(path))
@@ -1061,6 +1064,28 @@ class ChronosPlatformChannel private constructor(
             context.startActivity(intent)
             true
         } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Opens the system installer with an update already checked by the app. Android asks for the confirmation (and, the
+     * first time, for the permission to install) and refuses an APK signed with another key.
+     */
+    private fun installApk(path: String): Boolean {
+        return try {
+            val apk = File(path).canonicalFile
+            if (!apk.isFile || apk.extension != "apk" || !apk.startsWith(context.cacheDir.canonicalFile)) return false
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            )
+            true
+        } catch (e: Throwable) {
+            Log.w(TAG, "installApk failed", e)
             false
         }
     }

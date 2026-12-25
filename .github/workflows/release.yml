@@ -445,7 +445,7 @@ jobs:
         env:
           SIGNING_KEY: ${{ secrets.CHRONOS_UPDATE_SIGNING_KEY }}
         run: |
-          bash scripts/ci-manifest.sh "${{ steps.ver.outputs.version }}" dist "${{ needs.windows-x64.result }}"
+          bash scripts/ci-manifest.sh "${{ steps.ver.outputs.version }}" dist "${{ needs.windows-x64.result }}" "${{ needs.android.result }}"
           cp scripts/install.sh dist/install.sh
           ls -la dist
 

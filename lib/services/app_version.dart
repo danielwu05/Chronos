@@ -46,5 +46,6 @@ bool isRunningFromInstallRoot({
       exe.startsWith('$guardBundleRoot/');
 }
 
-/// Release builds installed by `install.sh` / the updater are the only ones that self-update.
-bool get isReleaseBuild => !appVersion.endsWith('-dev') && isRunningFromInstallRoot();
+/// Only installed release builds look for updates. Android has no install folder: there the version baked in by CI
+/// is what tells a release from a dev build.
+bool get isReleaseBuild => !appVersion.endsWith('-dev') && (Platform.isAndroid || isRunningFromInstallRoot());

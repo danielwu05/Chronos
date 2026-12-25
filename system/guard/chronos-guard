@@ -2395,6 +2395,14 @@ polkit.addRule(function(action, subject) {
           cmd.indexOf("/usr/local/lib/chronos/chronos-guard contract-release " + subject.user + " guardian:") === 0) {
         return polkit.Result.AUTH_ADMIN;
       }
+      // In-app update, without a password nobody here has: update-app copies the package to a root-only folder, checks
+      // the release signature and refuses an older version. Allowed here and not only in the 49 rules, because an
+      // update does not rewrite those.
+      if (cmd.split(" ").length === 3 &&
+          cmd.indexOf("/usr/local/lib/chronos/chronos-guard update-app /home/" + subject.user + "/.local/share/chronos/app/.download/") === 0 &&
+          /\/\.download\/chronos-linux-x64-[0-9A-Za-z.+-]+\.tar\.gz$/.test(cmd)) {
+        return polkit.Result.YES;
+      }
       if (cmd === "/usr/local/lib/chronos/chronos-guard apply" ||
           cmd === "/usr/local/lib/chronos/chronos-guard apply --quiet" ||
           /^\/usr\/local\/lib\/chronos\/chronos-guard update-crx \/[^ ]+\/\.local\/share\/chronos\/guard\/build\/chronos\.crx [0-9.]+$/.test(cmd) ||
@@ -3271,6 +3279,10 @@ cmd_update_app() {
   set_conf_app_version "$VERIFIED_APP_VERSION"
   if [ -z "$GUARD_ROOT" ] && [ -f "$CRX" ]; then
     "$lib_dir/chronos-guard" apply --quiet >/dev/null 2>&1 || true
+  fi
+  # The running watcher and vault would keep the old code until the next boot.
+  if [ -z "$GUARD_ROOT" ]; then
+    systemctl --no-block try-restart chronos-guard.service >/dev/null 2>&1 || true
   fi
   echo "chronos-guard: aplicativo atualizado para versão $VERIFIED_APP_VERSION."
 }

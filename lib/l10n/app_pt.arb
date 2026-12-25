@@ -1547,7 +1547,11 @@
       }
     }
   },
-  "abrirPaginaDaVersao": "Abrir página da versão",
+  "verNoGithub": "Ver no GitHub",
+  "confirmeNoInstaladorDoAndroid": "Confirme na janela do Android. Na primeira vez, ele pede para permitir instalações pelo Chronos.",
+  "instaladorDoAndroidNaoAbriu": "O instalador do Android não abriu.",
+  "chronosVaiFecharEReabrir": "O Chronos vai fechar e reabrir sozinho, na bandeja, quando terminar.",
+  "instalacaoNaoTerminou": "a instalação não terminou. Tente de novo ou baixe pelo GitHub.",
   "navegadorNaoAbriuUseOEnderecoP0": "Não foi possível abrir o navegador. Use este endereço: {p0}",
   "@navegadorNaoAbriuUseOEnderecoP0": {
     "placeholders": {

@@ -574,6 +574,7 @@ Future<void> checkDiskFullNotice({
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  final ReopenDetector _reopenDetector = ReopenDetector();
   bool get _isAndroid => widget.isAndroidOverride ?? Platform.isAndroid;
 
   /// Quarantine (approve / block programs from temp and download folders) is a
@@ -682,7 +683,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           .where((e) => e['type'] == 'tile_action')
           .listen((_) => unawaited(_checkPendingTileAction()));
     }
-    // Self-update: ask once per app start when a newer signed release exists.
+    // Self-update: at app start and each time the window is opened again (didChangeAppLifecycleState).
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         unawaited(checkAndPromptForUpdate(context));
@@ -844,6 +845,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_reopenDetector.onState(state) && mounted) unawaited(checkAndPromptForUpdate(context));
     if (state == AppLifecycleState.resumed &&
         Platform.isAndroid &&
         !Platform.environment.containsKey('FLUTTER_TEST')) {

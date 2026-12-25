@@ -1,4 +1,5 @@
 import 'package:chronos_app/services/app_locale.dart';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,41 +7,107 @@ import '../platform/platform_services.dart';
 import '../theme/theme_context.dart';
 
 import '../services/app_version.dart';
+import '../services/notification_service.dart';
 import '../services/update_service.dart';
 
-/// Checks GitHub Releases and, when a newer signed version exists, asks the user to update.
-/// "Depois" stores nothing, so the question comes back on the next app start.
-/// Where the app cannot install (Windows), it only answers when asked ([manual]). [service] is given by tests.
+/// State of the update question in this process. Chronos stays in the background for days, so "opening the app" is
+/// both the process start and the window coming back (see [ReopenDetector]).
+class UpdatePrompt {
+  UpdatePrompt._();
+
+  /// GitHub allows 60 anonymous calls per hour.
+  static const Duration minGap = Duration(minutes: 1);
+  static DateTime? lastAutoCheck;
+  static bool _dialogOpen = false;
+  static String? _notifiedVersion;
+  static Future<void> Function(String title, String body) _notify = _systemNotification;
+
+  static Future<void> _systemNotification(String title, String body) =>
+      NotificationService().sendNotification(title: title, body: body, tag: 'chronos-update');
+
+  @visibleForTesting
+  static void resetForTest({Future<void> Function(String title, String body)? notify}) {
+    lastAutoCheck = null;
+    _dialogOpen = false;
+    _notifiedVersion = null;
+    _notify = notify ?? _systemNotification;
+  }
+
+  static bool _takeAutoCheck() {
+    final now = DateTime.now();
+    final last = lastAutoCheck;
+    // abs(): a clock moved back must not stop the checks.
+    if (last != null && now.difference(last).abs() < minGap) return false;
+    lastAutoCheck = now;
+    return true;
+  }
+
+  /// The window may be hidden (start with the system): the notification tells once per version.
+  static Future<void> _notifyOnce(UpdateInfo info, String body) async {
+    if (_notifiedVersion == info.version) return;
+    _notifiedVersion = info.version;
+    try {
+      await _notify(tr.novaVersaoDoChronosP0(info.version), body);
+    } catch (_) {}
+  }
+}
+
+/// Tells when the app window was opened again: `resumed` after having been `hidden` (closed to the tray, minimized or,
+/// on Android, in the background). Only losing and getting the focus does not count.
+class ReopenDetector {
+  bool _wasHidden = false;
+
+  bool onState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden) _wasHidden = true;
+    if (state != AppLifecycleState.resumed) return false;
+    final reopened = _wasHidden;
+    _wasHidden = false;
+    return reopened;
+  }
+}
+
+String _currentVersionText(UpdateInfo info) =>
+    info.canInstall ? tr.voceEstaNaVersaoP0Deseja(appVersion) : tr.voceEstaNaVersaoP0BaixeNaPagina(appVersion);
+
+/// Checks GitHub Releases and, when a newer signed version exists, tells the user and offers to install it.
+/// "Depois" stores nothing, so the question comes back the next time the app is opened. [service] is given by tests.
 Future<void> checkAndPromptForUpdate(BuildContext context, {bool manual = false, UpdateService? service}) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   final enabled = service != null || isReleaseBuild;
-  if (!manual && !enabled) return;
-  if (manual && !enabled) {
-    messenger?.showSnackBar(SnackBar(
-      content: Text(tr.atualizacaoAutomaticaSoFuncionaNaVersao),
-    ));
+  if (!enabled) {
+    if (manual) {
+      messenger?.showSnackBar(SnackBar(
+        content: Text(tr.atualizacaoAutomaticaSoFuncionaNaVersao),
+      ));
+    }
     return;
   }
+  if (UpdatePrompt._dialogOpen) return;
+  if (!manual && !UpdatePrompt._takeAutoCheck()) return;
 
   final updates = service ?? UpdateService();
-  if (!manual && !updates.canInstall) return;
   final (:info, :upToDate) = await updates.check();
-  if (!context.mounted) return;
+  if (!context.mounted || UpdatePrompt._dialogOpen) return;
   if (info == null) {
     if (manual) {
-      final unsure = updates.platformKey == 'windows-x64' && !upToDate;
       messenger?.showSnackBar(SnackBar(
-        content: Text(unsure ? tr.naoDeuParaConfirmarVersaoNovaP0(appVersion) : tr.oChronosJaEstaNaVersao(appVersion)),
+        content: Text(upToDate ? tr.oChronosJaEstaNaVersao(appVersion) : tr.naoDeuParaConfirmarVersaoNovaP0(appVersion)),
       ));
     }
     return;
   }
 
-  await showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => UpdateDialog(info: info, service: updates),
-  );
+  if (!manual) unawaited(UpdatePrompt._notifyOnce(info, _currentVersionText(info)));
+  UpdatePrompt._dialogOpen = true;
+  try {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => UpdateDialog(info: info, service: updates),
+    );
+  } finally {
+    UpdatePrompt._dialogOpen = false;
+  }
 }
 
 class UpdateDialog extends StatefulWidget {
@@ -60,6 +127,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
   double? _fraction;
   String? _error;
   String? _warning;
+  String? _hint;
+
+  /// The Setup closes the app well before this (30 MB, a few seconds).
+  static const Duration _setupTimeout = Duration(minutes: 5);
 
   String _stageLabel(UpdateStage s) => switch (s) {
         UpdateStage.downloading => tr.baixando,
@@ -69,24 +140,38 @@ class _UpdateDialogState extends State<UpdateDialog> {
         UpdateStage.restarting => tr.reiniciandoOChronos,
       };
 
-  /// Only opens the browser: downloads nothing and keeps Chronos running.
+  /// Only opens the browser: downloads nothing and keeps the update on offer.
   Future<void> _openPage() async {
     var opened = false;
     try {
       opened = await (widget.openUrl ?? PlatformServices.current.openUrl)(widget.info.pageUrl);
     } catch (_) {}
     if (!mounted) return;
-    if (opened) {
-      Navigator.of(context).pop();
-    } else {
-      setState(() => _error = tr.navegadorNaoAbriuUseOEnderecoP0(widget.info.pageUrl));
+    setState(() => _error = opened ? null : tr.navegadorNaoAbriuUseOEnderecoP0(widget.info.pageUrl));
+  }
+
+  /// Android asks in its own window, and the user may cancel there. On Windows the Setup closes Chronos and the service
+  /// opens it again, so still being here after [_setupTimeout] means that it failed.
+  Future<void> _waitForInstaller() async {
+    if (!mounted) return;
+    if (widget.service.platformKey == UpdateService.androidPlatformKey) {
+      setState(() {
+        _running = false;
+        _hint = tr.confirmeNoInstaladorDoAndroid;
+      });
+      return;
     }
+    setState(() => _hint = tr.chronosVaiFecharEReabrir);
+    await Future<void>.delayed(_setupTimeout);
+    if (mounted) setState(() => _hint = null);
+    throw StateError(tr.instalacaoNaoTerminou);
   }
 
   Future<void> _update() async {
     setState(() {
       _running = true;
       _error = null;
+      _hint = null;
     });
     try {
       final exe = await widget.service.downloadAndInstall(widget.info, (stage, fraction) {
@@ -97,6 +182,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
           });
         }
       });
+      if (exe == null) {
+        await _waitForInstaller();
+        return;
+      }
       if (await widget.service.guardNeedsUpdate(widget.info)) {
         setState(() {
           _stage = UpdateStage.guard;
@@ -124,7 +213,6 @@ class _UpdateDialogState extends State<UpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final info = widget.info;
-    final canInstall = widget.service.canInstall;
     return AlertDialog(
       title: Text(tr.novaVersaoDoChronosP0(info.version)),
       content: SizedBox(
@@ -133,7 +221,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(canInstall ? tr.voceEstaNaVersaoP0Deseja(appVersion) : tr.voceEstaNaVersaoP0BaixeNaPagina(appVersion)),
+            Text(_currentVersionText(info)),
             if (info.notes.trim().isNotEmpty) ...[
               const SizedBox(height: 12),
               ConstrainedBox(
@@ -148,6 +236,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
               Text(_stageLabel(_stage!)),
               const SizedBox(height: 8),
               LinearProgressIndicator(value: _fraction),
+            ],
+            if (_hint != null) ...[
+              const SizedBox(height: 12),
+              Text(_hint!),
             ],
             if (_warning != null) ...[
               const SizedBox(height: 12),
@@ -165,14 +257,14 @@ class _UpdateDialogState extends State<UpdateDialog> {
           onPressed: _running ? null : () => Navigator.of(context).pop(),
           child: Text(tr.depois),
         ),
-        FilledButton(
-          onPressed: _running ? null : (canInstall ? _update : _openPage),
-          child: Text(!canInstall
-              ? tr.abrirPaginaDaVersao
-              : _error != null
-                  ? tr.tentarNovamente
-                  : tr.atualizarAgora),
-        ),
+        if (info.canInstall) ...[
+          TextButton(onPressed: _running ? null : _openPage, child: Text(tr.verNoGithub)),
+          FilledButton(
+            onPressed: _running ? null : _update,
+            child: Text(_error != null ? tr.tentarNovamente : tr.atualizarAgora),
+          ),
+        ] else
+          FilledButton(onPressed: _openPage, child: Text(tr.verNoGithub)),
       ],
     );
   }

@@ -21,6 +21,7 @@ PUBKEY = "eOeAJxxLfHQ2RSTUzC+hxwzJVXJAkIc+bsnHbSu6P4g="
 VERSION = "1.3.1"
 LINUX = f"chronos-linux-x64-{VERSION}.tar.gz"
 SETUP = f"Chronos-Setup-{VERSION}.exe"
+APK = f"chronos-android-{VERSION}.apk"
 
 
 class Base(unittest.TestCase):
@@ -46,11 +47,13 @@ class Base(unittest.TestCase):
                              capture_output=True, check=True).stdout
         self.pub = base64.b64encode(der[-32:]).decode()
 
-    def build(self, windows="success", key=None, setup=True):
+    def build(self, windows="success", key=None, setup=True, android="success", apk=True):
         if setup:
             (self.dist / SETUP).write_bytes(b"MZ" + os.urandom(5000))
+        if apk:
+            (self.dist / APK).write_bytes(b"PK" + os.urandom(5000))
         env = {**os.environ, "SIGNING_KEY": self.key if key is None else key, "RUNNER_TEMP": str(self.tmp / "runner")}
-        return subprocess.run(["bash", str(SCRIPT), VERSION, str(self.dist), windows], cwd=ROOT, env=env,
+        return subprocess.run(["bash", str(SCRIPT), VERSION, str(self.dist), windows, android], cwd=ROOT, env=env,
                               capture_output=True, text=True)
 
     def manifest(self):
@@ -71,11 +74,12 @@ class Manifest(Base):
         self.assertEqual(self.manifest()["assets"][platform],
                          {"name": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
 
-    def test_both_platforms_with_real_hash_and_size(self):
+    def test_every_platform_with_real_hash_and_size(self):
         r = self.build()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assert_asset("linux-x64", LINUX)
         self.assert_asset("windows-x64", SETUP)
+        self.assert_asset("android-apk", APK)
         m = self.manifest()
         self.assertEqual(list(m), ["version", "published_at", "notes", "assets", "guard_sha256"])
         self.assertEqual(m["version"], VERSION)
@@ -87,11 +91,23 @@ class Manifest(Base):
             r = self.build(windows=result)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("::warning::", r.stdout)
-            self.assertEqual(list(self.manifest()["assets"]), ["linux-x64"])
+            self.assertEqual(list(self.manifest()["assets"]), ["linux-x64", "android-apk"])
             self.assert_asset("linux-x64", LINUX)
+
+    def test_failed_android_job_leaves_the_apk_out(self):
+        for result in ("failure", "cancelled", "skipped", ""):
+            r = self.build(android=result)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("::warning::", r.stdout)
+            self.assertEqual(list(self.manifest()["assets"]), ["linux-x64", "windows-x64"])
 
     def test_missing_file_is_an_error_and_leaves_no_manifest(self):
         self.assertNotEqual(self.build(setup=False).returncode, 0)
+        self.assertFalse((self.dist / "latest.json").exists())
+        self.assertEqual(self.build().returncode, 0)
+        for f in ("latest.json", "latest.json.sig", APK):
+            (self.dist / f).unlink()
+        self.assertNotEqual(self.build(apk=False).returncode, 0)
         self.assertFalse((self.dist / "latest.json").exists())
         (self.dist / LINUX).unlink()
         self.assertNotEqual(self.build().returncode, 0)
@@ -162,6 +178,10 @@ class Workflow(unittest.TestCase):
         self.assertIn("needs.linux-x64.result == 'success'", p["if"])
         self.assertIn("github.event_name == 'push'", p["if"])
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", p["if"])
+
+    def test_the_manifest_gets_the_result_of_each_job(self):
+        cmd = next(l for l in self.runs("publish").splitlines() if "ci-manifest.sh" in l)
+        self.assertLess(cmd.index("needs.windows-x64.result"), cmd.index("needs.android.result"))
 
     def test_every_downloaded_artifact_is_uploaded_by_a_job(self):
         def names(kind, jobs):

@@ -2737,7 +2737,23 @@ class AppLocalizationsPt extends AppLocalizations {
   }
 
   @override
-  String get abrirPaginaDaVersao => 'Abrir página da versão';
+  String get verNoGithub => 'Ver no GitHub';
+
+  @override
+  String get confirmeNoInstaladorDoAndroid =>
+      'Confirme na janela do Android. Na primeira vez, ele pede para permitir instalações pelo Chronos.';
+
+  @override
+  String get instaladorDoAndroidNaoAbriu =>
+      'O instalador do Android não abriu.';
+
+  @override
+  String get chronosVaiFecharEReabrir =>
+      'O Chronos vai fechar e reabrir sozinho, na bandeja, quando terminar.';
+
+  @override
+  String get instalacaoNaoTerminou =>
+      'a instalação não terminou. Tente de novo ou baixe pelo GitHub.';
 
   @override
   String navegadorNaoAbriuUseOEnderecoP0(Object p0) {

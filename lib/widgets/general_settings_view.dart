@@ -11,6 +11,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../main.dart' show homeTabNotifier, themeModeNotifier;
 import '../platform/android_platform_services.dart';
+import '../platform/platform_services.dart';
 import '../services/android_enforcement_service.dart';
 import '../services/browser_extension_guard.dart';
 import '../services/focused_browser_policy.dart';
@@ -1923,6 +1924,11 @@ class _GeneralSettingsViewState extends State<GeneralSettingsView>
                       icon: const Icon(Icons.refresh, size: 16),
                       label: Text(tr.procurarAtualizacoes),
                       onPressed: () => checkAndPromptForUpdate(context, manual: true),
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.open_in_new, size: 16),
+                      label: Text(tr.verNoGithub),
+                      onPressed: () => PlatformServices.current.openUrl('https://github.com/$updateRepository/releases'),
                     ),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
