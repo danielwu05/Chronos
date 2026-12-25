@@ -18,6 +18,8 @@
 #   uninstall                      Remove políticas, certificado CA, polkit e serviço systemd
 
 set -euo pipefail
+# Never decide with `... | grep -q`: grep exits on the first match, the writer dies of SIGPIPE and pipefail turns
+# "found" into "not found" (an account could stay in wheel). Use grep <<<"$var" or [[ ]].
 
 CHRONOS_GUARD_SELF="${BASH_SOURCE[0]:-$0}"
 case "$CHRONOS_GUARD_SELF" in
@@ -285,7 +287,7 @@ xpi_has_mozilla_signature() {
   local xpi_path="${1:-$XPI}"
   [ -f "$xpi_path" ] || return 1
   if command -v unzip >/dev/null 2>&1; then
-    unzip -l "$xpi_path" 2>/dev/null | grep -q 'META-INF/mozilla\.rsa' && return 0
+    [[ "$(unzip -l "$xpi_path" 2>/dev/null || true)" == *META-INF/mozilla.rsa* ]] && return 0
   elif command -v python3 >/dev/null 2>&1; then
     python3 -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.exit(0 if "META-INF/mozilla.rsa" in z.namelist() else 1)' "$xpi_path" 2>/dev/null && return 0
   fi
@@ -470,7 +472,7 @@ guard_anti_cheat_active() {
     else
       vault_out="$(CHRONOS_VAULT_DIR="$VAULT_DIR" "$VAULT_BIN" status --user "$user" 2>/dev/null)" || vault_rc=$?
     fi
-    if [ "$vault_rc" -eq 0 ] && printf '%s\n' "$vault_out" | grep -qx 'anti_cheat_active=0'; then
+    if [ "$vault_rc" -eq 0 ] && grep -qx -- 'anti_cheat_active=0' <<<"$vault_out"; then
       return 1
     fi
     return 0
@@ -557,7 +559,7 @@ PY
   fi
 
   if [ -z "$GUARD_ROOT" ] && command -v curl >/dev/null 2>&1; then
-    if curl -fsS --max-time 1.5 http://127.0.0.1:4545/api/status 2>/dev/null | grep -q '"antiCheatActive":true'; then
+    if [[ "$(curl -fsS --max-time 1.5 http://127.0.0.1:4545/api/status 2>/dev/null || true)" == *'"antiCheatActive":true'* ]]; then
       return 0
     fi
   fi
@@ -1666,7 +1668,7 @@ assert_anti_cheat_inactive_for_uninstall() {
     else
       vault_out="$(CHRONOS_VAULT_DIR="$VAULT_DIR" "$VAULT_BIN" status --user "$TARGET_USER" 2>/dev/null)" || vault_rc=$?
     fi
-    if [ "$vault_rc" -eq 0 ] && printf '%s\n' "$vault_out" | grep -qx 'anti_cheat_active=0'; then
+    if [ "$vault_rc" -eq 0 ] && grep -qx -- 'anti_cheat_active=0' <<<"$vault_out"; then
       return 0
     fi
     die "Anti-Cheat ativo ou estado do cofre ilegível (cofre do Chronos). Conclua o desafio ou aguarde expirar."
@@ -1720,7 +1722,7 @@ PY
       fi
     }
   elif [ -z "$GUARD_ROOT" ] && command -v curl >/dev/null 2>&1; then
-    if curl -fsS --max-time 1.5 http://127.0.0.1:4545/api/status 2>/dev/null | grep -q '"antiCheatActive":true'; then
+    if [[ "$(curl -fsS --max-time 1.5 http://127.0.0.1:4545/api/status 2>/dev/null || true)" == *'"antiCheatActive":true'* ]]; then
       die "Anti-Cheat ativo na sessão. Desative no Chronos antes de remover."
     fi
   fi
@@ -1968,7 +1970,7 @@ cmd_protect_account() {
     [ -n "$(admin_members_except "$user")" ] || die "nenhuma outra conta de administrador. Crie a conta do responsável (com sudo) antes de proteger esta, ou o computador ficaria sem administrador."
     local removed=""
     for g in $ADMIN_GROUPS; do
-      if id -nG "$user" | tr ' ' '\n' | grep -qx "$g"; then
+      if [[ " $(id -nG "$user") " == *" $g "* ]]; then
         gpasswd -d "$user" "$g" >/dev/null && removed="$removed $g"
       fi
     done
@@ -2055,10 +2057,10 @@ contract_anti_cheat_state() {
       vault_out="$(CHRONOS_VAULT_DIR="$VAULT_DIR" "$VAULT_BIN" status --user "$user" 2>/dev/null)" || vault_rc=$?
     fi
     if [ "$vault_rc" -eq 0 ]; then
-      if printf '%s\n' "$vault_out" | grep -qx 'anti_cheat_active=1'; then
+      if grep -qx -- 'anti_cheat_active=1' <<<"$vault_out"; then
         return 0
       fi
-      if printf '%s\n' "$vault_out" | grep -qx 'anti_cheat_active=0'; then
+      if grep -qx -- 'anti_cheat_active=0' <<<"$vault_out"; then
         return 1
       fi
     fi
@@ -2122,7 +2124,7 @@ PY
     status_url="$CHRONOS_TEST_STATUS_URL"
   fi
   if [ -n "$status_url" ] && command -v curl >/dev/null 2>&1; then
-    if curl -fsS --max-time 1.5 "$status_url" 2>/dev/null | grep -q '"antiCheatActive":true'; then
+    if [[ "$(curl -fsS --max-time 1.5 "$status_url" 2>/dev/null || true)" == *'"antiCheatActive":true'* ]]; then
       return 0
     fi
   fi
@@ -2296,7 +2298,7 @@ contract_system_enforce() {
       grps="$(guard_user_groups "$acc" || true)"
       removed=""
       for g in $ADMIN_GROUPS; do
-        if printf '%s\n' "$grps" | grep -qx "$g"; then
+        if grep -qx -- "$g" <<<"$grps"; then
           removed="$removed $g"
         fi
       done
@@ -2668,7 +2670,7 @@ cmd_contract_apply() {
   local to_remove="" g user_grps
   user_grps="$(guard_user_groups "$user")"
   for g in $ADMIN_GROUPS; do
-    if printf '%s\n' "$user_grps" | grep -qx "$g"; then
+    if grep -qx -- "$g" <<<"$user_grps"; then
       to_remove="$to_remove $g"
     fi
   done
@@ -2908,7 +2910,7 @@ cmd_contract_tick() {
     local g user_grps
     user_grps="$(guard_user_groups "$user")"
     for g in $ADMIN_GROUPS; do
-      if printf '%s\n' "$user_grps" | grep -qx "$g"; then
+      if grep -qx -- "$g" <<<"$user_grps"; then
         guard_group_remove_user "$user" "$g" || true
       fi
     done

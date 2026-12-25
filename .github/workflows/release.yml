@@ -376,7 +376,7 @@ jobs:
           if [ -n "$APKSIGNER" ]; then
             CERTS="$("$APKSIGNER" verify --print-certs "$APK")"
             if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-              if echo "$CERTS" | grep -q 'CN=Android Debug'; then
+              if grep -q 'CN=Android Debug' <<<"$CERTS"; then
                 echo "::error::APK assinado com chave debug em tag de release."
                 exit 1
               fi

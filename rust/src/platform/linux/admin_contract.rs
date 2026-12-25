@@ -1575,6 +1575,44 @@ mod tests {
         assert!(shadow_reboot.contains(&format!("root:{orig_root_hash}:19000:")));
     }
 
+    /// `printf | grep -q` com `pipefail`: o grep acha e sai, o printf morre com SIGPIPE e o guard lia "não é do wheel".
+    /// Milhares de grupos enchem o cano e tornam a corrida certa.
+    #[test]
+    fn contract_apply_removes_admin_group_of_an_account_with_many_groups() {
+        let tmp = TempDirGuard::new("many_groups");
+        let root = tmp.path();
+        let mut groups = String::from("wheel:x:998:alice\n");
+        for i in 0..6000 {
+            groups.push_str(&format!("grupo_comprido_{i}:x:{}:alice\n", 20_000 + i));
+        }
+        write_fake_etc(root, &groups, "alice:x:1000:1000::/home/alice:/bin/bash\n");
+        write_vault_state(root, "alice", "CHALLENGE", 0, 0);
+        let guard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("system/guard/chronos-guard");
+        let out = Command::new("bash")
+            .arg(&guard)
+            .args(["contract-apply", "alice", "SELF_CONTROL", "0"])
+            .env("CHRONOS_GUARD_ROOT", root)
+            .env("CHRONOS_TEST_NOW", "1000")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(group_members(root, "wheel").is_empty(), "a conta continuou administradora");
+    }
+
+    /// Nenhuma decisão do guard pode depender de `… | grep -q` (ver acima).
+    #[test]
+    fn guard_script_never_pipes_into_quiet_grep() {
+        let guard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("system/guard/chronos-guard");
+        let script = std::fs::read_to_string(guard).unwrap();
+        let bad: Vec<_> = script
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim_start().starts_with('#') && l.contains("| grep -q"))
+            .map(|(i, l)| format!("{}: {}", i + 1, l.trim()))
+            .collect();
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     fn setup_active_challenge_contract(
         prefix: &str,
         until_utc: &str,

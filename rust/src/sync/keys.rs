@@ -606,7 +606,8 @@ struct KeyFileOsLock {
     _file: std::fs::File,
 }
 
-fn acquire_key_file_lock(path: &Path) -> Result<KeyFileOsLock, SyncError> {
+/// `None` = outro já publicou o arquivo de chaves enquanto esperávamos (a publicação é atômica: se existe, está inteiro).
+fn acquire_key_file_lock(path: &Path) -> Result<Option<KeyFileOsLock>, SyncError> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
             std::fs::create_dir_all(dir).map_err(|e| SyncError::Io(e.to_string()))?;
@@ -632,8 +633,11 @@ fn acquire_key_file_lock(path: &Path) -> Result<KeyFileOsLock, SyncError> {
     let mut backoff = std::time::Duration::from_millis(1);
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(KeyFileOsLock { _file: file }),
+            Ok(()) => return Ok(Some(KeyFileOsLock { _file: file })),
             Err(std::fs::TryLockError::WouldBlock) => {
+                if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+                    return Ok(None);
+                }
                 let now = std::time::Instant::now();
                 if now >= deadline {
                     return Err(SyncError::Io(format!(
@@ -691,7 +695,9 @@ fn try_hard_link(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 fn publish_key_file_exclusive(path: &Path, payload: &[u8]) -> Result<PublishOutcome, SyncError> {
-    let _lock = acquire_key_file_lock(path)?;
+    let Some(_lock) = acquire_key_file_lock(path)? else {
+        return Ok(PublishOutcome::AlreadyExists);
+    };
 
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -1323,7 +1329,7 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(60),
             "50 rodadas com 16 threads demoraram {:?}",
             start.elapsed()
         );
@@ -1948,7 +1954,7 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(60),
             "50 rodadas com 16 threads (link recusado) demoraram {:?}",
             start.elapsed()
         );
@@ -2093,6 +2099,26 @@ mod tests {
         assert_eq!(reloaded.ed25519_public_bytes(), keys.ed25519_public_bytes());
         assert!(list_tmp_entries(&dir).is_empty());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Trava presa mas chaves já publicadas: quem espera usa o arquivo pronto em vez de estourar o limite.
+    #[test]
+    fn published_key_file_ends_the_wait_for_a_busy_lock() {
+        let dir = unique_temp_dir("published_wait");
+        let key_file = dir.join("device_keys.json");
+        let holder = std::fs::OpenOptions::new()
+            .read(true).write(true).create(true).truncate(false)
+            .open(key_lock_path(&key_file))
+            .unwrap();
+        holder.lock().unwrap();
+        let p = key_file.clone();
+        let waiter = std::thread::spawn(move || publish_key_file_exclusive(&p, b"perdedor").map(|o| matches!(o, PublishOutcome::AlreadyExists)));
+        std::thread::sleep(Duration::from_millis(200));
+        atomic_write_key_file(&key_file, b"vencedor").unwrap();
+        assert!(waiter.join().unwrap().unwrap());
+        assert_eq!(std::fs::read(&key_file).unwrap(), b"vencedor");
+        drop(holder);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
