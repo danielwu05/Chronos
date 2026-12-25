@@ -352,38 +352,55 @@ class _BackupCardState extends State<BackupCard> {
                         borderRadius: BorderRadius.circular(tokens.radiusSm),
                         border: Border.all(color: tokens.border, width: tokens.borderWidth),
                       ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.description_outlined, color: tokens.info, size: context.space(4)),
-                          SizedBox(width: context.space(2)),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  item.fileName,
-                                  style: context.text.bodySmall?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                    color: tokens.text,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final info = Row(
+                            children: [
+                              Icon(Icons.description_outlined, color: tokens.info, size: context.space(4)),
+                              SizedBox(width: context.space(2)),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item.fileName,
+                                      style: context.text.bodySmall?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                        color: tokens.text,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    Text(
+                                      _formatDateAndSize(item),
+                                      style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
                                 ),
-                                Text(
-                                  _formatDateAndSize(item),
-                                  style: context.text.labelSmall?.copyWith(color: tokens.mutedText),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          ),
-                          SizedBox(width: context.space(2)),
-                          OutlinedButton(
+                              ),
+                            ],
+                          );
+                          final importButton = OutlinedButton(
                             onPressed: (_busy || antiCheat)
                                 ? null
                                 : () => _confirmAndImport(item.path, item.fileName),
                             child: Text(tr.importarConfiguracoes),
-                          ),
-                        ],
+                          );
+                          // Narrow screen or large text: the button goes below the file name.
+                          if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(280)) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [info, SizedBox(height: context.space(1)), importButton],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(child: info),
+                              SizedBox(width: context.space(2)),
+                              importButton,
+                            ],
+                          );
+                        },
                       ),
                     ),
                   ),

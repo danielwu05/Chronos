@@ -353,11 +353,13 @@ class WindowsStatusSummaryBanner extends StatelessWidget {
             children: [
               Icon(Icons.desktop_windows, size: 15, color: tokens.primary),
               const SizedBox(width: 6),
-              Text(
-                'Windows — Estado da Proteção',
-                style: context.text.labelSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
-                  color: tokens.text,
+              Expanded(
+                child: Text(
+                  'Windows — Estado da Proteção',
+                  style: context.text.labelSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: tokens.text,
+                  ),
                 ),
               ),
             ],

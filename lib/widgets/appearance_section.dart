@@ -149,33 +149,39 @@ class AppearanceSectionState extends State<AppearanceSection> {
                     size: context.space(5),
                   ),
                   SizedBox(width: context.space(2)),
-                  Text(
-                    tr.aparencia,
-                    style: context.text.titleMedium?.copyWith(
-                      color: tokens.text,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  SizedBox(width: context.space(2)),
+                  // The current style drops below the title when both do not fit (narrow screen, large text).
                   Expanded(
-                    child: ValueListenableBuilder<ChronosStyleId>(
-                      valueListenable: activeStyle,
-                      builder: (context, currentStyle, _) {
-                        return ValueListenableBuilder<ThemeMode>(
-                          valueListenable: themeModeNotifier,
-                          builder: (context, currentMode, _) {
-                            final styleNameStr = styleName(tr, currentStyle);
-                            final modeStr = _modeLabel(currentMode, tr);
-                            return Text(
-                              '$styleNameStr · $modeStr',
-                              style: context.text.bodyMedium?.copyWith(
-                                color: tokens.mutedText,
-                              ),
-                              overflow: TextOverflow.ellipsis,
+                    child: Wrap(
+                      spacing: context.space(2),
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          tr.aparencia,
+                          style: context.text.titleMedium?.copyWith(
+                            color: tokens.text,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        ValueListenableBuilder<ChronosStyleId>(
+                          valueListenable: activeStyle,
+                          builder: (context, currentStyle, _) {
+                            return ValueListenableBuilder<ThemeMode>(
+                              valueListenable: themeModeNotifier,
+                              builder: (context, currentMode, _) {
+                                final styleNameStr = styleName(tr, currentStyle);
+                                final modeStr = _modeLabel(currentMode, tr);
+                                return Text(
+                                  '$styleNameStr · $modeStr',
+                                  style: context.text.bodyMedium?.copyWith(
+                                    color: tokens.mutedText,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                );
+                              },
                             );
                           },
-                        );
-                      },
+                        ),
+                      ],
                     ),
                   ),
                   SizedBox(width: context.space(1)),

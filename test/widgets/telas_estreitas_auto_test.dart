@@ -16,13 +16,10 @@
 //   `GeneralSettingsView`, `MyDevicesView`, `FamilyView`, `QuarantineView`
 // - Cartões das Configurações (expandidos): `AppearanceSection`,
 //   `BackupCard`, `CloudSyncCard`, `HolidaysCard`, `AdultFilterCard`,
-//   `TamperLogCard`, `FocusedFiltersPanel`
+//   `TamperLogCard`, `FocusedFiltersPanel`, `WindowsStatusSummaryBanner`
 //
 // Verificações em cada combinação:
-// 1) EC-E3: zero estouro de layout (`RenderFlex overflowed`), exceto os 3 já
-//    conhecidos em fonte 2x (`browser_protection_panel.dart:352`,
-//    `appearance_section.dart:144`,
-//    `backup_card.dart:355`).
+// 1) EC-E3: zero estouro de layout (`RenderFlex overflowed`), sem exceções.
 // 2) EC-E4: todo botão só com ícone (`IconButton`, `FloatingActionButton`,
 //    `PopupMenuButton`) visível possui nome para leitor de tela
 //    (`Semantics.label` ou `tooltip` não vazio).
@@ -38,6 +35,7 @@ import 'package:chronos_app/widgets/adult_filter_card.dart';
 import 'package:chronos_app/widgets/analytics_view.dart';
 import 'package:chronos_app/widgets/appearance_section.dart';
 import 'package:chronos_app/widgets/backup_card.dart';
+import 'package:chronos_app/widgets/browser_protection_panel.dart';
 import 'package:chronos_app/widgets/cloud_sync_card.dart';
 import 'package:chronos_app/widgets/family_view.dart';
 import 'package:chronos_app/widgets/general_settings_view.dart';
@@ -50,19 +48,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/fake_rust_api.dart';
-
-const _knownOverflowMarkers = <String>[
-  'browser_protection_panel.dart:352',
-  'appearance_section.dart:144',
-  'backup_card.dart:355',
-];
-
-bool _isKnownOverflow(String message) {
-  for (final marker in _knownOverflowMarkers) {
-    if (message.contains(marker)) return true;
-  }
-  return false;
-}
 
 void _assertIconButtonsHaveA11yLabel(WidgetTester tester, String contextLabel) {
   for (final element in find.byType(IconButton).evaluate()) {
@@ -177,6 +162,11 @@ void main() {
       build: () => const BackupCard(initiallyExpanded: true),
     ),
     (
+      name: 'WindowsStatusSummaryBanner',
+      isSettingsCard: true,
+      build: () => const WindowsStatusSummaryBanner(guardStatus: null, isWindowsOverride: true),
+    ),
+    (
       name: 'CloudSyncCard',
       isSettingsCard: true,
       build: () => const CloudSyncCard(initiallyExpanded: true),
@@ -242,15 +232,10 @@ void main() {
               }
 
               final label = '${target.name} ${vp.name} ${scale}x ${brightness.name}';
-              final unexpectedErrors = errors.where((e) {
-                if (scale >= 2.0 && _isKnownOverflow(e.toString())) return false;
-                return true;
-              }).toList();
-
               expect(
-                unexpectedErrors,
+                errors,
                 isEmpty,
-                reason: '$label erro(s): ${unexpectedErrors.map((e) => e.exceptionAsString()).join(' | ')}',
+                reason: '$label erro(s): ${errors.map((e) => e.exceptionAsString()).join(' | ')}',
               );
 
               _assertIconButtonsHaveA11yLabel(tester, label);
