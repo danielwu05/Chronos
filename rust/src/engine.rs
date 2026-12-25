@@ -6527,7 +6527,7 @@ fn flush_pending_usage_on_conn(conn: &rusqlite::Connection) -> bool {
 }
 
 /// Attempts to persist any in-memory pending usage spans into `usage_intervals`.
-fn flush_pending_usage() -> bool {
+pub(crate) fn flush_pending_usage() -> bool {
     if PENDING_USAGE.lock().is_empty() {
         return false;
     }

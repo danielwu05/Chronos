@@ -12654,26 +12654,43 @@ mod tests {
             // Wait for server startup.
             assert!(send_guard_request_to_pipe(&pipe_name, &GuardRequest::Status).is_ok());
 
+            // Entre um cliente e outro o servidor recria o pipe: ocupado/ausente por um instante é normal.
+            let connect = || {
+                let start = Instant::now();
+                loop {
+                    match std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name) {
+                        Ok(f) => return f,
+                        Err(e)
+                            if matches!(e.raw_os_error(), Some(PIPE_ERROR_PIPE_BUSY | PIPE_ERROR_FILE_NOT_FOUND))
+                                && start.elapsed() < Duration::from_secs(10) =>
+                        {
+                            std::thread::sleep(Duration::from_millis(20))
+                        }
+                        Err(e) => panic!("pipe não abriu: {e}"),
+                    }
+                }
+            };
+
             // 1) > 16 MB request
             {
-                let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name).unwrap();
+                let mut f = connect();
                 let mut huge = vec![b'a'; PIPE_MAX_REQUEST_BYTES + 64];
                 huge.push(b'\n');
                 let _ = f.write_all(&huge);
             }
             // 2) Invalid UTF-8
             {
-                let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name).unwrap();
+                let mut f = connect();
                 let _ = f.write_all(&[0xFF, 0xFE, b'\n']);
             }
             // 3) Empty line
             {
-                let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name).unwrap();
+                let mut f = connect();
                 let _ = f.write_all(b"\n");
             }
             // 4) Client drops mid-request without '\n'
             {
-                let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name).unwrap();
+                let mut f = connect();
                 let _ = f.write_all(b"{\"cmd\":\"sta");
             }
 
@@ -14047,7 +14064,8 @@ mod guard_bughunt_tests {
         assert!(!cleaned.contains("a.com") && !cleaned.contains(HOSTS_BEGIN_MARKER), "{cleaned}");
         // A complete block is still removed whole.
         let ok = format!("x\n{HOSTS_BEGIN_MARKER}\n1.2.3.4 y\n{HOSTS_END_MARKER}\nz\n");
-        assert_eq!(remove_hosts_block(&ok), "x\nz\n");
+        // No Windows o arquivo é regravado com \r\n.
+        assert_eq!(remove_hosts_block(&ok).lines().collect::<Vec<_>>(), ["x", "z"]);
     }
 
     #[test]

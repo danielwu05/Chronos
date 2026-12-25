@@ -19,9 +19,9 @@
 //   `TamperLogCard`, `FocusedFiltersPanel`
 //
 // Verificações em cada combinação:
-// 1) EC-E3: zero estouro de layout (`RenderFlex overflowed`), exceto os 4 já
+// 1) EC-E3: zero estouro de layout (`RenderFlex overflowed`), exceto os 3 já
 //    conhecidos em fonte 2x (`browser_protection_panel.dart:352`,
-//    `holidays_card.dart:123`, `appearance_section.dart:144`,
+//    `appearance_section.dart:144`,
 //    `backup_card.dart:355`).
 // 2) EC-E4: todo botão só com ícone (`IconButton`, `FloatingActionButton`,
 //    `PopupMenuButton`) visível possui nome para leitor de tela
@@ -53,7 +53,6 @@ import '../support/fake_rust_api.dart';
 
 const _knownOverflowMarkers = <String>[
   'browser_protection_panel.dart:352',
-  'holidays_card.dart:123',
   'appearance_section.dart:144',
   'backup_card.dart:355',
 ];

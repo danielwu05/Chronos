@@ -120,11 +120,12 @@ class _HolidaysCardState extends State<HolidaysCard> {
             for (final h in upcoming)
               Text('${_fmtDate(h.date)} — ${h.name}', style: context.text.bodySmall?.copyWith(color: context.tokens.mutedText)),
             const SizedBox(height: 12),
-            Row(
+            // Wrap: em tela estreita ou com letra grande o botão desce para a linha de baixo.
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
               children: [
-                Expanded(
-                  child: Text(tr.feriadosPersonalizados, style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-                ),
+                Text(tr.feriadosPersonalizados, style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
                 A11ySafeTooltip(
                   message: _antiCheatActive
                       ? tr.comOAntiBurlaLigadoNao

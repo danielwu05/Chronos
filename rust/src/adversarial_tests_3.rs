@@ -1303,12 +1303,13 @@ fn adv3_ca15_stress_concurrent_large_sync_and_usage_writes_lose_no_intervals() {
     let mut local_recorded = 0i64;
     for k in 0..60i64 {
         let s = base + 5000 + k * 20;
-        let ok = crate::engine::record_usage_interval("a.example", s, s + 5);
-        assert!(ok, "CA-15: gravação de uso local {k} falhou durante sync concorrente");
+        // `false` = banco ocupado pela sync: o trecho fica na fila em memória; o total no fim prova que nada se perdeu.
+        let _ = crate::engine::record_usage_interval("a.example", s, s + 5);
         local_recorded += 5;
         let _ = crate::engine::tick_entity("site_a");
     }
     t_sync.join().unwrap();
+    crate::engine::flush_pending_usage();
 
     let total: i64 = {
         let conn = crate::db::get_conn().lock();
