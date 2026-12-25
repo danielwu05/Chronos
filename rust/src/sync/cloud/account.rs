@@ -121,7 +121,7 @@ struct Envelope {
 }
 
 fn load_account_with_entropy(path: &Path, _entropy: &[u8]) -> Result<Option<CloudAccount>, SyncError> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match crate::sync::keys::read_file_when_free(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(SyncError::Io(e.to_string())),
@@ -297,6 +297,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(errors.is_empty(), "{} erros, ex.: {}", errors.len(), errors[0]);
         assert_eq!(leftovers, 1, "sobrou arquivo temporário");
+    }
+
+    /// Outro processo (serviço, antivírus) segura o arquivo por um instante: ler e gravar esperam em vez de falhar.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn account_busy_for_a_moment_is_still_read_and_saved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("chronos_acc_busy_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cloud_account.json");
+        let acc = |t: &str| CloudAccount { provider: "gdrive".into(), access_token: t.into(), ..Default::default() };
+        save_account(&path, &acc("a")).unwrap();
+        let hold = || {
+            let f = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                drop(f);
+            })
+        };
+        let h = hold();
+        let read = load_account(&path).map(|a| a.map(|a| a.access_token));
+        h.join().unwrap();
+        let h = hold();
+        let saved = save_account(&path, &acc("b"));
+        h.join().unwrap();
+        let after = load_account(&path).map(|a| a.map(|a| a.access_token));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(&read, Ok(Some(t)) if t == "a"), "ler: {read:?}");
+        assert!(saved.is_ok(), "gravar: {saved:?}");
+        assert!(matches!(&after, Ok(Some(t)) if t == "b"), "depois: {after:?}");
     }
 
     #[test]

@@ -413,7 +413,7 @@ fn read_stored_with_cipher(
     path: &Path,
     cipher: &dyn KeyEnvelopeCipher,
 ) -> Result<Option<StoredDeviceKeys>, SyncError> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match read_file_when_free(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(SyncError::Io(e.to_string())),
@@ -732,9 +732,31 @@ fn publish_key_file_exclusive(path: &Path, payload: &[u8]) -> Result<PublishOutc
     }
 }
 
+/// No Windows, abrir ou substituir um arquivo no instante em que outro processo mexe nele falha com
+/// "acesso negado" (5) ou "em uso" (32/33) e logo passa. Insiste por até 2 s; o erro que não passa é devolvido.
+fn when_free<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match op() {
+            Err(e)
+                if cfg!(target_os = "windows")
+                    && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
+pub(super) fn read_file_when_free(path: &Path) -> std::io::Result<String> {
+    when_free(|| std::fs::read_to_string(path))
+}
+
 pub(super) fn atomic_write_key_file(path: &Path, payload: &[u8]) -> Result<(), SyncError> {
     let (tmp, mut guard) = create_unique_temp_file(path, payload)?;
-    std::fs::rename(&tmp, path).map_err(|e| SyncError::Io(e.to_string()))?;
+    when_free(|| std::fs::rename(&tmp, path)).map_err(|e| SyncError::Io(e.to_string()))?;
     guard.disarm();
     sync_parent_dir(path);
     Ok(())
@@ -742,7 +764,7 @@ pub(super) fn atomic_write_key_file(path: &Path, payload: &[u8]) -> Result<(), S
 
 #[cfg(not(target_os = "windows"))]
 fn read_stored_at(path: &Path) -> Result<Option<StoredDeviceKeys>, SyncError> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match read_file_when_free(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(SyncError::Io(e.to_string())),
@@ -915,7 +937,7 @@ impl GroupKeyState {
         path: &Path,
         cipher: &dyn KeyEnvelopeCipher,
     ) -> Result<Option<Self>, SyncError> {
-        let text = match std::fs::read_to_string(path) {
+        let text = match read_file_when_free(path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(SyncError::Io(e.to_string())),
@@ -966,7 +988,7 @@ impl GroupKeyState {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let text = match std::fs::read_to_string(path) {
+            let text = match read_file_when_free(path) {
                 Ok(t) => t,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                 Err(e) => return Err(SyncError::Io(e.to_string())),
